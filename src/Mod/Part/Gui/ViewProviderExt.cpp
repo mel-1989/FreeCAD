@@ -1596,6 +1596,16 @@ void ViewProviderPartExt::updateVisual()
     haction.apply(this->lineset);
     haction.apply(this->nodeset);
 
+    // G05 slice 3b R127: set when this call regenerated a dropped triangulation on the shape
+    bool regenerated = false;
+    const auto cleanRegenerated = [&]() {
+        // the shape carried no triangulation before this call, so cleaning it removes only ours
+        if (regenerated) {
+            BRepTools::Clean(shape, Standard_True);
+            regenerated = false;
+        }
+    };
+
     try {
         // G05 slice 3b: a triangulation the shape carries before this view provider meshes it
         // (Shape.tessellate, a file, another module) is never dropped afterwards
@@ -1616,6 +1626,7 @@ void ViewProviderPartExt::updateVisual()
             else {
                 // G05 slice 3b: moved since the drop; regenerate the dropped triangulation at the
                 // stored placement on the shared faces, so the bounds are read as stock reads them
+                regenerated = true;
                 TopoDS_Shape regen = droppedShape;
                 BRepTools::Clean(regen, Standard_True);
                 IMeshTools_Parameters regenParams;
@@ -1646,6 +1657,7 @@ void ViewProviderPartExt::updateVisual()
         );
 
         lastRenderedShape = shape;
+        regenerated = false;
 
         if (dropAfter) {
             // the Coin nodes hold everything the display needs; free the OCCT copy now,
@@ -1660,12 +1672,14 @@ void ViewProviderPartExt::updateVisual()
         VisualTouched = false;
     }
     catch (const Standard_Failure& e) {
+        cleanRegenerated();
         FC_ERR(
             "Cannot compute Inventor representation for the shape of "
             << pcObject->getFullName() << ": " << e.GetMessageString()
         );
     }
     catch (...) {
+        cleanRegenerated();
         FC_ERR("Cannot compute Inventor representation for the shape of " << pcObject->getFullName());
     }
 
