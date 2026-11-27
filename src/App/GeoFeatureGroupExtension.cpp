@@ -29,6 +29,7 @@
 
 #include "GeoFeatureGroupExtension.h"
 #include "Link.h"
+#include "SuppressibleExtension.h"
 #include "Origin.h"
 #include "Datums.h"
 #include "OriginGroupExtension.h"
@@ -563,7 +564,8 @@ void GeoFeatureGroupExtension::getInvalidLinkObjects(const DocumentObject* obj,
 bool GeoFeatureGroupExtension::extensionGetSubObjects(std::vector<std::string>& ret, int) const
 {
     for (auto obj : Group.getValues()) {
-        if (obj && obj->isAttachedToDocument() && !obj->testStatus(ObjectStatus::GeoExcluded)) {
+        if (obj && obj->isAttachedToDocument() && !obj->testStatus(ObjectStatus::GeoExcluded)
+            && !isSuppressedLinkObject(obj)) {
             ret.push_back(std::string(obj->getNameInDocument()) + '.');
         }
     }

@@ -376,6 +376,8 @@ protected:
 
     void updateDataPrivate(App::LinkBaseExtension* ext, const App::Property*);
     void updateElementList(App::LinkBaseExtension* ext);
+    bool isSuppressedLink() const;
+    void refreshLinkStructure(App::LinkBaseExtension* ext);
 
     bool setLinkType(App::LinkBaseExtension* ext);
 

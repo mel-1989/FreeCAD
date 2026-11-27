@@ -500,6 +500,12 @@
      "value": true
     },
     {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
+    },
+    {
      "group": "",
      "name": "Visibility",
      "type": "App::PropertyBool",
@@ -707,6 +713,12 @@
      "name": "ShowElement",
      "type": "App::PropertyBool",
      "value": true
+    },
+    {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
     },
     {
      "group": "",
@@ -920,6 +932,12 @@
      "value": true
     },
     {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
+    },
+    {
      "group": "",
      "name": "Visibility",
      "type": "App::PropertyBool",
@@ -1127,6 +1145,12 @@
      "name": "ShowElement",
      "type": "App::PropertyBool",
      "value": true
+    },
+    {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
     },
     {
      "group": "",
@@ -1338,6 +1362,12 @@
      "value": true
     },
     {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
+    },
+    {
      "group": "",
      "name": "Visibility",
      "type": "App::PropertyBool",
@@ -1545,6 +1575,12 @@
      "name": "ShowElement",
      "type": "App::PropertyBool",
      "value": true
+    },
+    {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
     },
     {
      "group": "",
@@ -1756,6 +1792,12 @@
      "value": true
     },
     {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
+    },
+    {
      "group": "",
      "name": "Visibility",
      "type": "App::PropertyBool",
@@ -1963,6 +2005,12 @@
      "name": "ShowElement",
      "type": "App::PropertyBool",
      "value": true
+    },
+    {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
     },
     {
      "group": "",
@@ -2174,6 +2222,12 @@
      "value": true
     },
     {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
+    },
+    {
      "group": "",
      "name": "Visibility",
      "type": "App::PropertyBool",
@@ -2382,6 +2436,12 @@
      "name": "ShowElement",
      "type": "App::PropertyBool",
      "value": true
+    },
+    {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
     },
     {
      "group": "",
@@ -9716,6 +9776,12 @@
      "value": true
     },
     {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
+    },
+    {
      "group": "",
      "name": "Visibility",
      "type": "App::PropertyBool",
@@ -9925,6 +9991,12 @@
      "value": true
     },
     {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
+    },
+    {
      "group": "",
      "name": "Visibility",
      "type": "App::PropertyBool",
@@ -10132,6 +10204,12 @@
      "name": "ShowElement",
      "type": "App::PropertyBool",
      "value": true
+    },
+    {
+     "group": "Base",
+     "name": "Suppressed",
+     "type": "App::PropertyBool",
+     "value": false
     },
     {
      "group": "",

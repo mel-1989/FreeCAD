@@ -93,11 +93,7 @@ namespace
 {
 bool isSuppressedLinkElement(const App::DocumentObject* obj)
 {
-    if (!obj || !obj->isDerivedFrom<App::LinkElement>()) {
-        return false;
-    }
-    auto* ext = obj->getExtensionByType<App::SuppressibleExtension>(true);
-    return ext && ext->Suppressed.getValue();
+    return App::isSuppressedLinkObject(obj);
 }
 
 void updateWindingOrder(Gui::LinkView* linkView, App::LinkBaseExtension* ext)
@@ -2203,9 +2199,38 @@ void ViewProviderLink::updateData(const App::Property* prop)
     if (!isRestoring() && !pcObject->isRestoring()) {
         auto ext = getLinkExtension();
         if (ext) {
-            updateDataPrivate(getLinkExtension(), prop);
+            auto sup = pcObject->getExtensionByType<App::SuppressibleExtension>(true);
+            if (sup && prop == &sup->Suppressed) {
+                // Suppress releases the target and the elements, unsuppress builds them again.
+                refreshLinkStructure(ext);
+            }
+            else {
+                updateDataPrivate(ext, prop);
+            }
         }
     }
+}
+
+bool ViewProviderLink::isSuppressedLink() const
+{
+    // Link elements keep their switch-off behaviour; a top-level link also releases its target.
+    return !pcObject->isDerivedFrom<App::LinkElement>() && App::isSuppressedLinkObject(pcObject);
+}
+
+void ViewProviderLink::refreshLinkStructure(App::LinkBaseExtension* ext)
+{
+    updateDataPrivate(ext, ext->getLinkedObjectProperty());
+    updateDataPrivate(ext, ext->_getElementCountProperty());
+    updateDataPrivate(ext, ext->_getElementListProperty());
+    if (ext->getPlacementListProperty()) {
+        updateDataPrivate(ext, ext->getPlacementListProperty());
+    }
+    else {
+        updateDataPrivate(ext, ext->getScaleListProperty());
+    }
+    applyMaterial();
+    applyColors();
+    signalChangeIcon();
 }
 
 static inline bool canScale(const Base::Vector3d& v)
@@ -2216,6 +2241,17 @@ static inline bool canScale(const Base::Vector3d& v)
 void ViewProviderLink::updateDataPrivate(App::LinkBaseExtension* ext, const App::Property* prop)
 {
     if (!prop) {
+        return;
+    }
+    if (isSuppressedLink()
+        && (prop == &ext->_ChildCache || prop == ext->getLinkedObjectProperty()
+            || prop == ext->_getElementCountProperty() || prop == ext->_getShowElementProperty()
+            || prop == ext->_getElementListProperty())) {
+        // A suppressed link draws nothing and asks its target for no visual, so a target that no
+        // shown link uses keeps its deferred visual unbuilt.
+        linkView->setLink(nullptr, {});
+        linkView->setChildren({}, {});
+        linkView->setSize(0);
         return;
     }
     if (prop == &ext->_ChildCache) {
@@ -2559,6 +2595,11 @@ void ViewProviderLink::finishRestoring()
         return;
     }
     linkView->setDrawStyle(DrawStyle.getValue(), LineWidth.getValue(), PointSize.getValue());
+    if (isSuppressedLink()) {
+        if (auto sup = pcObject->getExtensionByType<App::SuppressibleExtension>(true)) {
+            suppressibleExt.extensionUpdateData(&sup->Suppressed);
+        }
+    }
     updateDataPrivate(ext, ext->getLinkedObjectProperty());
     if (ext->getLinkPlacementProperty()) {
         updateDataPrivate(ext, ext->getLinkPlacementProperty());

@@ -26,6 +26,7 @@
 #include <Base/Tools.h>
 
 #include "Extension.h"
+#include "Link.h"
 #include "SuppressibleExtension.h"
 #include "SuppressibleExtensionPy.h"
 
@@ -53,6 +54,15 @@ SuppressibleExtension::SuppressibleExtension()
 }
 
 SuppressibleExtension::~SuppressibleExtension() = default;
+
+bool isSuppressedLinkObject(const DocumentObject* obj)
+{
+    if (!obj || !(obj->isDerivedFrom<App::Link>() || obj->isDerivedFrom<App::LinkElement>())) {
+        return false;
+    }
+    auto ext = obj->getExtensionByType<SuppressibleExtension>(true);
+    return ext && ext->Suppressed.getValue();
+}
 
 PyObject* SuppressibleExtension::getExtensionPyObject()
 {

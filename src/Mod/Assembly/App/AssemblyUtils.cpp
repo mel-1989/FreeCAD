@@ -61,11 +61,28 @@ namespace Assembly
 
 bool isSuppressedLinkElement(const App::DocumentObject* obj)
 {
-    if (!obj || !obj->isDerivedFrom<App::LinkElement>()) {
-        return false;
+    return App::isSuppressedLinkObject(obj);
+}
+
+bool jointTouchesSuppressedComponent(App::DocumentObject* joint)
+{
+    for (const char* ref : {"Reference1", "Reference2", "ObjectToGround"}) {
+        auto* prop = joint ? joint->getPropertyByName(ref) : nullptr;
+        if (!prop) {
+            continue;
+        }
+        App::DocumentObject* part = nullptr;
+        if (auto* xl = dynamic_cast<App::PropertyXLinkSub*>(prop)) {
+            part = xl->getValue();
+        }
+        else if (auto* l = dynamic_cast<App::PropertyLink*>(prop)) {
+            part = l->getValue();
+        }
+        if (isSuppressedLinkElement(part)) {
+            return true;
+        }
     }
-    auto* ext = obj->getExtension<App::SuppressibleExtension>();
-    return ext && ext->Suppressed.getValue();
+    return false;
 }
 
 void swapJCS(const App::DocumentObject* joint)

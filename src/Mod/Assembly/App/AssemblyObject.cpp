@@ -1296,6 +1296,11 @@ std::vector<App::DocumentObject*> AssemblyObject::getJoints(bool delBadJoints, b
             continue;
         }
 
+        if (jointTouchesSuppressedComponent(joint)) {
+            // A joint on a suppressed component is suppressed with it.
+            continue;
+        }
+
         auto* part1 = getMovingPartFromRef(joint, "Reference1");
         auto* part2 = getMovingPartFromRef(joint, "Reference2");
         if (!part1 || !part2 || part1->getFullName() == part2->getFullName()) {
@@ -1343,7 +1348,7 @@ std::vector<App::DocumentObject*> AssemblyObject::getGroundedJoints()
 
         auto* propObj = dynamic_cast<App::PropertyLink*>(obj->getPropertyByName("ObjectToGround"));
 
-        if (propObj) {
+        if (propObj && !isSuppressedLinkElement(propObj->getValue())) {
             joints.push_back(obj);
         }
     }

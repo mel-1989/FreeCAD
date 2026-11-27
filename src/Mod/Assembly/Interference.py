@@ -95,7 +95,7 @@ class _Unresolved(Exception):
 
 
 def _is_suppressed(obj):
-    return obj.TypeId == "App::LinkElement" and bool(getattr(obj, "Suppressed", False))
+    return obj.TypeId in ("App::LinkElement", "App::Link") and bool(getattr(obj, "Suppressed", False))
 
 
 def _is_array_element(parent, sub):
