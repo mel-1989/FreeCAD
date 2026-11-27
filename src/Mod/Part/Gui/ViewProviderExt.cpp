@@ -1058,7 +1058,8 @@ void ViewProviderPartExt::setupCoinGeometry(
     double deviation,
     double angularDeflection,
     bool normalsFromUV,
-    const Bnd_Box* deflectionBounds
+    const Bnd_Box* deflectionBounds,
+    double* usedDeflection
 )
 {
     if (Part::Tools::isShapeEmpty(shape)) {
@@ -1090,6 +1091,9 @@ void ViewProviderPartExt::setupCoinGeometry(
     // vertex should be displayed.
     if (deflection < gp::Resolution()) {
         deflection = Precision::Confusion();
+    }
+    if (usedDeflection) {
+        *usedDeflection = deflection;  // G05 slice 3b: report the deflection actually requested
     }
 
     // For very big objects the computed deflection can become very high and thus leads to a
@@ -1599,14 +1603,34 @@ void ViewProviderPartExt::updateVisual()
         const bool hasTriangulation = shapeHasTriangulation(shape);
         const bool dropAfter = !keep && !hasTriangulation;
 
-        // the same shape remeshed after its triangulation was dropped: request the deflection
-        // from the bounds it had with that triangulation, as stock does
-        const bool useDroppedBounds = !keep && !hasTriangulation
-            && sameShapeAndPlacement(droppedShape, shape);
+        // G05 slice 3b: the same shape remeshed after its triangulation was dropped must request
+        // the deflection from the bounds it had with that triangulation, as stock does
+        const TopLoc_Location renderLoc = shape.Location();
+        bool useDroppedBounds = false;
         const Bnd_Box storedBounds = droppedBounds;
+        if (!keep && !hasTriangulation && !droppedShape.IsNull()
+            && droppedShape.TShape() == shape.TShape()) {
+            if (sameShapeAndPlacement(droppedShape, shape)) {
+                useDroppedBounds = true;
+            }
+            else {
+                // G05 slice 3b: moved since the drop; regenerate the dropped triangulation at the
+                // stored placement on the shared faces, so the bounds are read as stock reads them
+                TopoDS_Shape regen = droppedShape;
+                BRepTools::Clean(regen, Standard_True);
+                IMeshTools_Parameters regenParams;
+                regenParams.Deflection = droppedDeflection;
+                regenParams.Relative = Standard_False;
+                regenParams.Angle = droppedAngle;
+                regenParams.InParallel = Standard_True;
+                regenParams.AllowQualityDecrease = Standard_True;
+                BRepMesh_IncrementalMesh(regen, regenParams);
+            }
+        }
         droppedShape.Nullify();
         droppedBounds.SetVoid();
 
+        double usedDeflection = 0.0;
         setupCoinGeometry(
             shape,
             coords,
@@ -1617,7 +1641,8 @@ void ViewProviderPartExt::updateVisual()
             Deviation.getValue(),
             AngularDeflection.getValue(),
             NormalsFromUV,
-            useDroppedBounds ? &storedBounds : nullptr
+            useDroppedBounds ? &storedBounds : nullptr,
+            &usedDeflection
         );
 
         lastRenderedShape = shape;
@@ -1625,8 +1650,10 @@ void ViewProviderPartExt::updateVisual()
         if (dropAfter) {
             // the Coin nodes hold everything the display needs; free the OCCT copy now,
             // object by object (faces and the edge polygons on triangulation)
-            droppedBounds = Part::Tools::getBounds(shape);
-            droppedShape = shape;
+            droppedShape = shape.Located(renderLoc);
+            droppedBounds = Part::Tools::getBounds(droppedShape);
+            droppedDeflection = usedDeflection;
+            droppedAngle = Base::toRadians(AngularDeflection.getValue());
             BRepTools::Clean(shape, Standard_True);
         }
 

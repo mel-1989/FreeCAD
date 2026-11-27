@@ -192,7 +192,8 @@ public:
         double deviation,
         double angularDeflection,
         bool normalsFromUV = false,
-        const Bnd_Box* deflectionBounds = nullptr
+        const Bnd_Box* deflectionBounds = nullptr,
+        double* usedDeflection = nullptr
     );
 
     static void setupCoinGeometry(
@@ -262,6 +263,8 @@ private:
     // the deflection stock would (stock's bounds read the triangulation it leaves on the shape)
     TopoDS_Shape droppedShape;
     Bnd_Box droppedBounds;
+    double droppedDeflection = 0.0;
+    double droppedAngle = 0.0;
 };
 
 }  // namespace PartGui

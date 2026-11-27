@@ -119,3 +119,57 @@ class DisplayTessellationDropTest(unittest.TestCase):
         self.assertEqual(dropped[2], 0)
         self.assertEqual(dropped[0], kept[0])
         self.assertEqual(dropped[1], kept[1])
+
+
+    def _placed_points(self, keep, name, rot):
+        # loft displayed at a placement, then moved (rotation or translation), then remeshed
+        self.pref.SetBool("KeepDisplayTessellation", keep)
+        obj = self._loft(name)
+        obj.Placement = FreeCAD.Placement(
+            FreeCAD.Vector(3, 4, 5), FreeCAD.Rotation(FreeCAD.Vector(1, 2, 3), 35)
+        )
+        self.doc.recompute()
+        FreeCADGui.updateGui()
+        first = _coin_points(obj)
+        if rot:
+            obj.Placement = FreeCAD.Placement(
+                FreeCAD.Vector(3, 4, 5), FreeCAD.Rotation(FreeCAD.Vector(0, 1, 1), 70)
+            )
+        else:
+            obj.Placement = FreeCAD.Placement(
+                FreeCAD.Vector(30, -40, 15), FreeCAD.Rotation(FreeCAD.Vector(1, 2, 3), 35)
+            )
+        self.doc.recompute()
+        FreeCADGui.updateGui()
+        moved = _coin_points(obj)
+        obj.ViewObject.Deviation = 0.2
+        FreeCADGui.updateGui()
+        return first, moved, _coin_points(obj)
+
+    def test_remesh_after_drop_at_rotated_placement(self):
+        kept = self._points_after_deviation_change_placed(True, "LoftPlacedKept")
+        dropped = self._points_after_deviation_change_placed(False, "LoftPlacedDropped")
+        self.assertEqual(dropped, kept)
+
+    def _points_after_deviation_change_placed(self, keep, name):
+        self.pref.SetBool("KeepDisplayTessellation", keep)
+        obj = self._loft(name)
+        obj.Placement = FreeCAD.Placement(
+            FreeCAD.Vector(3, 4, 5), FreeCAD.Rotation(FreeCAD.Vector(1, 2, 3), 35)
+        )
+        self.doc.recompute()
+        FreeCADGui.updateGui()
+        first = _coin_points(obj)
+        obj.ViewObject.Deviation = 0.2
+        FreeCADGui.updateGui()
+        return first, _coin_points(obj)
+
+    def test_remesh_after_move_rotation(self):
+        kept = self._placed_points(True, "LoftRotKept", True)
+        dropped = self._placed_points(False, "LoftRotDropped", True)
+        self.assertEqual(dropped, kept)
+
+    def test_remesh_after_move_translation(self):
+        kept = self._placed_points(True, "LoftTransKept", False)
+        dropped = self._placed_points(False, "LoftTransDropped", False)
+        self.assertEqual(dropped, kept)
