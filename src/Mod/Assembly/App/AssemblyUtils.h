@@ -45,8 +45,11 @@ class Placement;
 namespace Assembly
 {
 
-/// Whether a generated link element is excluded from assembly operations.
+/// Whether a link or generated link element is excluded from assembly operations.
 bool isSuppressedLinkElement(const App::DocumentObject* obj);
+
+/// Whether a joint references a component that is a suppressed link (the solver skips such a joint).
+bool jointTouchesSuppressedComponent(App::DocumentObject* joint);
 
 // This enum has to be the same as the one in JointObject.py
 enum class JointType

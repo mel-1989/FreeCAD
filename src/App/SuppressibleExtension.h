@@ -48,6 +48,13 @@ public:
     PropertyBool Suppressed;
 };
 
+/**
+ * @brief True when @p obj is an App::Link or an App::LinkElement whose Suppressed flag is set.
+ *
+ * A suppressed link is left out of its parent's sub-objects, children and shape.
+ */
+AppExport bool isSuppressedLinkObject(const DocumentObject* obj);
+
 template<typename ExtensionT>
 class SuppressibleExtensionPythonT: public ExtensionT
 {

@@ -27,6 +27,7 @@
 #include <Base/Tools.h>
 
 #include "Document.h"
+#include "SuppressibleExtension.h"
 #include "GeoFeatureGroupExtension.h"
 #include "GroupExtensionPy.h"
 
@@ -472,7 +473,7 @@ bool GroupExtension::extensionGetSubObject(DocumentObject*& ret,
 bool GroupExtension::extensionGetSubObjects(std::vector<std::string>& ret, int) const
 {
     for (auto obj : Group.getValues()) {
-        if (obj && obj->isAttachedToDocument()) {
+        if (obj && obj->isAttachedToDocument() && !isSuppressedLinkObject(obj)) {
             ret.push_back(std::string(obj->getNameInDocument()) + '.');
         }
     }

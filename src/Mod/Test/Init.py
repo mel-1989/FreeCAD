@@ -30,6 +30,7 @@ FreeCAD.__unit_test__ += [
     "UnitTests",
     "Document",
     "TestLinkSuppression",
+    "TestLinkSuppressTop",
     "TestIntPairList",
     "Metadata",
     "Recompute",

@@ -974,7 +974,9 @@ using LinkExtensionPython = ExtensionPythonT<LinkExtension>;
  * Instances of this class represent links to other objects in the document or
  * even to objects in other documents.
  */
-class AppExport Link: public App::DocumentObject, public App::LinkExtension
+class AppExport Link: public App::DocumentObject,
+                      public App::LinkExtension,
+                      public App::SuppressibleExtension
 {
     PROPERTY_HEADER_WITH_EXTENSIONS(App::Link);
     using inherited = App::DocumentObject;

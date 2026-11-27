@@ -146,7 +146,9 @@ def isLinkGroup(obj):
 
 def isSuppressedLinkElement(obj):
     return (
-        obj is not None and obj.TypeId == "App::LinkElement" and getattr(obj, "Suppressed", False)
+        obj is not None
+        and obj.TypeId in ("App::LinkElement", "App::Link")
+        and getattr(obj, "Suppressed", False)
     )
 
 

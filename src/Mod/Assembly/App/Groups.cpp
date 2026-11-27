@@ -30,6 +30,7 @@
 #include <Base/Tools.h>
 
 #include "Groups.h"
+#include "AssemblyUtils.h"
 #include "BomGroupPy.h"
 #include "JointGroupPy.h"
 #include "SimulationGroupPy.h"
@@ -78,6 +79,10 @@ std::vector<App::DocumentObject*> JointGroup::getJoints()
         auto* prop = dynamic_cast<App::PropertyBool*>(joint->getPropertyByName("Suppressed"));
         if (!prop || prop->getValue()) {
             // Filter grounded joints and deactivated joints.
+            continue;
+        }
+
+        if (jointTouchesSuppressedComponent(joint)) {
             continue;
         }
 

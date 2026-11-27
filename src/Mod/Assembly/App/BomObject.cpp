@@ -31,6 +31,7 @@
 #include <App/DocumentObjectGroup.h>
 #include <App/FeaturePythonPyImp.h>
 #include <App/Link.h>
+#include <App/SuppressibleExtension.h>
 #include <App/PropertyLinks.h>
 #include <App/PropertyStandard.h>
 #include <App/PropertyPythonObject.h>
@@ -168,7 +169,7 @@ void BomObject::hashChildren(
         return;  // a cyclic assembly structure
     }
     for (auto* child : objs) {
-        if (!child) {
+        if (!child || App::isSuppressedLinkObject(child)) {
             continue;
         }
         hashObject(seed, child);
@@ -297,7 +298,7 @@ void BomObject::addObjectChildrenToBom(
     size_t sub_i = 1;
 
     for (auto* child : objs) {
-        if (!child) {
+        if (!child || App::isSuppressedLinkObject(child)) {
             continue;
         }
 

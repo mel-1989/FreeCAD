@@ -119,6 +119,7 @@ SET(AssemblyTests_SRCS
     AssemblyTests/TestSkeleton.py
     AssemblyTests/TestMotion.py
     AssemblyTests/TestBom.py
+    AssemblyTests/TestSuppressedLinks.py
     AssemblyTests/motion_corpus.py
     AssemblyTests/skeleton_corpus.py
     AssemblyTests/interference_gui_fixture.py

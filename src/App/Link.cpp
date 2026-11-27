@@ -58,11 +58,7 @@ namespace
 {
 bool isSuppressedLinkElement(const App::DocumentObject* obj)
 {
-    if (!obj || !obj->isDerivedFrom<App::LinkElement>()) {
-        return false;
-    }
-    auto ext = obj->getExtensionByType<App::SuppressibleExtension>(true);
-    return ext && ext->Suppressed.getValue();
+    return App::isSuppressedLinkObject(obj);
 }
 }  // namespace
 
@@ -2653,6 +2649,7 @@ Link::Link()
 {
     LINK_PROPS_ADD(LINK_PARAMS_LINK);
     LinkExtension::initExtension(this);
+    SuppressibleExtension::initExtension(this);
     static const PropertyIntegerConstraint::Constraints s_constraints = {
         0, std::numeric_limits<int>::max(), 1};
     ElementCount.setConstraints(&s_constraints);
