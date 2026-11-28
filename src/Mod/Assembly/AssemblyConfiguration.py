@@ -565,9 +565,19 @@ def _remove_from_group(state, comp):
     comp.obj.Visibility = False
 
 
+def _is_plain_link(obj):
+    """A top-level ``App::Link`` that is not a link array: it carries its own ``Suppressed`` flag."""
+    return obj.TypeId == "App::Link" and not getattr(obj, "ElementCount", 0)
+
+
 def _suppress_component(assembly, state, comp):
     if comp.kind == "element":
         state.defaults["components"][comp.path] = {"kind": "element", "name": comp.obj.Name,
+                                                   "suppressed": bool(comp.obj.Suppressed)}
+        comp.obj.Suppressed = True
+    elif comp.kind == "group" and _is_plain_link(comp.obj):
+        # the flag keeps the link in its group (and visible), so nothing about the tree order changes
+        state.defaults["components"][comp.path] = {"kind": "link-flag", "name": comp.obj.Name,
                                                    "suppressed": bool(comp.obj.Suppressed)}
         comp.obj.Suppressed = True
     else:
@@ -776,7 +786,7 @@ def _restore(assembly, cfg):
         if rec.get("visible") and not obj.Visibility:
             obj.Visibility = True
     for rec in d["components"].values():
-        if isinstance(rec, dict) and rec["kind"] == "element":
+        if isinstance(rec, dict) and rec["kind"] in ("element", "link-flag"):
             el = doc.getObject(rec["name"])
             if el is None:
                 skipped.append({"kind": "component", "name": rec["name"], "why": "deleted"})
@@ -854,11 +864,12 @@ def _drift(assembly, cfg):
         hit = _expr_for(obj, prop)
         if hit:
             add("expression", obj, prop, "no expression", "%s = %s" % hit)
+    recs = json.loads(cfg.Defaults)["components"] if cfg.Defaults else {}
     for path in ap["components"]:
-        comp = _resolve_component_loose(assembly, path)
+        comp = _resolve_component_loose(assembly, path, recs)
         if comp is None:
             continue
-        if comp.kind == "element":
+        if comp.kind in ("element", "link-flag"):
             if not comp.obj.Suppressed:
                 add("component", comp.obj, "Suppressed", True, False)
         elif comp.container is not None and comp.obj in comp.container.Group:
@@ -908,8 +919,11 @@ def _drift(assembly, cfg):
     return out
 
 
-def _resolve_component_loose(assembly, path):
-    """Like ``_resolve_component`` for an object that is no longer in its group (a suppressed one)."""
+def _resolve_component_loose(assembly, path, recs=None):
+    """Like ``_resolve_component`` for an object that is no longer in its group (a suppressed one).
+
+    ``recs`` is the active configuration's ``Defaults["components"]``: the record kind says how the
+    component was suppressed (flag or group removal)."""
     doc = assembly.Document
     toks = path.split(".")
     container = assembly
@@ -918,7 +932,10 @@ def _resolve_component_loose(assembly, path):
     obj = doc.getObject(toks[-1])
     if obj is None or container is None:
         return None
-    return _Comp(path, obj, container, "element" if obj.TypeId == "App::LinkElement" else "group")
+    kind = (recs or {}).get(path, {}).get("kind")
+    if kind not in ("element", "link-flag", "group"):
+        kind = "element" if obj.TypeId == "App::LinkElement" else "group"
+    return _Comp(path, obj, container, kind)
 
 
 def status(assembly):
@@ -1088,8 +1105,9 @@ def discard(assembly):
                 obj.Suppressed = True
             elif d["kind"] == "component":
                 comp = _resolve_component_loose(assembly, [p for p in ap["components"]
-                                                           if p.split(".")[-1] == d["target"]][0])
-                if comp.kind == "element":
+                                                           if p.split(".")[-1] == d["target"]][0],
+                                                json.loads(cfg.Defaults)["components"])
+                if comp.kind in ("element", "link-flag"):
                     obj.Suppressed = True
                 else:
                     comp.container.removeObject(obj)

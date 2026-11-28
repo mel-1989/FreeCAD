@@ -556,6 +556,95 @@ def sub_assembly_jointed_child(doc):
     return b
 
 
+# ---- slice 4b: a plain link is suppressed by its flag, every other kind by group removal
+
+def _mixed_scene(doc):
+    """The sub-assembly scene plus a link LX, a Part::Box PB and a two-element link array Arr, all fixed to the
+    plate: nothing moves when any of them goes, so the placement truth is the default."""
+    b = _sub_scene(doc)
+    asm, jg = b.asm, doc.getObject("Joints")
+    gl, s_cube = doc.getObject("GL"), doc.getObject("CubeSrc")
+    lx = asm.newObject("App::Link", "LX")
+    lx.LinkedObject = s_cube
+    lx.Placement = P(V(70, 20, 10), R())
+    jt(jg, "JX", "Fixed", gl, P(V(75, 25, 10), R()), lx, P(V(5, 5, 0), R()))
+    pb = asm.newObject("Part::Box", "PB")
+    pb.Length, pb.Width, pb.Height = 8, 8, 8
+    pb.Placement = P(V(70, 50, 10), R())
+    jt(jg, "JP", "Fixed", gl, P(V(74, 54, 10), R()), pb, P(V(4, 4, 0), R()))
+    arr = asm.newObject("App::Link", "Arr")
+    arr.LinkedObject = s_cube
+    arr.ElementCount = 2
+    arr.ShowElement = True
+    doc.recompute()
+    for i, el in enumerate(arr.ElementList):
+        el.Placement = P(V(15 + 30 * i, 60, 10), R())
+        jt(jg, "JE%d" % i, "Fixed", gl, P(V(20 + 30 * i, 65, 10), R()), el, P(V(5, 5, 0), R()))
+    b.comps += [Comp("LX", lx, "CubeSrc", box=(10, 10, 10)),
+                Comp("PB", pb, "PB", box=(8, 8, 8), kind="box")]
+    b.arr = arr
+    return b
+
+
+def _arr_comps(b, owner=None):
+    """The array's elements as components; ``owner`` (the array's path) prefixes their path when the whole array is
+    the thing a configuration suppresses."""
+    b.comps.append(Comp("Arr", b.arr, "CubeSrc", bom=False, keys=[], kind="array"))
+    for i, el in enumerate(b.arr.ElementList):
+        b.comps.append(Comp((owner + "." if owner else "") + el.Name, el, "CubeSrc", keys=["Arr.%d" % i],
+                            box=(10, 10, 10), kind="element"))
+
+
+@case("suppress")
+def mixed_kinds(doc):
+    """One configuration over a link (flag), a Part::Box and a sub-assembly (group removal) and an array element
+    (flag)."""
+    b = _mixed_scene(doc)
+    _arr_comps(b)
+    finish(b)
+    el = b.arr.ElementList[1].Name
+    sup = ["LX", "PB", "Sub", el]
+    b.add(Cfg("Mixed", {"suppress": sup}, suppressed=sup))
+    b.sequence = ["Mixed", None, "Mixed"]
+    return b
+
+
+@case("suppress")
+def nested_flag_under_group(doc):
+    """A link suppressed by its flag inside a sub-assembly that is itself removed from the group."""
+    b = _mixed_scene(doc)
+    _arr_comps(b)
+    finish(b)
+    sup = ["Sub", "Sub.SL2"]
+    b.add(Cfg("Nested", {"suppress": sup}, suppressed=sup))
+    b.sequence = ["Nested", None, "Nested"]
+    return b
+
+
+@case("suppress")
+def array_top_link(doc):
+    """The array's top link (ElementCount > 0) has a flag of its own that suppresses nothing: it goes by group
+    removal, and its elements go with it."""
+    b = _mixed_scene(doc)
+    _arr_comps(b, owner="Arr")
+    finish(b)
+    b.add(Cfg("NoArr", {"suppress": ["Arr"]}, suppressed=["Arr"]))
+    b.sequence = ["NoArr", None, "NoArr"]
+    return b
+
+
+@case("suppress")
+def mixed_link_and_box_with_array_top(doc):
+    """A link, a Part::Box and the array top link together, then a second configuration that swaps them."""
+    b = _mixed_scene(doc)
+    _arr_comps(b, owner="Arr")
+    finish(b)
+    b.add(Cfg("One", {"suppress": ["LX", "PB", "Arr"]}, suppressed=["LX", "PB", "Arr"]))
+    b.add(Cfg("Two", {"suppress": ["Sub.SL"]}, suppressed=["Sub.SL"]))
+    b.sequence = ["One", "Two", "One", None, "Two"]
+    return b
+
+
 @case("link")
 def part_in_separate_document(doc):
     """The parts live in a second document (saved, never modified); the assembly links to them."""

@@ -115,6 +115,8 @@ SET(AssemblyTests_SRCS
     AssemblyTests/TestAssemblyFeature.py
     AssemblyTests/feature_corpus.py
     AssemblyTests/TestConfigurations.py
+    AssemblyTests/TestConfigurationsOldFile.py
+    AssemblyTests/ConfigSuppressGroupRemoval_pre4b.FCStd
     AssemblyTests/configuration_corpus.py
     AssemblyTests/TestSkeleton.py
     AssemblyTests/TestMotion.py
