@@ -1403,6 +1403,7 @@ struct SoFCSelectionRoot::CullInfo
     bool noCull = false;         // view dependent, empty or degenerate: always drawn
     bool viewDependent = false;  // noCull because of view dependent content
     SbBox3f box;          // box of the whole root in the space the root is rendered in
+    const ViewProviderDragger* dragger = nullptr;  // the view provider, if it has ShowPlacement
 };
 
 SoFCSelectionRoot::SoFCSelectionRoot(bool trackCacheMode, ViewProvider* vp)
@@ -1871,18 +1872,15 @@ bool SoFCSelectionRoot::smallCullTest(SoGLRenderAction* action, long pixels, boo
 
     // A component with ShowPlacement on draws its placement indicator, whose size follows the
     // view: draw the whole component, including the roots of the objects it links to.
-    if (viewProvider) {
-        const auto* dragger = dynamic_cast<const ViewProviderDragger*>(viewProvider);
-        if (dragger && dragger->ShowPlacement.getValue()) {
-            exemptBelow = true;
-            return false;
-        }
-    }
-
     if (!cullInfo) {
         cullInfo = new CullInfo;
+        cullInfo->dragger = dynamic_cast<const ViewProviderDragger*>(viewProvider);
     }
     CullInfo& info = *cullInfo;
+    if (info.dragger && viewProvider == info.dragger && info.dragger->ShowPlacement.getValue()) {
+        exemptBelow = true;
+        return false;
+    }
     // Any change below this node (placement, shape, switch, new child) notifies it and gives
     // it a new node id, so the box below always follows a placement change.
     if (!info.valid || info.nodeId != getNodeId()) {
