@@ -2,8 +2,9 @@
 
 """Tests for suppressing a top-level App::Link (G05 slice 4a).
 
-Run with FreeCADCmd -t TestLinkSuppressTop, or FreeCAD -t TestLinkSuppressTop to include the GUI
-tests (a suppressed link draws nothing and keeps its hidden target's visual unbuilt).
+Run with FreeCADCmd -t TestLinkSuppressTop. The GUI tests (a suppressed link draws nothing and keeps its
+hidden target's visual unbuilt) are in TestLinkSuppressTopGui, registered in InitGui.py, so only
+FreeCAD -t TestLinkSuppressTopGui runs them.
 """
 
 import os
@@ -131,92 +132,28 @@ class TestLinkSuppressTop(unittest.TestCase):
         copy = self.doc.copyObject(links[0])
         self.assertTrue(copy.Suppressed)
 
-    @unittest.skipUnless(App.GuiUp, "Requires the FreeCAD GUI")
-    def test_gui_unbuilt_visual_and_picture(self):
-        from pivy import coin
+    def test_own_shape_of_suppressed_link_does_not_raise(self):
+        """R128 LOW 1: Part.getShape of a suppressed link is a shape (or a null shape), never an exception.
 
-        def points(node):
-            action = coin.SoSearchAction()
-            action.setType(coin.SoCoordinate3.getClassTypeId())
-            action.setInterest(coin.SoSearchAction.ALL)
-            action.apply(node)
-            paths = action.getPaths()
-            return sum(paths[i].getTail().point.getNum() for i in range(paths.getLength()))
-
-        part, links = _build(self.doc, "G", 2)
-        targets = [link.LinkedObject for link in links]
-
-        # Shown link: the hidden target builds its visual for the link, and the link draws it.
-        shown_points = points(links[0].ViewObject.RootNode)
-        self.assertGreater(shown_points, 0)
-        self.assertGreater(points(targets[0].ViewObject.RootNode), 0)
-
-        links[0].Suppressed = True
+        A suppressed link element answers with the shape of its target, so a suppressed top-level link does the
+        same (the parent leaves it out through getSubObjects, not through its own shape); a suppressed link
+        array answers with a null shape. Source: this fork's own probe of run 128.
+        """
+        box = self.doc.addObject("Part::Box", "OwnShapeBox")
+        link = self.doc.addObject("App::Link", "OwnShapeLink")
+        link.LinkedObject = box
+        array = self.doc.addObject("App::Link", "OwnShapeArray")
+        array.LinkedObject = box
+        array.ElementCount = 3
         self.doc.recompute()
-        self.assertEqual(points(links[0].ViewObject.RootNode), 0)
-        self.assertGreater(points(links[1].ViewObject.RootNode), 0)
-
-        links[0].Suppressed = False
+        element = array.ElementList[0]
+        element.Suppressed = True
+        want = _shape_metrics(element)
+        link.Suppressed = True
+        array.Suppressed = True
         self.doc.recompute()
-        self.assertEqual(points(links[0].ViewObject.RootNode), shown_points)
+        self.assertEqual(_shape_metrics(link), want)
+        self.assertTrue(Part.getShape(array).isNull())
+        link.Suppressed = False
+        self.assertEqual(_shape_metrics(link), want)
 
-    @unittest.skipUnless(App.GuiUp, "Requires the FreeCAD GUI")
-    def test_gui_reopen_suppressed_keeps_target_visual_unbuilt(self):
-        from pivy import coin
-
-        def points(node):
-            action = coin.SoSearchAction()
-            action.setType(coin.SoCoordinate3.getClassTypeId())
-            action.setInterest(coin.SoSearchAction.ALL)
-            action.apply(node)
-            paths = action.getPaths()
-            return sum(paths[i].getTail().point.getNum() for i in range(paths.getLength()))
-
-        part, links = _build(self.doc, "H", 2)
-        links[0].Suppressed = True
-        self.doc.recompute()
-        with tempfile.TemporaryDirectory() as directory:
-            filename = os.path.join(directory, "TopSuppressGui.FCStd")
-            self.doc.saveAs(filename)
-            App.closeDocument(self.doc.Name)
-            self.doc = None
-            self.doc = App.openDocument(filename)
-            targets = [self.doc.getObject("H_Box0"), self.doc.getObject("H_Box1")]
-            link0 = self.doc.getObject("H_Link0")
-            link1 = self.doc.getObject("H_Link1")
-            self.assertEqual(points(targets[0].ViewObject.RootNode), 0)
-            self.assertGreater(points(targets[1].ViewObject.RootNode), 0)
-            shown = points(link1.ViewObject.RootNode)
-
-            link0.Suppressed = False
-            self.doc.recompute()
-            self.assertGreater(points(targets[0].ViewObject.RootNode), 0)
-            self.assertGreater(points(link0.ViewObject.RootNode), 0)
-            # The link that stayed shown is unchanged.
-            self.assertEqual(points(link1.ViewObject.RootNode), shown)
-
-    @unittest.skipUnless(App.GuiUp, "Requires the FreeCAD GUI")
-    def test_gui_shared_target_unaffected(self):
-        from pivy import coin
-
-        def points(node):
-            action = coin.SoSearchAction()
-            action.setType(coin.SoCoordinate3.getClassTypeId())
-            action.setInterest(coin.SoSearchAction.ALL)
-            action.apply(node)
-            paths = action.getPaths()
-            return sum(paths[i].getTail().point.getNum() for i in range(paths.getLength()))
-
-        box = self.doc.addObject("Part::Box", "Shared")
-        box.ViewObject.Visibility = False
-        a = self.doc.addObject("App::Link", "LA")
-        b = self.doc.addObject("App::Link", "LB")
-        a.LinkedObject = box
-        b.LinkedObject = box
-        self.doc.recompute()
-        before = points(b.ViewObject.RootNode)
-        self.assertGreater(before, 0)
-        a.Suppressed = True
-        self.doc.recompute()
-        self.assertEqual(points(b.ViewObject.RootNode), before)
-        self.assertGreater(points(box.ViewObject.RootNode), 0)
