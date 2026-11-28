@@ -25,10 +25,12 @@
 
 #include <cstddef>
 #include <list>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include <Inventor/SbBox3f.h>
 #include <Inventor/elements/SoLazyElement.h>
 #include <Inventor/fields/SoSFBool.h>
 #include <Inventor/fields/SoSFColor.h>
@@ -302,6 +304,20 @@ public:
     }
     void setViewProvider(ViewProvider* vp);
 
+    /** G05 slice 5a: mark this root as a "component" that the small-component cull
+     * (preference View/SmallComponentCullPixels) may skip when it projects under the
+     * threshold. View provider roots are components by default; LinkView array element
+     * roots opt in explicitly.
+     */
+    void setSmallCullCandidate(bool on)
+    {
+        smallCullCandidate = on;
+    }
+    bool isSmallCullCandidate() const
+    {
+        return smallCullCandidate;
+    }
+
     void GLRenderBelowPath(SoGLRenderAction* action) override;
     void GLRenderInPath(SoGLRenderAction* action) override;
 
@@ -483,6 +499,21 @@ protected:
 
     void renderPrivate(SoGLRenderAction*, bool inPath);
     bool _renderPrivate(SoGLRenderAction*, bool inPath);
+public:
+    /// Held by the viewer root for one traversal: caches view, projection and viewport once
+    /// instead of once per root (small-component cull, only with the preference on).
+    struct SmallCullFrameScope
+    {
+        explicit SmallCullFrameScope(SoState* state);
+        ~SmallCullFrameScope();
+        SmallCullFrameScope(const SmallCullFrameScope&) = delete;
+        SmallCullFrameScope& operator=(const SmallCullFrameScope&) = delete;
+        bool active;
+    };
+
+protected:
+    bool smallCullTest(SoGLRenderAction* action, long pixels, bool& exemptBelow);
+    bool hasLiveSelection() const;
 
     class Stack: public std::vector<SoNode*>
     {
@@ -542,6 +573,21 @@ protected:
     SoColorPacker shapeColorPacker;
 
     ViewProvider* viewProvider;
+
+    // G05 slice 5a small-component cull state (allocated on first use with the cull on)
+    struct CullInfo
+    {
+        SbUniqueId nodeId = 0;
+        bool valid = false;
+        bool noCull = false;         // view dependent, empty or degenerate: always drawn
+        bool viewDependent = false;  // noCull because of view dependent content
+        SbBox3f box;  // box of the whole root in the space the root is rendered in
+    };
+    CullInfo cullInfo;
+    struct SmallCullFrame;
+    static SmallCullFrame smallCullFrame;
+    static void refreshSmallCullFrame(SoState* state);
+    bool smallCullCandidate = false;
 };
 
 /**

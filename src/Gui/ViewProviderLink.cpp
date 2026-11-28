@@ -1009,6 +1009,8 @@ public:
     {
         pcTransform = new SoTransform;
         pcRoot = new SoFCSelectionRoot(true);
+        // G05 slice 5a: an array element is a component the small-component cull may skip
+        pcRoot->setSmallCullCandidate(true);
         pcSwitch = new SoSwitch;
         pcSwitch->addChild(pcRoot);
         pcSwitch->whichChild = 0;
