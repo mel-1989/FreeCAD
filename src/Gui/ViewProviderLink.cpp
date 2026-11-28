@@ -446,7 +446,11 @@ public:
         }
         else {
             if (ViewParams::instance()->getUseSelectionRoot()) {
-                pcSnapshot = new SoFCSelectionRoot;
+                auto snapshotRoot = new SoFCSelectionRoot;
+                // G05 slice 5c: a linked object's snapshot is a component of its own (an
+                // App::Origin or datum below a linked Part, the Part itself, a linked leaf)
+                snapshotRoot->setSmallCullCandidate(true);
+                pcSnapshot = snapshotRoot;
             }
             else {
                 pcSnapshot = new SoSeparator;
@@ -1066,6 +1070,11 @@ LinkView::LinkView()
     , autoSubLink(true)
 {
     pcLinkRoot = new SoFCSelectionRoot;
+    // G05 slice 5c: the link root has no view provider of its own, but it is the component that
+    // stands for a link wherever a linked App::Part or Body holds the link (the Part's snapshot
+    // reuses this node, the link's view provider root is not in that graph), so the small
+    // component cull has to test it
+    pcLinkRoot->setSmallCullCandidate(true);
 }
 
 LinkView::~LinkView()

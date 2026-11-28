@@ -49,6 +49,93 @@ def _differing(a, b):
     return n
 
 
+def _origin_toggle_follows_scan(test, origin_view_object):
+    """Mutant (iv) of run 130 and 131: the per-root scan cache that ignores a node id change.
+
+    The cull is on from the start and the origin starts hidden, so every root on the way caches a scan
+    that finds no view dependent content. Showing the origin then changes a switch below those roots,
+    which gives them new node ids; the stale scan would let the origin's datums (a few pixels of
+    geometry plus constant size annotations) pass the size test and vanish at this zoom. The shown
+    origin must draw exactly as it does with the cull off, and hiding it again must draw nothing.
+    """
+    # the link stays at the origin: the Part is small, so are the datums' own boxes, and only the
+    # constant size annotations keep them on screen
+    test._orthographic(3000.0)
+    origin_view_object.Visibility = False
+    _flush()
+    test._cull(0)
+    no_origin = test._image("no_origin")
+    origin_view_object.Visibility = True
+    _flush()
+    origin_off = test._image("origin_off")
+    origin_pixels = _differing(origin_off, no_origin)
+    test.assertGreater(origin_pixels, 10, "the origin must draw")
+    origin_view_object.Visibility = False
+    _flush()
+    test._cull(THRESHOLD)
+    hidden_first = test._image("hidden_first")  # the scans are cached here, with no datum drawn
+    test.assertLess(_differing(hidden_first, no_origin), 30)
+    origin_view_object.Visibility = True
+    _flush()
+    shown_on = test._image("shown_on")
+    # the datums of the origin are drawn, as with the cull off (the link, culled, may differ)
+    test.assertGreater(
+        _differing(shown_on, hidden_first), origin_pixels // 2, "origin not drawn after the toggle"
+    )
+    test.assertLess(_differing(shown_on, origin_off), 30, "origin changed by the cull")
+    origin_view_object.Visibility = False
+    _flush()
+    test.assertLess(_differing(test._image("hidden_again"), no_origin), 30, "origin still drawn")
+
+
+def _kit_switch_toggle_follows_scan(test, root):
+    """Mutant (iv) again, with content whose switch the test owns.
+
+    An (empty) node kit stands for view dependent content, and sits under a SoSwitch of the Part's
+    root that starts at -1 (nothing drawn). With the cull on, the roots above cache a scan that finds
+    nothing, and the link is culled. Switching the kit on changes the switch field, which gives every
+    root above it a new node id: the scan must be redone, find owned content, and the link is drawn
+    whole. A cache that ignores the node id would keep the first answer and cull the link. Switching
+    the kit off again culls the link again.
+    """
+    test.link.Placement = App.Placement(App.Vector(600, 0, 0), App.Rotation())
+    test._orthographic(3000.0)
+    test._cull(0)
+    with_link = test._image("with_link")
+    test.link.ViewObject.Visibility = False
+    _flush()
+    without_link = test._image("without_link")
+    test.link.ViewObject.Visibility = True
+    _flush()
+    test.assertGreater(_differing(with_link, without_link), 0, "the link must draw")
+    switch = coin.SoSwitch()
+    switch.whichChild = -1
+    switch.addChild(coin.SoSeparatorKit())
+    root.addChild(switch)
+    _flush()
+    test._cull(THRESHOLD)
+    test.assertGreater(_differing(test._image("kit_hidden"), with_link), 0, "link not culled")
+    switch.whichChild = 0
+    _flush()
+    test.assertEqual(_differing(test._image("kit_shown"), with_link), 0, "stale scan: link culled")
+    switch.whichChild = -1
+    _flush()
+    test.assertGreater(_differing(test._image("kit_hidden_again"), with_link), 0, "link not culled again")
+    root.removeChild(switch)
+    _flush()
+
+
+def _differing_columns(a, b):
+    """The columns in which two QImages differ."""
+    assert a.size() == b.size()
+    cols = set()
+    for y in range(a.height()):
+        for x in range(a.width()):
+            if a.pixel(x, y) != b.pixel(x, y):
+                cols.add(x)
+    return sorted(cols)
+
+
 @unittest.skipUnless(App.GuiUp, "Requires the FreeCAD GUI")
 class TestSmallComponentCullGui(unittest.TestCase):
     def setUp(self):
@@ -315,3 +402,214 @@ class TestSmallComponentCullPartGui(TestSmallComponentCullGui):
         self.part.ViewObject.RootNode.removeChild(kit)
         _flush()
         self.assertGreater(_differing(self._image("removed"), with_link), 0, "link not culled again")
+
+    def test_scan_cache_follows_an_origin_toggle_with_the_cull_on(self):
+        _origin_toggle_follows_scan(self, self.part.Origin.ViewObject)
+
+    def test_scan_cache_follows_a_switch_toggle_with_the_cull_on(self):
+        _kit_switch_toggle_follows_scan(self, self.part.ViewObject.RootNode)
+
+
+@unittest.skipUnless(App.GuiUp, "Requires the FreeCAD GUI")
+class TestSmallComponentCullLinkedPartGui(TestSmallComponentCullGui):
+    """Slice 5c repair (run 132): the cull below a link to an App::Part.
+
+    A link to a Part draws the Part's children through the link's own roots, not through the
+    children's view provider roots, so the leaf links reach the scene as roots that the cull has to
+    test as well. The inherited tests run again with the leaf link (self.link) inside a Part that is
+    only shown through a second link, self.top.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.part = self.doc.addObject("App::Part", "Part")
+        self.part.addObject(self.link)
+        self.top = self.doc.addObject("App::Link", "Top")
+        self.top.LinkedObject = self.part
+        self.doc.recompute()
+        self.part.ViewObject.Visibility = False
+        self.top.ViewObject.Visibility = True
+        self.link.ViewObject.Visibility = True
+        _flush()
+
+    def _add_anchor(self):
+        """A big link in the Part, so that the links to the Part are not culled as a whole and only
+        the small leaf below them is tested (a link to a Part that is itself small is culled by the
+        link's own root, which hides the leaf roots from the test)."""
+        big = self.doc.addObject("Part::Box", "BigBox")
+        big.Length = 2000
+        big.Width = 10
+        big.Height = 10
+        big.ViewObject.Visibility = False
+        anchor = self.doc.addObject("App::Link", "Anchor")
+        anchor.LinkedObject = big
+        anchor.Placement = App.Placement(App.Vector(-1000, 1500, 0), App.Rotation())
+        self.part.addObject(anchor)
+        self.doc.recompute()
+        anchor.ViewObject.Visibility = True
+        _flush()
+
+    def _second_top(self, name, placement, scale=1.0):
+        top = self.doc.addObject("App::Link", name)
+        top.LinkedObject = self.part
+        top.Placement = placement
+        top.Scale = scale
+        self.doc.recompute()
+        top.ViewObject.Visibility = True
+        _flush()
+        return top
+
+    def test_selected_link_is_never_culled(self):
+        # The inherited test selects the leaf object itself, which is not what the scene shows
+        # here (the link to the Part is). The selection below a link to a Part is the last test.
+        pass
+
+    def test_leaf_links_below_a_link_to_a_part_are_culled_and_origin_pixels_stay(self):
+        # the leaf is at a distance from the origin so that its pixels are not under a datum
+        self.link.Placement = App.Placement(App.Vector(600, 0, 0), App.Rotation())
+        self._orthographic(3000.0)
+        self.part.Origin.ViewObject.Visibility = True
+        _flush()
+        self._cull(0)
+        origin_off = self._image("origin_off")
+        self._cull(THRESHOLD)
+        far_on = self._image("far_on")
+        # The Part's origin follows the size of its content, so the reference is the cull off, not
+        # a render without the leaf: the leaf (a few pixels) is the only thing that disappears.
+        lost = _differing(far_on, origin_off)
+        self.assertGreater(lost, 0, "leaf below a link to a Part not culled")
+        self.assertLess(lost, 30)
+        self.part.Origin.ViewObject.Visibility = False
+        _flush()
+        self._cull(0)
+        no_origin = self._image("no_origin")
+        self.assertGreater(_differing(origin_off, no_origin), 10, "the origin must draw")
+        self.assertGreater(_differing(far_on, no_origin), _differing(origin_off, no_origin) // 2)
+        # zoomed in the leaf draws again, exactly as with the cull off
+        self.camera.height.setValue(300.0)
+        _flush()
+        self.part.Origin.ViewObject.Visibility = True
+        _flush()
+        self._cull(0)
+        near_off = self._image("near_off")
+        self._cull(THRESHOLD)
+        self.assertEqual(_differing(self._image("near_on"), near_off), 0, "near leaf culled")
+
+    def test_scan_cache_follows_an_origin_toggle_with_the_cull_on(self):
+        _origin_toggle_follows_scan(self, self.part.Origin.ViewObject)
+
+    def test_scan_cache_follows_a_switch_toggle_with_the_cull_on(self):
+        _kit_switch_toggle_follows_scan(self, self.part.ViewObject.RootNode)
+
+    def test_one_part_linked_twice_at_different_scales(self):
+        # Both links share every root below them. The small instance (the leaf is 1 px) is culled
+        # and the big one (50 times as large, 50 px, 100 to 200 px to the right of it) is not,
+        # whichever is drawn first.
+        self._add_anchor()
+        big = self._second_top("Big", App.Placement(App.Vector(1200, 0, 0), App.Rotation()), 50.0)
+        self._orthographic(3000.0)
+        self._cull(0)
+        both_off = self._image("both_off")
+        self.top.ViewObject.Visibility = False
+        _flush()
+        big_only_off = self._image("big_only_off")
+        self.top.ViewObject.Visibility = True
+        _flush()
+        self._cull(THRESHOLD)
+        both_on = self._image("both_on")
+        xs = _differing_columns(both_on, both_off)
+        self.assertTrue(xs, "the small instance must be culled")
+        self.assertLess(max(xs), 250, "the big instance changed: decision leaked")
+        # the other order: the big instance is drawn first, then the small one comes back
+        self.top.ViewObject.Visibility = False
+        _flush()
+        self.assertEqual(_differing(self._image("big_only_on"), big_only_off), 0, "big culled")
+        self.top.ViewObject.Visibility = True
+        _flush()
+        self.assertEqual(_differing(self._image("both_on_again"), both_on), 0)
+        big.ViewObject.Visibility = False
+        _flush()
+        self._cull(0)
+        small_only_off = self._image("small_only_off")
+        self._cull(THRESHOLD)
+        xs = _differing_columns(self._image("small_only_on"), small_only_off)
+        self.assertTrue(xs, "small instance not culled on its own")
+
+    def test_one_part_linked_twice_near_and_far_from_a_perspective_camera(self):
+        self._add_anchor()
+        self.view.setCameraType("Perspective")
+        self.view.viewTop()
+        self.camera = self.view.getCameraNode()
+        self.camera.position.setValue(5.0, 5.0, 2000.0)
+        self.camera.nearDistance.setValue(1.0)
+        self.camera.farDistance.setValue(5000.0)
+        _flush()
+        near = self._second_top("Near", App.Placement(App.Vector(-30, 0, 1900), App.Rotation()))
+        self._cull(0)
+        both_off = self._image("both_off")
+        self.top.ViewObject.Visibility = False
+        _flush()
+        near_only_off = self._image("near_only_off")
+        self.top.ViewObject.Visibility = True
+        _flush()
+        self.assertGreater(_differing(both_off, near_only_off), 0, "the far instance must draw")
+        self.assertGreater(_differing(near_only_off, self._without(near)), 100)
+        self._cull(THRESHOLD)
+        self.assertEqual(_differing(self._image("both_on"), near_only_off), 0, "decision leaked")
+
+    def _without(self, top):
+        top.ViewObject.Visibility = False
+        _flush()
+        img = self._image("without")
+        top.ViewObject.Visibility = True
+        _flush()
+        return img
+
+    def test_an_instance_off_screen_does_not_change_the_others(self):
+        self._add_anchor()
+        far_away = self._second_top("Away", App.Placement(App.Vector(1.0e6, 0, 0), App.Rotation()))
+        self._orthographic(3000.0)
+        empty = self._empty()
+        self._cull(THRESHOLD)
+        self.assertEqual(_differing(self._image("far_on"), empty), 0, "leaf not culled")
+        far_away.Placement = App.Placement(App.Vector(300, 0, 0), App.Rotation())
+        self.doc.recompute()
+        _flush()
+        self._cull(0)
+        self.assertGreater(_differing(self._image("moved_in_off"), self._empty()), 0, "leaf must draw")
+        empty = self._empty()
+        self._cull(THRESHOLD)
+        self.assertEqual(_differing(self._image("moved_in"), empty), 0, "leaf not culled when moved in")
+
+    def test_leaf_selected_through_one_link_only(self):
+        self._add_anchor()
+        # The same leaf roots are reached through both links. Selecting the leaf below the first
+        # draws it there (never culled), the second stays culled.
+        second = self._second_top("Second", App.Placement(App.Vector(1200, 0, 0), App.Rotation()))
+        self._orthographic(3000.0)
+        self._cull(0)
+        unselected_off = self._image("unselected_off")
+        Selection.addSelection(self.doc.Name, self.top.Name, self.link.Name + ".")
+        for _ in range(40):
+            _flush()
+            selected_off = self._image("selected_off")
+            if _differing(selected_off, unselected_off) > 0:
+                break
+        self.assertGreater(_differing(selected_off, unselected_off), 0, "selection not visible")
+        self._cull(THRESHOLD)
+        selected_on = self._image("selected_on")
+        # The second leaf is about 100 px to the right of the first (the image is 400 px wide). With
+        # the cull on only the second leaf disappears: every differing pixel is in its half.
+        xs = _differing_columns(selected_on, selected_off)
+        self.assertTrue(xs, "second instance not culled")
+        self.assertGreaterEqual(min(xs), 260, "the selected leaf changed")
+        # and the selected leaf is really drawn: clearing the selection culls it as well
+        Selection.clearSelection()
+        for _ in range(40):
+            _flush()
+            cleared = self._image("cleared")
+            if _differing(cleared, selected_on) > 0:
+                break
+        xs = _differing_columns(cleared, selected_on)
+        self.assertTrue(xs, "the selected leaf was not drawn")
+        self.assertLess(max(xs), 260, "the second instance changed")
