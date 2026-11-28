@@ -19,6 +19,7 @@ SET(Test_SRCS
     TestApp.py
     TestLinkSuppression.py
     TestLinkSuppressTop.py
+    TestLinkSuppressTopGui.py
     TestIntPairList.py
     TestGui.py
     TestPySideUic.py

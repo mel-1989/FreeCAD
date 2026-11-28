@@ -64,6 +64,22 @@ bool isSuppressedLinkElement(const App::DocumentObject* obj)
     return App::isSuppressedLinkObject(obj);
 }
 
+namespace
+{
+/// Whether the object at any step of `subname` below `root` is a suppressed link (steps are the dotted
+/// names up to the last dot; what follows the last dot is an element name such as Face1).
+bool pathPassesThroughSuppressedLink(App::DocumentObject* root, const std::string& subname)
+{
+    for (auto dot = subname.find('.'); dot != std::string::npos; dot = subname.find('.', dot + 1)) {
+        auto* step = root->getSubObject(subname.substr(0, dot + 1).c_str());
+        if (isSuppressedLinkElement(step)) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
 bool jointTouchesSuppressedComponent(App::DocumentObject* joint)
 {
     for (const char* ref : {"Reference1", "Reference2", "ObjectToGround"}) {
@@ -74,8 +90,20 @@ bool jointTouchesSuppressedComponent(App::DocumentObject* joint)
         App::DocumentObject* part = nullptr;
         if (auto* xl = dynamic_cast<App::PropertyXLinkSub*>(prop)) {
             part = xl->getValue();
+            if (isSuppressedLinkElement(part)) {
+                return true;
+            }
+            // A component nested below the referenced object, reached through a suppressed link.
+            if (part) {
+                for (const auto& sub : xl->getSubValues()) {
+                    if (pathPassesThroughSuppressedLink(part, sub)) {
+                        return true;
+                    }
+                }
+            }
+            continue;
         }
-        else if (auto* l = dynamic_cast<App::PropertyLink*>(prop)) {
+        if (auto* l = dynamic_cast<App::PropertyLink*>(prop)) {
             part = l->getValue();
         }
         if (isSuppressedLinkElement(part)) {
