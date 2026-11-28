@@ -213,3 +213,105 @@ class TestSmallComponentCullGui(unittest.TestCase):
         self.box.ViewObject.Visibility = True
         _flush()
         return img
+
+
+@unittest.skipUnless(App.GuiUp, "Requires the FreeCAD GUI")
+class TestSmallComponentCullPartGui(TestSmallComponentCullGui):
+    """Slice 5c: the cull inside an App::Part, whose origin datums hold view dependent kits.
+
+    The inherited tests run again with the link inside a Part, and the tests below add the Origin
+    and ShowPlacement cases.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.part = self.doc.addObject("App::Part", "Part")
+        self.part.addObject(self.link)
+        self.doc.recompute()
+        self.part.ViewObject.Visibility = True
+        self.link.ViewObject.Visibility = True
+        _flush()
+
+    def _empty_part(self):
+        """The same view with the link hidden and the Part and its origin as they are."""
+        return self._empty()
+
+    def test_links_in_a_part_are_culled_far_and_draw_near(self):
+        self._orthographic(3000.0)
+        empty = self._empty_part()
+        self._cull(0)
+        self.assertGreater(_differing(self._image("far_off"), empty), 0)
+        self._cull(THRESHOLD)
+        self.assertEqual(_differing(self._image("far_on"), empty), 0, "link in a Part not culled")
+        self.camera.height.setValue(40.0)
+        _flush()
+        self._cull(0)
+        near_off = self._image("near_off")
+        self.assertGreater(_differing(near_off, self._empty()), 100)
+        self._cull(THRESHOLD)
+        self.assertEqual(_differing(self._image("near_on"), near_off), 0, "near link culled")
+
+    def test_visible_origin_still_draws_and_links_are_still_culled(self):
+        # The link sits away from the origin so that its pixels are not under a datum. The Part's
+        # size follows its content, so the reference is the cull off, not a render without the link.
+        self.link.Placement = App.Placement(App.Vector(600, 0, 0), App.Rotation())
+        self._orthographic(3000.0)
+        self.part.Origin.ViewObject.Visibility = False
+        _flush()
+        self._cull(0)
+        no_origin = self._image("no_origin")
+        self.part.Origin.ViewObject.Visibility = True
+        _flush()
+        origin_off = self._image("origin_off")
+        origin_pixels = _differing(origin_off, no_origin)
+        self.assertGreater(origin_pixels, 10, "the origin must draw")
+        self._cull(THRESHOLD)
+        far_on = self._image("far_on")
+        # the link (a few pixels at this zoom) disappears, the origin datums stay
+        lost = _differing(far_on, origin_off)
+        self.assertGreater(lost, 0, "link in a Part with a visible origin not culled")
+        self.assertLess(lost, 30)
+        self.assertGreater(_differing(far_on, no_origin), origin_pixels // 2, "origin culled")
+        # the scan follows the origin's switches while the cull is on: hidden, then shown again
+        self.part.Origin.ViewObject.Visibility = False
+        _flush()
+        hidden_on = self._image("hidden_on")
+        self.assertLess(_differing(hidden_on, no_origin), 30, "origin still drawn when hidden")
+        self.part.Origin.ViewObject.Visibility = True
+        _flush()
+        self.assertEqual(_differing(self._image("shown_again"), far_on), 0, "origin not drawn again")
+        # zoomed in, the link draws again beside the origin
+        self.camera.height.setValue(300.0)
+        _flush()
+        self._cull(0)
+        near_off = self._image("near_off")
+        self._cull(THRESHOLD)
+        self.assertEqual(_differing(self._image("near_on"), near_off), 0)
+
+    def test_part_that_owns_view_dependent_content_draws_its_links_whole(self):
+        # An (empty) node kit directly under the Part's root stands for the placement indicator
+        # of a ShowPlacement view provider: the Part owns view dependent content, so it is never
+        # culled and nothing below it is, including the links. If the owned case were treated like
+        # content that sits only inside a nested cull candidate (mutant 4 of run 130), the link
+        # would be culled. The same Part without the kit culls its link (test above).
+        self.link.Placement = App.Placement(App.Vector(600, 0, 0), App.Rotation())
+        self._orthographic(3000.0)
+        self._cull(0)
+        with_link = self._image("with_link")
+        self.link.ViewObject.Visibility = False
+        _flush()
+        without_link = self._image("without_link")
+        self.assertGreater(_differing(with_link, without_link), 0, "the link must draw")
+        self.link.ViewObject.Visibility = True
+        _flush()
+        self._cull(THRESHOLD)
+        self.assertGreater(_differing(self._image("culled"), with_link), 0, "link not culled")
+
+        kit = coin.SoSeparatorKit()
+        self.part.ViewObject.RootNode.addChild(kit)
+        _flush()
+        self.assertEqual(_differing(self._image("owned_on"), with_link), 0, "owned content: link culled")
+        # taking the kit away makes the Part cullable and its link culled again
+        self.part.ViewObject.RootNode.removeChild(kit)
+        _flush()
+        self.assertGreater(_differing(self._image("removed"), with_link), 0, "link not culled again")
