@@ -87,7 +87,17 @@ class TestConfigurationsOldFile(unittest.TestCase):
         names = [o.Name for o in self.asm.Group]
         self.assertEqual(names.index(LINK), INDEX_BEFORE, "S's link not restored on the switch: %s" % names)
         self.assertTrue(self.link.Visibility)
-        self.assertNotIn(self.doc.getObject(OTHER_LINK), self.asm.Group)
+        other = self.doc.getObject(OTHER_LINK)
+        rec = json.loads(AC.active(self.asm).Defaults)["components"].get(OTHER_LINK)
+        self.assertIsNotNone(rec, "no Defaults record for %s under %s" % (OTHER_LINK, OTHER_CONFIG))
+        kind = rec.get("kind")
+        if kind == "link-flag":      # slice 4b: new activations suppress a plain link by the flag, Group untouched
+            self.assertIn(other, self.asm.Group, "link-flag record but %s left asm.Group" % OTHER_LINK)
+            self.assertIs(other.Suppressed, True, "link-flag record but %s.Suppressed is not True" % OTHER_LINK)
+        elif kind == "group":        # pre-4b behaviour
+            self.assertNotIn(other, self.asm.Group, "group record but %s is still in asm.Group" % OTHER_LINK)
+        else:
+            self.fail("unexpected Defaults record kind %r for %s" % (kind, OTHER_LINK))
         AC.activate(self.asm, None)
         self.assertEqual([o.Name for o in self.asm.Group], GROUP_BEFORE)
         self.assertEqual(self._joint_flags(), JOINT_SUPPRESSED_BEFORE)
