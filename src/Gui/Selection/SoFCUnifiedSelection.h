@@ -25,6 +25,7 @@
 
 #include <cstddef>
 #include <list>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -302,6 +303,20 @@ public:
     }
     void setViewProvider(ViewProvider* vp);
 
+    /** G05 slice 5a: mark this root as a "component" that the small-component cull
+     * (preference View/SmallComponentCullPixels) may skip when it projects under the
+     * threshold. View provider roots are components by default; LinkView array element
+     * roots opt in explicitly.
+     */
+    void setSmallCullCandidate(bool on)
+    {
+        smallCullCandidate = on;
+    }
+    bool isSmallCullCandidate() const
+    {
+        return smallCullCandidate;
+    }
+
     void GLRenderBelowPath(SoGLRenderAction* action) override;
     void GLRenderInPath(SoGLRenderAction* action) override;
 
@@ -483,6 +498,8 @@ protected:
 
     void renderPrivate(SoGLRenderAction*, bool inPath);
     bool _renderPrivate(SoGLRenderAction*, bool inPath);
+    bool smallCullTest(SoGLRenderAction* action, long pixels, bool& exemptBelow);
+    bool hasLiveSelection() const;
 
     class Stack: public std::vector<SoNode*>
     {
@@ -542,6 +559,11 @@ protected:
     SoColorPacker shapeColorPacker;
 
     ViewProvider* viewProvider;
+
+    // G05 slice 5a small-component cull state (allocated on first use with the cull on)
+    struct CullInfo;
+    CullInfo* cullInfo = nullptr;
+    bool smallCullCandidate = false;
 };
 
 /**

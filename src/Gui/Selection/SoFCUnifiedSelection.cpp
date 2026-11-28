@@ -23,6 +23,9 @@
 
 #include <FCConfig.h>
 
+#include <algorithm>
+#include <limits>
+
 #include <Inventor/SoFullPath.h>
 #include <Inventor/SoPickedPoint.h>
 
@@ -45,6 +48,11 @@
 #include <Inventor/elements/SoLineWidthElement.h>
 #include <Inventor/elements/SoMaterialBindingElement.h>
 #include <Inventor/elements/SoModelMatrixElement.h>
+#include <Inventor/elements/SoProjectionMatrixElement.h>
+#include <Inventor/elements/SoViewingMatrixElement.h>
+#include <Inventor/elements/SoViewportRegionElement.h>
+#include <Inventor/nodekits/SoBaseKit.h>
+#include <Inventor/nodes/SoGroup.h>
 #include <Inventor/elements/SoOverrideElement.h>
 #include <Inventor/elements/SoShapeStyleElement.h>
 #include <Inventor/elements/SoSwitchElement.h>
@@ -84,6 +92,10 @@
 
 #include "SoFCUnifiedSelection.h"
 #include "SelectionColors.h"
+#include "Inventor/So3DAnnotation.h"
+#include "Inventor/SoAutoZoomTranslation.h"
+#include "Inventor/SoFCBoundingBox.h"
+#include "Inventor/SoFCScreenSpaceGroup.h"
 #include "Application.h"
 #include "Document.h"
 #include "DocumentObserver.h"
@@ -93,6 +105,7 @@
 #include "ViewParams.h"
 #include "ViewProvider.h"
 #include "ViewProviderDocumentObject.h"
+#include "ViewProviderDragger.h"
 
 
 FC_LOG_LEVEL_INIT("SoFCUnifiedSelection", false, true, true)
@@ -1382,6 +1395,16 @@ SoFCSelectionRoot* SoFCSelectionRoot::ShapeColorNode;
 
 SO_NODE_SOURCE(SoFCSelectionRoot)
 
+// G05 slice 5a small-component cull state, see smallCullTest()
+struct SoFCSelectionRoot::CullInfo
+{
+    SbUniqueId nodeId = 0;
+    bool valid = false;
+    bool noCull = false;         // view dependent, empty or degenerate: always drawn
+    bool viewDependent = false;  // noCull because of view dependent content
+    SbBox3f box;          // box of the whole root in the space the root is rendered in
+};
+
 SoFCSelectionRoot::SoFCSelectionRoot(bool trackCacheMode, ViewProvider* vp)
     : SoFCSeparator(trackCacheMode)
     , viewProvider(vp)
@@ -1392,9 +1415,13 @@ SoFCSelectionRoot::SoFCSelectionRoot(bool trackCacheMode, ViewProvider* vp)
     SO_NODE_DEFINE_ENUM_VALUE(SelectStyles, Box);
     SO_NODE_DEFINE_ENUM_VALUE(SelectStyles, PassThrough);
     SO_NODE_SET_SF_ENUM_TYPE(selectionStyle, SelectStyles);
+    smallCullCandidate = vp != nullptr;
 }
 
-SoFCSelectionRoot::~SoFCSelectionRoot() = default;
+SoFCSelectionRoot::~SoFCSelectionRoot()
+{
+    delete cullInfo;
+}
 
 void SoFCSelectionRoot::initClass()
 {
@@ -1415,6 +1442,7 @@ void SoFCSelectionRoot::finish()
 void SoFCSelectionRoot::setViewProvider(ViewProvider* vp)
 {
     viewProvider = vp;
+    smallCullCandidate = vp != nullptr;
 }
 
 SoNode* SoFCSelectionRoot::getCurrentRoot(bool front, SoNode* def)
@@ -1723,8 +1751,219 @@ bool SoFCSelectionRoot::renderBBox(
 
 static std::time_t _CyclicLastReported;
 
+// ---------------------------------------------------------------------------------
+// G05 slice 5a: small-component culling.
+//
+// Level-of-detail practice (compare Coin's SoSeparator frustum culling and SoLevelOfDetail):
+// a component whose bounding box projects to fewer than N screen pixels is not drawn. The test
+// is done in the render path only, so picking, preselection, bounding box and fit actions are
+// untouched.
+
+namespace
+{
+
+// Nodes whose drawing is not bounded by the bounding box, or whose bounding box depends on
+// the view (auto zoom, screen space, delayed annotations, kits such as axis crosses).
+bool containsViewDependentNode(SoNode* node, std::unordered_set<SoNode*>& seen)
+{
+    if (!seen.insert(node).second) {
+        return false;
+    }
+    if (node->isOfType(SoAutoZoomTranslation::getClassTypeId())
+        || node->isOfType(So3DAnnotation::getClassTypeId())
+        || node->isOfType(Inventor::SoFCScreenSpaceGroup::getClassTypeId())
+        || node->isOfType(SoSkipBoundingGroup::getClassTypeId())
+        || node->isOfType(SoBaseKit::getClassTypeId())) {
+        return true;
+    }
+    if (node->isOfType(SoGroup::getClassTypeId())) {
+        SoChildList* children = node->getChildren();
+        for (int i = 0, n = children ? children->getLength() : 0; i < n; ++i) {
+            if (containsViewDependentNode((*children)[i], seen)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+// Number of enclosing roots that are exempt from the small-component cull because their subtree
+// holds view dependent content: a link with ShowPlacement on is drawn as a whole, including the
+// roots of the objects it links to.
+static int smallCullExemptDepth = 0;
+
+namespace
+{
+struct SmallCullExemptScope
+{
+    bool active;
+    explicit SmallCullExemptScope(bool on)
+        : active(on)
+    {
+        if (active) {
+            ++smallCullExemptDepth;
+        }
+    }
+    ~SmallCullExemptScope()
+    {
+        if (active) {
+            --smallCullExemptDepth;
+        }
+    }
+    SmallCullExemptScope(const SmallCullExemptScope&) = delete;
+    SmallCullExemptScope& operator=(const SmallCullExemptScope&) = delete;
+};
+}  // namespace
+
+bool SoFCSelectionRoot::hasLiveSelection() const
+{
+    // Selection, preselection and sub-element highlight contexts are all stored in the first
+    // root of the path, so asking the front root covers every component below it. Contexts
+    // stay in the map after they are cleared, so look at their content.
+    for (const auto& it : contextMap) {
+        const auto* ctx = it.second.get();
+        if (!ctx) {
+            continue;
+        }
+        if (const auto* sel = dynamic_cast<const SelContext*>(ctx)) {
+            if (sel->selAll || sel->hlAll) {
+                return true;
+            }
+        }
+        else if (const auto* elem = dynamic_cast<const SoFCSelectionContext*>(ctx)) {
+            if (elem->isSelected() || elem->isHighlighted()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool SoFCSelectionRoot::smallCullTest(SoGLRenderAction* action, long pixels, bool& exemptBelow)
+{
+    SoState* state = action->getState();
+    exemptBelow = false;
+
+    // inside a view dependent component that is drawn whole
+    if (smallCullExemptDepth > 0) {
+        return false;
+    }
+
+    // A render cache above us would bake the decision into a display list.
+    if (SoCacheElement::anyOpen(state)) {
+        return false;
+    }
+    // Under a whole-object selection or highlight colour.
+    if (!SelColorStack.empty() || !HlColorStack.empty()) {
+        return false;
+    }
+    const SoFCSelectionRoot* front
+        = SelStack.empty() ? this : static_cast<const SoFCSelectionRoot*>(SelStack.front());
+    if (front->hasLiveSelection()) {
+        return false;
+    }
+    if ((front->viewProvider && front->viewProvider->isEditing())
+        || (viewProvider && viewProvider->isEditing())) {
+        return false;
+    }
+
+    // A component with ShowPlacement on draws its placement indicator, whose size follows the
+    // view: draw the whole component, including the roots of the objects it links to.
+    if (viewProvider) {
+        const auto* dragger = dynamic_cast<const ViewProviderDragger*>(viewProvider);
+        if (dragger && dragger->ShowPlacement.getValue()) {
+            exemptBelow = true;
+            return false;
+        }
+    }
+
+    if (!cullInfo) {
+        cullInfo = new CullInfo;
+    }
+    CullInfo& info = *cullInfo;
+    // Any change below this node (placement, shape, switch, new child) notifies it and gives
+    // it a new node id, so the box below always follows a placement change.
+    if (!info.valid || info.nodeId != getNodeId()) {
+        info.valid = true;
+        info.nodeId = getNodeId();
+        info.noCull = false;
+        info.viewDependent = false;
+        std::unordered_set<SoNode*> seen;
+        if (containsViewDependentNode(this, seen)) {
+            info.noCull = true;
+            info.viewDependent = true;
+        }
+        else {
+            auto data = static_cast<SoFCBBoxRenderInfo*>(so_bbox_storage->get());
+            if (!data->bboxaction) {
+                data->bboxaction = new SoGetBoundingBoxAction(SbViewportRegion());
+            }
+            data->bboxaction->setViewportRegion(action->getViewportRegion());
+            SoSwitchElement::set(data->bboxaction->getState(), SoSwitchElement::get(state));
+            data->bboxaction->apply(this);
+            SbXfBox3f xbbox = data->bboxaction->getXfBoundingBox();
+            if (xbbox.isEmpty()) {
+                info.noCull = true;
+            }
+            else {
+                info.box = xbbox.project();
+                SbVec3f size = info.box.getSize();
+                // a lone point or marker has no size to compare, never cull it
+                info.noCull = !(size.length() > 0.0f);
+            }
+        }
+    }
+    if (info.noCull) {
+        exemptBelow = info.viewDependent;
+        return false;
+    }
+
+    SbMatrix mvp = SoModelMatrixElement::get(state);
+    mvp.multRight(SoViewingMatrixElement::get(state));
+    mvp.multRight(SoProjectionMatrixElement::get(state));
+
+    SbVec3f lo = info.box.getMin();
+    SbVec3f hi = info.box.getMax();
+    float minX = std::numeric_limits<float>::max();
+    float minY = minX;
+    float maxX = -minX;
+    float maxY = -minX;
+    for (int i = 0; i < 8; ++i) {
+        const float p[4] = {
+            (i & 1) ? hi[0] : lo[0],
+            (i & 2) ? hi[1] : lo[1],
+            (i & 4) ? hi[2] : lo[2],
+            1.0f,
+        };
+        // row vector times matrix, as Coin does
+        const float w = p[0] * mvp[0][3] + p[1] * mvp[1][3] + p[2] * mvp[2][3] + mvp[3][3];
+        if (!(w > 1e-6f)) {
+            return false;  // at or behind the eye plane: the projection is meaningless
+        }
+        const float x = (p[0] * mvp[0][0] + p[1] * mvp[1][0] + p[2] * mvp[2][0] + mvp[3][0]) / w;
+        const float y = (p[0] * mvp[0][1] + p[1] * mvp[1][1] + p[2] * mvp[2][1] + mvp[3][1]) / w;
+        minX = std::min(minX, x);
+        maxX = std::max(maxX, x);
+        minY = std::min(minY, y);
+        maxY = std::max(maxY, y);
+    }
+    const SbVec2s vp = SoViewportRegionElement::get(state).getViewportSizePixels();
+    const float extent = std::max((maxX - minX) * 0.5f * vp[0], (maxY - minY) * 0.5f * vp[1]);
+    return extent < static_cast<float>(pixels);
+}
+
 void SoFCSelectionRoot::renderPrivate(SoGLRenderAction* action, bool inPath)
 {
+    bool exemptBelow = false;
+    if (!inPath && smallCullCandidate) {
+        const long pixels = ViewParams::smallComponentCullPixels();
+        if (pixels > 0 && smallCullTest(action, pixels, exemptBelow)) {
+            return;
+        }
+    }
+    SmallCullExemptScope exemptScope(exemptBelow);
     if (ViewParams::instance()->getCoinCycleCheck() && !SelStack.nodeSet.insert(this).second) {
         std::time_t t = std::time(nullptr);
         if (_CyclicLastReported < t) {

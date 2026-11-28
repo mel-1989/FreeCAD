@@ -105,4 +105,5 @@ FreeCAD.__unit_test__ += [
     "TestCoinNodeSnapshots",
     "TestViewProviderLink",
     "TestLinkSuppressTopGui",
+    "TestSmallComponentCullGui",
 ]

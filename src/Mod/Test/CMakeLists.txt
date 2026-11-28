@@ -20,6 +20,7 @@ SET(Test_SRCS
     TestLinkSuppression.py
     TestLinkSuppressTop.py
     TestLinkSuppressTopGui.py
+    TestSmallComponentCullGui.py
     TestIntPairList.py
     TestGui.py
     TestPySideUic.py

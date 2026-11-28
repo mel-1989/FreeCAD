@@ -152,6 +152,16 @@ public:
     bool getRenderProjectedBBox() const;
     void setRenderProjectedBBox(bool);
 
+    // G05 slice 5a: components whose projected screen extent is under this many pixels are not
+    // drawn (0 = off). The preference is re-read whenever it changes, and smallComponentCullPixels()
+    // is the hot-path read (one relaxed atomic load, no map lookup) used once per scene graph node.
+    long getSmallComponentCullPixels() const;
+    void setSmallComponentCullPixels(long);
+    static long smallComponentCullPixels();
+
+protected:
+    void OnChange(Base::Subject<const char*>& subject, const char* sReason) override;
+
 private:
     void setup();
 };

@@ -24,10 +24,27 @@
 #include <App/Application.h>
 #include "ViewParams.h"
 
+#include <atomic>
+#include <cstring>
+
 using namespace Gui;
+
+namespace
+{
+std::atomic<long> smallComponentCullPixelsCache {0};
+}
 
 void ViewParams::setup()
 {
+    static_assert(
+        Base::is_getter<decltype(&ViewParams::getSmallComponentCullPixels), Int::value_type>,
+        "Mismatching signature"
+    );
+    static_assert(
+        Base::is_setter<decltype(&ViewParams::setSmallComponentCullPixels), Int::value_type>,
+        "Mismatching signature"
+    );
+
     static_assert(
         Base::is_getter<decltype(&ViewParams::getUseNewSelection), Bool::value_type>,
         "Mismatching signature"
@@ -418,6 +435,7 @@ void ViewParams::setup()
     addParameter("SelectionColor", Unsigned {0x1cad1cff});
     addParameter("UseTightBoundingBox", Bool {true});
     addParameter("RenderProjectedBBox", Bool {true});
+    addParameter("SmallComponentCullPixels", Int {0});
 }
 
 ViewParams::ViewParams()
@@ -823,4 +841,30 @@ bool ViewParams::getRenderProjectedBBox() const
 void ViewParams::setRenderProjectedBBox(bool v)
 {
     setValue("RenderProjectedBBox", v);
+}
+
+long ViewParams::getSmallComponentCullPixels() const
+{
+    return getValue<long>("SmallComponentCullPixels");
+}
+
+void ViewParams::setSmallComponentCullPixels(long v)
+{
+    setValue("SmallComponentCullPixels", v);
+}
+
+long ViewParams::smallComponentCullPixels()
+{
+    return smallComponentCullPixelsCache.load(std::memory_order_relaxed);
+}
+
+void ViewParams::OnChange(Base::Subject<const char*>& subject, const char* sReason)
+{
+    Base::ParameterObserver::OnChange(subject, sReason);
+    if (sReason && std::strcmp(sReason, "SmallComponentCullPixels") == 0) {
+        smallComponentCullPixelsCache.store(
+            getSmallComponentCullPixels(),
+            std::memory_order_relaxed
+        );
+    }
 }
