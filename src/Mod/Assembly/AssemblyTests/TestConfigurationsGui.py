@@ -163,7 +163,8 @@ class TestConfigurationViewProvider(GuiCase):
         self.doc.removeObject(cfg.Name)                   # what the tree command does next
         self.assertIsNone(AC.active(self.asm))
         self.assertEqual(self.doc.getObject(F.SLIDER).Distance.Value, 70.0)
-        self.assertIsNotNone(self.doc.LB.getParentGeoFeatureGroup())   # LB is back in the assembly
+        self.assertIsNotNone(self.doc.LB.getParentGeoFeatureGroup())   # LB never left the assembly (flag, 4b)
+        self.assertFalse(self.doc.LB.Suppressed)                       # and its flag is back to the default
 
 
 class TestConfigurationsGui(GuiCase):
@@ -579,6 +580,7 @@ class TestConfigurationsGui(GuiCase):
         self.assertIsNone(AC.active(self.asm))
         self.assertEqual(self.doc.getObject(F.SLIDER).Distance.Value, 70.0)
         self.assertIn(self.doc.LB, self.asm.Group)
+        self.assertFalse(self.doc.LB.Suppressed)
 
     def test_cancel_after_an_edit_on_top_restores_a_deleted_configuration(self):
         panel = self.start()
@@ -597,7 +599,8 @@ class TestConfigurationsGui(GuiCase):
         st = AC.status(self.asm)
         return {"active": st["active"], "drift": sorted((d["target"], d["property"], d["found"]) for d in st["drift"]),
                 "labels": [c.Label for c in AC.configurations(self.asm)],
-                "slider": self.doc.getObject(F.SLIDER).Distance.Value, "LBin": self.doc.LB in self.asm.Group}
+                "slider": self.doc.getObject(F.SLIDER).Distance.Value, "LBin": self.doc.LB in self.asm.Group,
+                "LBflag": bool(self.doc.LB.Suppressed)}
 
     def user_edit(self):
         self.doc.openTransaction("User edit")

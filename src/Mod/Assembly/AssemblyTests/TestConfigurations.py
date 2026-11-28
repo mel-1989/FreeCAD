@@ -50,6 +50,11 @@ def _reaches(reach, toks):
     return any(r[:len(toks)] == toks for r in reach)
 
 
+def is_flag_kind(obj):
+    """Independent of the module under test: a plain App::Link (not an array top link) carries the flag."""
+    return obj.TypeId == "App::Link" and obj.ElementCount == 0
+
+
 def _hit(path, sup):
     return any(path == s or path.startswith(s + ".") for s in sup)
 
@@ -172,10 +177,20 @@ def check_state(b, cfg, default_keys, tally, tmp, with_export=True):
         probs.append("suppressed set %s, want %s" % (sorted(AC.suppressed(asm)), sorted(sup)))
     tally.suppressed_checked += 1
     for c in b.comps:
+        if c.kind == "array" and c.path in sup:
+            # an array top link keeps the group path: its own flag suppresses nothing (slice 4b scope)
+            if c.obj.getParentGeoFeatureGroup() is not None or c.obj.Suppressed:
+                probs.append("array top link %s is not removed from its group alone (flag %s)" % (
+                    c.path, c.obj.Suppressed))
+        elif c.kind == "array" and (c.obj.getParentGeoFeatureGroup() is None or c.obj.Suppressed):
+            probs.append("array top link %s is not present" % c.path)
         if c.kind == "array" or (_hit(c.path, sup) and c.path not in sup):
             continue
-        if c.obj.TypeId == "App::LinkElement":
+        if c.obj.TypeId == "App::LinkElement" or is_flag_kind(c.obj):
+            # slice 4b: an element and a plain top-level link are suppressed by the flag and stay in their group
             gone = bool(c.obj.Suppressed)
+            if c.path in sup and is_flag_kind(c.obj) and c.obj.getParentGeoFeatureGroup() is None:
+                probs.append("%s is suppressed by the flag but left its group" % c.path)
         else:
             gone = c.obj.getParentGeoFeatureGroup() is None
         if gone != (c.path in sup):
@@ -734,10 +749,13 @@ def delete_active_problems():
         sig0 = AC.signature(doc)
         AC.create(asm, "S", suppress=["LB", "LA"])
         AC.activate(asm, "S")
+        if not (doc.LA.Suppressed and doc.LB.Suppressed):
+            problems.append("a suppressed link does not carry the flag")
         doc.removeObject(AC.active(asm).Name)
         if AC.signature(doc) != sig0:
             problems.append("deleting the active configuration did not restore the default signature")
-        if doc.LB not in asm.Group or doc.LA not in asm.Group or doc.JB.Suppressed:
+        if doc.LB not in asm.Group or doc.LA not in asm.Group or doc.JB.Suppressed or doc.LA.Suppressed \
+                or doc.LB.Suppressed:
             problems.append("a suppressed component or joint stayed suppressed after its configuration was deleted")
         if not doc.LB.Visibility:
             problems.append("a restored component stayed hidden")
@@ -751,9 +769,11 @@ def deleted_object_problems():
     doc, asm = _fresh("RepGone")
     problems = []
     try:
-        AC.create(asm, "S", suppress=["LB", "LA"])
+        pb = asm.newObject("Part::Box", "PB")
+        AC.create(asm, "S", suppress=["LB", "LA", "PB"])
         AC.activate(asm, "S")
         doc.removeObject("LB")
+        doc.removeObject("PB")
         try:
             rep = AC.activate(asm, None)
         except Exception as exc:
@@ -761,10 +781,11 @@ def deleted_object_problems():
         json.dumps(rep)
         if AC.status(asm)["active"] is not None:
             problems.append("the assembly is stuck in the configuration")
-        if doc.LA not in asm.Group or doc.JA.Suppressed:
+        if doc.LA not in asm.Group or doc.JA.Suppressed or doc.LA.Suppressed:
             problems.append("the other suppressed component was not restored")
-        if not any(sk["name"] == "LB" for sk in rep.get("restore_skipped", [])):
-            problems.append("the deleted object is not reported: %s" % rep.get("restore_skipped"))
+        for gone in ("LB", "PB"):      # a flag-suppressed link and a group-removed box
+            if not any(sk["name"] == gone for sk in rep.get("restore_skipped", [])):
+                problems.append("the deleted object %s is not reported: %s" % (gone, rep.get("restore_skipped")))
     finally:
         App.closeDocument(doc.Name)
     return problems
@@ -864,7 +885,7 @@ def lost_proxy_problems():
         if AC.status(asm)["configurations"] != ["S", "T"] or AC.status(asm)["active"] != "S":
             problems.append("configurations without a proxy are not recognised: %s" % AC.status(asm))
         AC.activate(asm, "T")
-        if doc.LB not in asm.Group:
+        if doc.LB not in asm.Group or doc.LB.Suppressed:
             problems.append("activation through a recovered configuration did not restore the defaults")
         if not isinstance(AC.active(asm).Proxy, AC.AssemblyConfiguration):
             problems.append("the proxy was not re-attached")
@@ -877,18 +898,44 @@ def copy_active_problems():
     doc, asm = _fresh("RepCopy")
     problems = []
     try:
-        AC.create(asm, "S", suppress=["LB"])
+        # LB goes by its flag (it stays in the group); PB is a Part::Box and leaves the group: the copy must still
+        # find it, because the default component set includes what the active configuration took out
+        asm.newObject("Part::Box", "PB")
+        AC.create(asm, "S", suppress=["LB", "PB"])
         AC.activate(asm, "S")
         try:
             AC.copy(asm, "S", "S2")
         except AC.ConfigurationError as exc:
             return ["copy of the active configuration failed: %s" % exc]
         cp = [c for c in AC.configurations(asm) if c.Label == "S2"][0]
-        if json.loads(cp.Overrides)["suppress"] != ["LB"]:
+        if json.loads(cp.Overrides)["suppress"] != ["LB", "PB"]:
             problems.append("the copy lost the suppression")
         AC.activate(asm, "S2")
-        if AC.suppressed(asm) != ["LB"]:
-            problems.append("the copy does not suppress LB")
+        if sorted(AC.suppressed(asm)) != ["LB", "PB"]:
+            problems.append("the copy does not suppress LB and PB")
+    finally:
+        App.closeDocument(doc.Name)
+    return problems
+
+
+def suppressed_user_move_problems():
+    """A group-removed component the user moves while its configuration is active keeps the move (slice 4b
+    retarget of what the placement bookkeeping protects: a flag-suppressed link stays in the group, so only a
+    component that left the group exercises the out-of-group branch of the placement map)."""
+    doc, asm = _fresh("RepMove")
+    problems = []
+    try:
+        pb = asm.newObject("Part::Box", "PB")
+        doc.recompute()
+        AC.create(asm, "S", suppress=["PB", "LB"])
+        AC.activate(asm, "S")
+        moved = App.Placement(App.Vector(7, 8, 9), App.Rotation(App.Vector(0, 0, 1), 30))
+        pb.Placement = moved
+        AC.activate(asm, None)
+        if not pb.Placement.isSame(moved, 1e-9):
+            problems.append("the move of a suppressed, group-removed component was overwritten by the restore")
+        if pb not in asm.Group:
+            problems.append("the component did not come back into the group")
     finally:
         App.closeDocument(doc.Name)
     return problems
@@ -899,16 +946,27 @@ def visibility_problems():
     doc, asm = _fresh("RepVis")
     problems = []
     try:
+        pb, pc = asm.newObject("Part::Box", "PB"), asm.newObject("Part::Box", "PC")
+        pc.Visibility = False
+        pb.Visibility = True
         doc.LA.Visibility = False
-        AC.create(asm, "S", suppress=["LA", "LB"])
+        AC.create(asm, "S", suppress=["LA", "LB", "PB", "PC"])
         AC.activate(asm, "S")
-        if doc.LB.Visibility or doc.LA.Visibility:
+        # a group-removed component is hidden (nothing else would hide it outside the group)
+        if pb.Visibility or pc.Visibility:
             problems.append("a suppressed component is still visible")
+        # a flag-suppressed link keeps its Visibility verbatim: the view provider draws nothing for the flag
+        if doc.LB.Visibility is not True or doc.LA.Visibility is not False:
+            problems.append("the flag changed a link's Visibility")
+        if not (doc.LA.Suppressed and doc.LB.Suppressed):
+            problems.append("a suppressed link does not carry the flag")
         AC.activate(asm, None)
-        if not doc.LB.Visibility:
+        if not pb.Visibility:
             problems.append("a visible component stayed hidden after the restore")
-        if doc.LA.Visibility:
+        if pc.Visibility:
             problems.append("a hidden component became visible after the restore")
+        if not doc.LB.Visibility or doc.LA.Visibility or doc.LA.Suppressed or doc.LB.Suppressed:
+            problems.append("a link's Visibility or flag is wrong after the restore")
     finally:
         App.closeDocument(doc.Name)
     return problems
@@ -1008,24 +1066,42 @@ def feature_refresh_on_delete_problems():
     restored component is back among their Dependencies and the cached cut data is dropped (the BOM half of
     the consumer refresh is covered by the BOM rows of every case)."""
     import AssemblyFeature as AF
-    doc, asm = _fresh("RepFeatRefresh")
+    doc = App.newDocument("RepFeatRefresh")
+    b = C.rig(doc)
+    asm = b.asm
     problems = []
     try:
+        # a Part::Box ahead of the feature is a group-removal component; the links are suppressed by the flag
+        asm.newObject("Part::Box", "PB")
         C.rig_feature(C.Built(doc, asm))
         doc.recompute()
-        AC.create(asm, "S", suppress=["LA"])
-        AC.activate(asm, "S")
         cut = doc.Cut1
-        if doc.LA in list(cut.Dependencies):
+        AC.create(asm, "S", suppress=["PB"])
+        AC.activate(asm, "S")
+        if doc.PB in list(cut.Dependencies):
             problems.append("the feature still depends on the suppressed component")
         AF.affected(cut)
         if cut.Proxy.results is None:
             problems.append("the probe could not fill the feature's cut data")
         doc.removeObject(AC.active(asm).Name)
-        if doc.LA not in list(cut.Dependencies):
+        if doc.PB not in list(cut.Dependencies):
             problems.append("the restored component is missing from the feature's Dependencies right after the delete")
         if cut.Proxy.results is not None:
             problems.append("the feature kept stale cut data after the delete")
+        # a flag-suppressed link stays in the group, so it stays a dependency; the cut data is dropped all the same
+        AC.create(asm, "F", suppress=["LA"])
+        AC.activate(asm, "F")
+        if doc.LA not in list(cut.Dependencies):
+            problems.append("a flag-suppressed link left the feature's Dependencies")
+        if "LA" in {c.get("path") or c.get("key") for c in AF.affected(cut)["components"]}:
+            problems.append("the cut still reaches a flag-suppressed link")
+        if cut.Proxy.results is None:
+            problems.append("the probe could not fill the feature's cut data (flag)")
+        doc.removeObject(AC.active(asm).Name)
+        if doc.LA.Suppressed:
+            problems.append("deleting the active configuration left the link flag set")
+        if cut.Proxy.results is not None:
+            problems.append("the feature kept stale cut data after the delete (flag)")
     finally:
         App.closeDocument(doc.Name)
     return problems
@@ -1033,6 +1109,7 @@ def feature_refresh_on_delete_problems():
 
 REPAIR_PROBES = (delete_active_problems, deleted_object_problems, user_edit_kept_problems,
                  remap_edit_drift_problems, lost_proxy_problems, copy_active_problems, visibility_problems,
+                 suppressed_user_move_problems,
                  expression_after_problems, stale_active_problems, lost_feature_proxy_problems,
                  feature_refresh_on_delete_problems)
 
@@ -1251,6 +1328,202 @@ class TestConfigurations(unittest.TestCase):
                     self.assertLess(ae, ANG_TOL)
             finally:
                 App.closeDocument(doc.Name)
+
+    # ---- slice 4b: a plain top-level link is suppressed by its flag, everything else by group removal
+
+    def _consumer_values(self, asm, tmp):
+        """What the consumers see: interference keys, BOM rows, cut hits, shape and STEP solids and volume."""
+        doc = asm.Document
+        doc.recompute()
+        keys = sorted(i.key for i in Interference.resolve(asm).insts)
+        rows = bom_rows(C.Built(doc, asm))
+        cuts = {f.Name: sorted(c.get("path") or c.get("key") for c in AF.affected(f)["components"])
+                for f in AF.features(asm)}
+        shp = asm.Shape
+        path = os.path.join(tmp, "out.step")
+        Import.export([asm], path)
+        d = App.newDocument("StepBack")
+        try:
+            Import.insert(path, d.Name)
+            solids = [s for o in d.RootObjects if hasattr(o, "Shape") for s in o.Shape.Solids]
+        finally:
+            App.closeDocument(d.Name)
+        return {"keys": keys, "bom": rows, "cuts": cuts, "shape": (len(shp.Solids), shp.Volume),
+                "step": (len(solids), sum(s.Volume for s in solids))}
+
+    def _rig_with_feature(self, name):
+        doc = App.newDocument(name)
+        b = C.rig(doc)
+        C.rig_feature(b)
+        C.finish(b)
+        return doc, b.asm
+
+    def test_flag_suppression_leaves_the_group_alone_and_restores_exactly(self):
+        """Checks 2 and 3: the group is untouched, and every consumer sees what group removal showed."""
+        tmp = tempfile.mkdtemp(prefix="cfg4b")
+        doc, asm = self._rig_with_feature("Flag4b")
+        ref_doc, ref_asm = self._rig_with_feature("Flag4bRef")
+        try:
+            sig0 = AC.signature(doc)
+            before = [o.Name for o in asm.Group]
+            AC.create(asm, "NoA", suppress=["LA"])
+            group_with_cfg = [o.Name for o in asm.Group]
+            AC.activate(asm, "NoA")
+            self.assertEqual([o.Name for o in asm.Group], group_with_cfg)
+            self.assertEqual(group_with_cfg[:len(before)], before)
+            self.assertTrue(doc.LA.Suppressed)
+            self.assertTrue(doc.LA.Visibility)
+            self.assertEqual(AC.active(asm).Name, AC._find(asm, "NoA").Name)
+            self.assertEqual(json.loads(AC.active(asm).Defaults)["components"]["LA"],
+                             {"kind": "link-flag", "name": "LA", "suppressed": False})
+            got = self._consumer_values(asm, tmp)
+            # the reference is what group removal (the pre-4b behaviour) gave: the link out of the group, the
+            # joints that reach it suppressed
+            ref_asm.removeObject(ref_doc.LA)
+            ref_doc.JA.Suppressed = True
+            ref_doc.JD.Suppressed = True
+            ref_asm.solve()
+            want = self._consumer_values(ref_asm, tmp)
+            self.assertEqual(got["keys"], want["keys"])
+            self.assertEqual(got["bom"], want["bom"])
+            self.assertEqual(got["cuts"], want["cuts"])
+            self.assertEqual(got["shape"][0], want["shape"][0])
+            self.assertEqual(got["step"][0], want["step"][0])
+            for k in ("shape", "step"):
+                self.assertLessEqual(abs(got[k][1] - want[k][1]), VOL_REL * want[k][1])
+            self.assertEqual(want["cuts"], {"Cut1": ["LB", "LD"]})
+            AC.activate(asm, None)
+            self.assertFalse(doc.LA.Suppressed)
+            self.assertEqual(AC.signature(doc), sig0)
+            self.assertEqual([o.Name for o in asm.Group], group_with_cfg)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            App.closeDocument(doc.Name)
+            App.closeDocument(ref_doc.Name)
+
+    def test_round_trips_undo_and_reopen_keep_the_flag(self):
+        """Check 4: A, B, A, one undo step per activation, save and reopen."""
+        tmp = tempfile.mkdtemp(prefix="cfg4b")
+        doc, asm = _fresh("RoundTrip4b")
+        try:
+            sig0 = AC.signature(doc)
+            AC.create(asm, "A", suppress=["LA"])
+            AC.create(asm, "B", suppress=["LB", "LC"])
+            AC.activate(asm, "A")
+            sig_a = AC.full_signature(doc)
+            AC.activate(asm, "B")
+            self.assertEqual((doc.LA.Suppressed, doc.LB.Suppressed, doc.LC.Suppressed), (False, True, True))
+            sig_b = AC.full_signature(doc)
+            AC.activate(asm, "A")
+            self.assertEqual(AC.full_signature(doc), sig_a)
+            self.assertEqual((doc.LA.Suppressed, doc.LB.Suppressed, doc.LC.Suppressed), (True, False, False))
+            # one undo step per activation
+            undo = doc.UndoCount
+            AC.activate(asm, "B")
+            self.assertEqual(doc.UndoCount, undo + 1)
+            doc.undo()
+            self.assertEqual(AC.full_signature(doc), sig_a)
+            self.assertTrue(doc.LA.Suppressed)
+            self.assertFalse(doc.LB.Suppressed)
+            doc.redo()
+            self.assertEqual(AC.full_signature(doc), sig_b)
+            # save and reopen: the flag and the active configuration survive
+            path = os.path.join(tmp, "flag.FCStd")
+            doc.saveAs(path)
+            App.closeDocument(doc.Name)
+            doc = App.openDocument(path)
+            asm = [o for o in doc.Objects if o.TypeId == "Assembly::AssemblyObject"][0]
+            self.assertEqual(AC.status(asm)["active"], "B")
+            self.assertTrue(doc.LB.Suppressed and doc.LC.Suppressed and not doc.LA.Suppressed)
+            self.assertIn(doc.LB, asm.Group)
+            AC.activate(asm, None)
+            self.assertEqual(AC.signature(doc), sig0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            App.closeDocument(doc.Name)
+
+    def test_mixed_kinds_restore_exactly_and_drift_names_the_kind(self):
+        """Check 6: link and element by flag, box and sub-assembly by group; drift names Suppressed or Group."""
+        doc = App.newDocument("Mixed4b")
+        try:
+            b = C.build_case(doc, "mixed_kinds")
+            sig0 = AC.signature(doc)
+            AC.create(b.asm, "Mixed", **b.cfgs["Mixed"].create)
+            before = [o.Name for o in b.asm.Group]
+            AC.activate(b.asm, "Mixed")
+            el = b.arr.ElementList[1]
+            self.assertTrue(doc.LX.Suppressed and el.Suppressed)
+            self.assertIn(doc.LX, b.asm.Group)
+            self.assertNotIn(doc.PB, b.asm.Group)
+            self.assertNotIn(doc.Sub, b.asm.Group)
+            kinds = {p: r["kind"] for p, r in json.loads(AC.active(b.asm).Defaults)["components"].items()}
+            self.assertEqual(kinds, {"LX": "link-flag", "PB": "group", "Sub": "group", el.Name: "element"})
+            self.assertEqual(AC.status(b.asm)["drift"], [])
+            doc.LX.Suppressed = False
+            doc.PB.Visibility = True
+            b.asm.addObject(doc.PB)
+            drift = sorted((d["target"], d["property"]) for d in AC.status(b.asm)["drift"])
+            self.assertEqual(drift, [("LX", "Suppressed"), ("PB", "Group")])
+            AC.discard(b.asm)
+            self.assertEqual(AC.status(b.asm)["drift"], [])
+            self.assertTrue(doc.LX.Suppressed)
+            self.assertNotIn(doc.PB, b.asm.Group)
+            AC.activate(b.asm, None)
+            self.assertEqual(AC.signature(doc), sig0)
+            self.assertEqual([o.Name for o in b.asm.Group if not AC._is_config(o)],
+                             [n for n in before if not AC._is_config(doc.getObject(n))])
+        finally:
+            App.closeDocument(doc.Name)
+
+    def test_array_top_link_goes_by_group_removal(self):
+        doc = App.newDocument("ArrTop4b")
+        try:
+            b = C.build_case(doc, "array_top_link")
+            sig0 = AC.signature(doc)
+            AC.create(b.asm, "NoArr", **b.cfgs["NoArr"].create)
+            AC.activate(b.asm, "NoArr")
+            self.assertNotIn(b.arr, b.asm.Group)
+            self.assertFalse(b.arr.Suppressed)
+            self.assertEqual(json.loads(AC.active(b.asm).Defaults)["components"]["Arr"]["kind"], "group")
+            AC.activate(b.asm, None)
+            self.assertIn(b.arr, b.asm.Group)
+            self.assertEqual(AC.signature(doc), sig0)
+        finally:
+            App.closeDocument(doc.Name)
+
+    def test_link_under_a_removed_sub_assembly_equals_built_without(self):
+        """Check 8: a flagged link inside a group-removed sub-assembly equals the assembly built without both."""
+        doc = App.newDocument("Nested4b")
+        ref = App.newDocument("Nested4bRef")
+        try:
+            b = C.build_case(doc, "nested_flag_under_group")
+            AC.create(b.asm, "Nested", **b.cfgs["Nested"].create)
+            AC.activate(b.asm, "Nested")
+            self.assertTrue(doc.getObject("SL2").Suppressed)
+            self.assertNotIn(doc.Sub, b.asm.Group)
+            rb = C._mixed_scene(ref)
+            C._arr_comps(rb)
+            ref.removeObject("JS")
+            sub = ref.Sub
+            sub.removeObjectsFromDocument()
+            ref.removeObject("Sub")
+            C.finish(rb)
+            want = {o.Name: o.Placement for o in AC._components(rb.asm)}
+            got = {o.Name: o.Placement for o in AC._components(b.asm)}
+            self.assertEqual(sorted(got), sorted(want))
+            for n, plc in want.items():
+                pe, ae = _pl_err(got[n], plc)
+                self.assertLess(pe, 1e-9, n)
+                self.assertLess(ae, 1e-9, n)
+            self.assertEqual(sorted(i.key for i in Interference.resolve(b.asm).insts),
+                             sorted(i.key for i in Interference.resolve(rb.asm).insts))
+            self.assertEqual(bom_rows(b), bom_rows(rb))
+            AC.activate(b.asm, None)
+            self.assertFalse(doc.getObject("SL2").Suppressed)
+            self.assertIn(doc.Sub, b.asm.Group)
+        finally:
+            App.closeDocument(doc.Name)
+            App.closeDocument(ref.Name)
 
     def test_repair_1_regressions(self):
         for fn in REPAIR_PROBES:

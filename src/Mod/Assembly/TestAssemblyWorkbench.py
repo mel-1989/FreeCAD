@@ -31,6 +31,7 @@ from AssemblyTests.TestInterference import TestInterference
 from AssemblyTests.TestReplaceComponent import TestReplaceComponent
 from AssemblyTests.TestAssemblyFeature import TestAssemblyFeature
 from AssemblyTests.TestConfigurations import TestConfigurations
+from AssemblyTests.TestConfigurationsOldFile import TestConfigurationsOldFile
 from AssemblyTests.TestSkeleton import TestSkeleton
 from AssemblyTests.TestMotion import TestMotion
 from AssemblyTests.TestBom import TestBom
@@ -45,6 +46,7 @@ True if TestInterference else False
 True if TestReplaceComponent else False
 True if TestAssemblyFeature else False
 True if TestConfigurations else False
+True if TestConfigurationsOldFile else False
 True if TestSkeleton else False
 True if TestMotion else False
 True if TestBom else False

@@ -531,7 +531,8 @@ def remove_mass(mass):
 # ------------------------------------------------------------------ the assembly's parts and joints
 
 def _suppressed_element(obj):
-    return obj.TypeId == "App::LinkElement" and bool(getattr(obj, "Suppressed", False))
+    # a link element, or a plain top-level link that a configuration suppresses by its flag (slice 4b)
+    return obj.TypeId in ("App::LinkElement", "App::Link") and bool(getattr(obj, "Suppressed", False))
 
 
 def live_components(assembly):
