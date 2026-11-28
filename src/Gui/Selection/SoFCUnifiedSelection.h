@@ -515,6 +515,16 @@ protected:
     bool smallCullTest(SoGLRenderAction* action, long pixels, bool& exemptBelow);
     bool hasLiveSelection() const;
 
+    // What the view dependent scan of this root found (G05 slice 5c)
+    enum class ViewDependence
+    {
+        None,        // nothing view dependent below
+        Owned,       // view dependent content outside any nested cull candidate
+        NestedOnly,  // view dependent content only inside a nested cull candidate
+    };
+    ViewDependence scanViewDependence();
+    bool scanNode(SoNode* node, std::unordered_set<SoNode*>& seen, bool& nested);
+
     class Stack: public std::vector<SoNode*>
     {
     public:
@@ -580,7 +590,11 @@ protected:
         SbUniqueId nodeId = 0;
         bool valid = false;
         bool noCull = false;         // view dependent, empty or degenerate: always drawn
-        bool viewDependent = false;  // noCull because of view dependent content
+        bool viewDependent = false;  // noCull because of owned view dependent content
+        SbUniqueId scanId = 0;       // node id the scan result below was taken at
+        bool scanValid = false;
+        bool scanning = false;       // guards a cyclic scene graph
+        ViewDependence scan = ViewDependence::None;
         SbBox3f box;  // box of the whole root in the space the root is rendered in
     };
     CullInfo cullInfo;

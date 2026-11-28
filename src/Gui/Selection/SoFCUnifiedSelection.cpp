@@ -71,6 +71,7 @@
 #include <Inventor/nodes/SoMaterialBinding.h>
 #include <Inventor/nodes/SoNormalBinding.h>
 #include <Inventor/nodes/SoPointSet.h>
+#include <Inventor/nodes/SoSwitch.h>
 #include <Inventor/nodes/SoTransform.h>
 #include <Inventor/threads/SbStorage.h>
 
@@ -1755,9 +1756,15 @@ static std::time_t _CyclicLastReported;
 namespace
 {
 
-// Nodes whose drawing is not bounded by the bounding box, or whose bounding box depends on
-// the view (auto zoom, screen space, delayed annotations, kits such as axis crosses).
-bool containsViewDependentNode(SoNode* node, std::unordered_set<SoNode*>& seen)
+}  // namespace
+
+// Scan one node below a cull candidate. Returns true when view dependent content is owned by
+// the candidate (outside every nested candidate). A nested candidate is not entered here: its own
+// cached scan says whether it holds view dependent content, which only makes the outer root
+// "nested only" (set in nested). A SoSwitch is followed by its own whichChild field, so hidden
+// content does not count; INHERIT and ALL scan every child, which keeps the result independent of
+// the traversal state.
+bool SoFCSelectionRoot::scanNode(SoNode* node, std::unordered_set<SoNode*>& seen, bool& nested)
 {
     if (!seen.insert(node).second) {
         return false;
@@ -1769,10 +1776,34 @@ bool containsViewDependentNode(SoNode* node, std::unordered_set<SoNode*>& seen)
         || node->isOfType(SoBaseKit::getClassTypeId())) {
         return true;
     }
+    if (node->isOfType(SoFCSelectionRoot::getClassTypeId())) {
+        auto* root = static_cast<SoFCSelectionRoot*>(node);
+        if (root != this && root->isSmallCullCandidate()) {
+            if (root->scanViewDependence() != ViewDependence::None) {
+                nested = true;
+            }
+            return false;
+        }
+    }
     if (node->isOfType(SoGroup::getClassTypeId())) {
         SoChildList* children = node->getChildren();
-        for (int i = 0, n = children ? children->getLength() : 0; i < n; ++i) {
-            if (containsViewDependentNode((*children)[i], seen)) {
+        const int n = children ? children->getLength() : 0;
+        int first = 0;
+        int last = n - 1;
+        if (node->isOfType(SoSwitch::getClassTypeId())) {
+            const int which = static_cast<SoSwitch*>(node)->whichChild.getValue();
+            if (which == SO_SWITCH_NONE) {
+                return false;
+            }
+            if (which >= 0) {
+                if (which >= n) {
+                    return false;
+                }
+                first = last = which;
+            }
+        }
+        for (int i = first; i <= last; ++i) {
+            if (scanNode((*children)[i], seen, nested)) {
                 return true;
             }
         }
@@ -1780,7 +1811,38 @@ bool containsViewDependentNode(SoNode* node, std::unordered_set<SoNode*>& seen)
     return false;
 }
 
-}  // namespace
+// The scan result is cached on the node id: a change anywhere below (child, placement, shape,
+// whichChild of a switch) notifies the root and gives it a new id.
+SoFCSelectionRoot::ViewDependence SoFCSelectionRoot::scanViewDependence()
+{
+    CullInfo& info = cullInfo;
+    if (info.scanValid && info.scanId == getNodeId()) {
+        return info.scan;
+    }
+    if (info.scanning) {
+        return ViewDependence::None;  // cyclic scene graph
+    }
+    info.scanning = true;
+    std::unordered_set<SoNode*> seen;
+    bool nested = false;
+    ViewDependence result = ViewDependence::None;
+    // start from the children: the root itself is no view dependent type
+    SoChildList* children = getChildren();
+    for (int i = 0, n = children ? children->getLength() : 0; i < n; ++i) {
+        if (scanNode((*children)[i], seen, nested)) {
+            result = ViewDependence::Owned;
+            break;
+        }
+    }
+    if (result == ViewDependence::None && nested) {
+        result = ViewDependence::NestedOnly;
+    }
+    info.scanning = false;
+    info.scan = result;
+    info.scanId = getNodeId();
+    info.scanValid = true;
+    return result;
+}
 
 // Number of enclosing roots that are exempt from the small-component cull because their subtree
 // holds view dependent content: a link with ShowPlacement on is drawn as a whole, including the
@@ -1900,10 +1962,12 @@ bool SoFCSelectionRoot::smallCullTest(SoGLRenderAction* action, long pixels, boo
         info.viewDependent = false;
         // A view provider with ShowPlacement on builds a So3DAnnotation holding a
         // SoFCPlacementIndicatorKit under its root, so it is caught here as well.
-        std::unordered_set<SoNode*> seen;
-        if (containsViewDependentNode(this, seen)) {
+        const ViewDependence dependence = scanViewDependence();
+        if (dependence != ViewDependence::None) {
+            // Owned content: never culled and everything below drawn whole. Nested only: not
+            // culled as a whole, but each nested candidate is tested on its own.
             info.noCull = true;
-            info.viewDependent = true;
+            info.viewDependent = dependence == ViewDependence::Owned;
         }
         else {
             auto data = static_cast<SoFCBBoxRenderInfo*>(so_bbox_storage->get());
