@@ -32,6 +32,9 @@ using namespace Gui;
 namespace
 {
 std::atomic<long> smallComponentCullPixelsCache {0};
+std::atomic<bool> sharedDrawReplayCache {false};
+std::atomic<bool> useVboCache {false};
+std::atomic<unsigned> sharedDrawReplayGenerationCache {0};
 }
 
 void ViewParams::setup()
@@ -42,6 +45,24 @@ void ViewParams::setup()
     );
     static_assert(
         Base::is_setter<decltype(&ViewParams::setSmallComponentCullPixels), Int::value_type>,
+        "Mismatching signature"
+    );
+
+    static_assert(
+        Base::is_getter<decltype(&ViewParams::getSharedDrawReplay), Bool::value_type>,
+        "Mismatching signature"
+    );
+    static_assert(
+        Base::is_setter<decltype(&ViewParams::setSharedDrawReplay), Bool::value_type>,
+        "Mismatching signature"
+    );
+
+    static_assert(
+        Base::is_getter<decltype(&ViewParams::getUseVBO), Bool::value_type>,
+        "Mismatching signature"
+    );
+    static_assert(
+        Base::is_setter<decltype(&ViewParams::setUseVBO), Bool::value_type>,
         "Mismatching signature"
     );
 
@@ -436,6 +457,8 @@ void ViewParams::setup()
     addParameter("UseTightBoundingBox", Bool {true});
     addParameter("RenderProjectedBBox", Bool {true});
     addParameter("SmallComponentCullPixels", Int {0});
+    addParameter("SharedDrawReplay", Bool {false});
+    addParameter("UseVBO", Bool {false});
 }
 
 ViewParams::ViewParams()
@@ -853,6 +876,41 @@ void ViewParams::setSmallComponentCullPixels(long v)
     setValue("SmallComponentCullPixels", v);
 }
 
+bool ViewParams::getSharedDrawReplay() const
+{
+    return getValue<bool>("SharedDrawReplay");
+}
+
+void ViewParams::setSharedDrawReplay(bool v)
+{
+    setValue("SharedDrawReplay", v);
+}
+
+bool ViewParams::getUseVBO() const
+{
+    return getValue<bool>("UseVBO");
+}
+
+void ViewParams::setUseVBO(bool v)
+{
+    setValue("UseVBO", v);
+}
+
+bool ViewParams::useVBO()
+{
+    return useVboCache.load(std::memory_order_relaxed);
+}
+
+bool ViewParams::sharedDrawReplay()
+{
+    return sharedDrawReplayCache.load(std::memory_order_relaxed);
+}
+
+unsigned ViewParams::sharedDrawReplayGeneration()
+{
+    return sharedDrawReplayGenerationCache.load(std::memory_order_relaxed);
+}
+
 long ViewParams::smallComponentCullPixels()
 {
     return smallComponentCullPixelsCache.load(std::memory_order_relaxed);
@@ -866,5 +924,15 @@ void ViewParams::OnChange(Base::Subject<const char*>& subject, const char* sReas
             getSmallComponentCullPixels(),
             std::memory_order_relaxed
         );
+    }
+    else if (sReason && std::strcmp(sReason, "UseVBO") == 0) {
+        // a recording made under the other value is dropped (the replay does not run with VBOs)
+        sharedDrawReplayGenerationCache.fetch_add(1, std::memory_order_relaxed);
+        useVboCache.store(getUseVBO(), std::memory_order_relaxed);
+    }
+    else if (sReason && std::strcmp(sReason, "SharedDrawReplay") == 0) {
+        // every change of the preference, either way, drops the recordings made so far
+        sharedDrawReplayGenerationCache.fetch_add(1, std::memory_order_relaxed);
+        sharedDrawReplayCache.store(getSharedDrawReplay(), std::memory_order_relaxed);
     }
 }

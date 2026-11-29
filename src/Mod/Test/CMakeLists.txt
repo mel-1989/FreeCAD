@@ -21,6 +21,7 @@ SET(Test_SRCS
     TestLinkSuppressTop.py
     TestLinkSuppressTopGui.py
     TestSmallComponentCullGui.py
+    TestSharedDrawReplayGui.py
     TestIntPairList.py
     TestGui.py
     TestPySideUic.py

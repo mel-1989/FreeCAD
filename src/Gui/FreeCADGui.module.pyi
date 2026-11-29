@@ -409,6 +409,10 @@ def updateLocale() -> None:
     """Reload GUI translation state after locale changes."""
     ...
 
+def sharedDrawReplayStats() -> dict[str, int]:
+    """Return the counters of the shared-draw replay (View/SharedDrawReplay): frames replayed, recorded, fall-backs by reason."""
+    ...
+
 def getLocale() -> str:
     """Return the current GUI locale name."""
     ...

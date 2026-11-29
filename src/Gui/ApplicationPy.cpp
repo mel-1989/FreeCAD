@@ -73,6 +73,7 @@
 #include "PythonEditor.h"
 #include "PythonWrapper.h"
 #include "SoFCDB.h"
+#include "Selection/SoFCUnifiedSelection.h"
 #include "SplitView3DInventor.h"
 #include "StartupProcess.h"
 #include "View3DInventor.h"
@@ -1010,6 +1011,19 @@ PyObject* ApplicationPy::sUpdateLocale(PyObject* /*self*/, PyObject* args)
     Translator::instance()->refresh();
 
     Py_Return;
+}
+
+PyObject* ApplicationPy::sSharedDrawReplayStats(PyObject* /*self*/, PyObject* args)
+{
+    if (!PyArg_ParseTuple(args, "")) {
+        return nullptr;
+    }
+
+    Py::Dict dict;
+    for (const auto& it : SoFCSelectionRoot::replayStats()) {
+        dict.setItem(it.first, Py::Long(it.second));
+    }
+    return Py::new_reference_to(dict);
 }
 
 PyObject* ApplicationPy::sGetLocale(PyObject* /*self*/, PyObject* args)

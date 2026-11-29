@@ -23,9 +23,12 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <list>
 #include <memory>
+#include <string>
+#include <utility>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -313,6 +316,22 @@ public:
     {
         smallCullCandidate = on;
     }
+
+    /** G05 slice 5b: mark this root as the shared prototype of a linked object (a link
+     * snapshot). With the preference View/SharedDrawReplay on, a plain instance of it is drawn by
+     * replaying one recording of its geometry instead of traversing it again.
+     */
+    void setReplayPrototype(bool on)
+    {
+        replayPrototype = on;
+    }
+    bool isReplayPrototype() const
+    {
+        return replayPrototype;
+    }
+
+    /// Counters of the shared-draw replay (replayed, recorded, one entry per fall-back reason)
+    static std::vector<std::pair<std::string, long>> replayStats();
     bool isSmallCullCandidate() const
     {
         return smallCullCandidate;
@@ -454,6 +473,7 @@ public:
 
     void setColorOverride(Base::Color c)
     {
+        overrideEpoch.fetch_add(1, std::memory_order_relaxed);
         overrideColor = true;
         colorOverride = SbColor(c.r, c.g, c.b);
         transOverride = 1.0 - c.a;
@@ -461,6 +481,7 @@ public:
 
     void removeColorOverride()
     {
+        overrideEpoch.fetch_add(1, std::memory_order_relaxed);
         overrideColor = false;
     }
 
@@ -514,6 +535,23 @@ public:
 protected:
     bool smallCullTest(SoGLRenderAction* action, long pixels, bool& exemptBelow);
     bool hasLiveSelection() const;
+
+    // G05 slice 5b shared-draw replay, see tryReplay()
+    struct ReplayLinkInfo;
+    bool tryReplay(SoGLRenderAction* action, bool link);
+    bool scanReplayLink(ReplayLinkInfo& info);
+    void freeReplayLink();
+    ReplayLinkInfo* replayLink = nullptr;
+    void renderStock(SoGLRenderAction* action, bool inPath);
+    bool hasReplayBlockingContext() const;
+    bool replayContentOk();
+    bool scanReplayNode(SoNode* node, std::unordered_set<SoNode*>& seen);
+    // every change of a colour override anywhere drops all recordings (the override of a nested
+    // root is baked into the recording of its prototype, and setColorOverride does not notify)
+    static std::atomic<unsigned> overrideEpoch;
+    bool replayPrototype = false;
+    SbUniqueId replayScanId = 0;
+    bool replayScanOk = false;
 
     // What the view dependent scan of this root found (G05 slice 5c)
     enum class ViewDependence

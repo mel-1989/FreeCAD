@@ -159,6 +159,19 @@ public:
     void setSmallComponentCullPixels(long);
     static long smallComponentCullPixels();
 
+    // G05 slice 5b: replay one recording of a shared prototype's geometry for every plain link
+    // instance (default off). sharedDrawReplay() is the per-frame read (one relaxed atomic load),
+    // the generation counts every change of the preference so recordings made under an earlier
+    // value are never reused.
+    bool getSharedDrawReplay() const;
+    void setSharedDrawReplay(bool);
+    static bool sharedDrawReplay();
+    // View/UseVBO (read here only to keep the replay off while it is on)
+    bool getUseVBO() const;
+    void setUseVBO(bool);
+    static bool useVBO();
+    static unsigned sharedDrawReplayGeneration();
+
 protected:
     void OnChange(Base::Subject<const char*>& subject, const char* sReason) override;
 
