@@ -406,6 +406,13 @@ class TestSmallComponentCullPartGui(TestSmallComponentCullGui):
     def test_scan_cache_follows_an_origin_toggle_with_the_cull_on(self):
         _origin_toggle_follows_scan(self, self.part.Origin.ViewObject)
 
+    def test_scan_cache_follows_a_switch_toggle_under_the_links_own_root(self):
+        # Run 133 (ruling 48a): the origin's boxes carry constant size annotations and are never
+        # small, so no origin toggle can make a stale "no view dependent content" verdict cull
+        # anything (checked at 100 times the zoom). The same stale verdict is exposed by a kit
+        # switch under the root of the small link itself, a cull candidate nested in the Part.
+        _kit_switch_toggle_follows_scan(self, self.link.ViewObject.RootNode)
+
     def test_scan_cache_follows_a_switch_toggle_with_the_cull_on(self):
         _kit_switch_toggle_follows_scan(self, self.part.ViewObject.RootNode)
 
@@ -462,7 +469,10 @@ class TestSmallComponentCullLinkedPartGui(TestSmallComponentCullGui):
     def test_selected_link_is_never_culled(self):
         # The inherited test selects the leaf object itself, which is not what the scene shows
         # here (the link to the Part is). The selection below a link to a Part is the last test.
-        pass
+        self.skipTest(
+            "selecting the leaf object selects nothing drawn through the link to the Part; "
+            "test_leaf_selected_through_one_link_only covers the case"
+        )
 
     def test_leaf_links_below_a_link_to_a_part_are_culled_and_origin_pixels_stay(self):
         # the leaf is at a distance from the origin so that its pixels are not under a datum
