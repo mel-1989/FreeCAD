@@ -58,6 +58,9 @@
 #include <Inventor/nodes/SoImage.h>
 #include <Inventor/nodes/SoLight.h>
 #include <Inventor/nodes/SoMarkerSet.h>
+#include <Inventor/nodes/SoPickStyle.h>
+#include <Inventor/nodes/SoSeparator.h>
+#include <Inventor/nodes/SoShapeHints.h>
 #include <Inventor/nodes/SoText2.h>
 #include <Inventor/nodes/SoText3.h>
 #include <Inventor/nodes/SoTexture2.h>
@@ -1445,6 +1448,7 @@ SoFCSelectionRoot::~SoFCSelectionRoot()
     if (replayPrototype) {
         replayForget(this);
     }
+    freeReplayLink();
 }
 
 void SoFCSelectionRoot::initClass()
@@ -2182,6 +2186,8 @@ enum ReplayCounter
     RcRerecordEnv,
     RcRerecordStamp,
     RcNewRecord,
+    RcReplayedLink,
+    RcFbLayout,
     RcCount
 };
 const char* const replayCounterNames[RcCount] = {
@@ -2203,6 +2209,8 @@ const char* const replayCounterNames[RcCount] = {
     "rerecord_env",
     "rerecord_stamp",
     "new_record",
+    "replayed_link",
+    "fb_link_layout",
 };
 long replayCounters[RcCount] = {};
 
@@ -2269,6 +2277,26 @@ void replayForget(const SoFCSelectionRoot* root)
     replayRecs.erase(it);
 }
 
+}  // namespace
+
+// What a plain link looks like to the link level replay (see tryReplay): the link root holds, in
+// this order, optional pick styles, one placement, a switch that shows the link's own root and
+// optionally an empty hidden separator; the link's own root holds the shape hints and the shared
+// prototype root and nothing else.
+struct SoFCSelectionRoot::ReplayLinkInfo
+{
+    SbUniqueId id = 0;
+    bool ok = false;
+    SoNode* node = nullptr;  // what the recording renders: the link's switch or the shared root
+    int nodeIndex = 0;
+    SoFCSelectionRoot* linkRoot = nullptr;
+    SoShapeHints* hints = nullptr;
+    SoFCSelectionRoot* proto = nullptr;
+    SbMatrix matrix;
+};
+
+namespace
+{
 struct ReplayRecordScope
 {
     ReplayRecordScope()
@@ -2414,7 +2442,7 @@ bool SoFCSelectionRoot::replayContentOk()
     return ok;
 }
 
-bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
+bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action, bool link)
 {
     auto fall = [](ReplayCounter c) {
         ++replayCounters[c];
@@ -2424,7 +2452,34 @@ bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
         // inside a recording (a list cannot hold a list) or inside view dependent content
         return fall(RcFbDepth);
     }
-    if (getRefCount() < 7) {
+    ReplayLinkInfo* li = nullptr;
+    SoFCSelectionRoot* proto = this;
+    if (link) {
+        li = replayLink;
+        if (!li || li->id != getNodeId()) {
+            if (!li) {
+                li = replayLink = new ReplayLinkInfo;
+            }
+            li->id = getNodeId();
+            li->ok = scanReplayLink(*li);
+        }
+        if (!li->ok) {
+            return fall(RcFbLayout);
+        }
+        proto = li->proto;
+    }
+    auto callList = [](GLuint list, ReplayLinkInfo* l) {
+        if (l) {
+            glPushMatrix();
+            glMultMatrixf(l->matrix[0]);
+            glCallList(list);
+            glPopMatrix();
+        }
+        else {
+            glCallList(list);
+        }
+    };
+    if (proto->getRefCount() < 7) {
         // fewer than three instances: a recording would not pay for itself
         return fall(RcFbShared);
     }
@@ -2443,6 +2498,15 @@ bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
     if (ShapeColorNode) {
         return fall(RcFbColor);
     }
+    if (link) {
+        // the nodes the link level replay does not walk: their own contexts and overrides
+        if (overrideColor || (li->linkRoot && li->linkRoot->overrideColor)) {
+            return fall(RcFbColor);
+        }
+        if (hasReplayBlockingContext()) {
+            return fall(RcFbSelection);
+        }
+    }
     if ((front->viewProvider && front->viewProvider->isEditing())
         || (viewProvider && viewProvider->isEditing())) {
         return fall(RcFbEditing);
@@ -2452,6 +2516,17 @@ bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
     }
     if (!replayContentOk()) {
         return fall(RcFbContent);
+    }
+
+    if (li) {
+        // the link root's own frustum test, which the stock walk does before its children: a link
+        // outside the view draws nothing (not even the slivers of wide lines a clipped list would give)
+        st->push();
+        const bool outside = cullTest(st);
+        st->pop();
+        if (outside) {
+            return true;
+        }
     }
 
     const uint32_t ctx = SoGLCacheContextElement::get(st);
@@ -2480,7 +2555,19 @@ bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
     }
 
     // What the links above set and the recording reads: one recording per variant.
-    uint64_t sig = 1469598103934665603ULL;
+    uint64_t sig = link ? (li->hints ? 7809847782465536322ULL : 4611686018427387904ULL) : 1469598103934665603ULL;
+    if (link && li->hints) {
+        const SoShapeHints* h = li->hints;
+        sig = replayMix(sig, h->vertexOrdering.getValue());
+        sig = replayMix(sig, h->shapeType.getValue());
+        sig = replayMix(sig, h->faceType.getValue());
+        sig = replayMix(sig, replayBits(h->creaseAngle.getValue()));
+        sig = replayMix(sig, h->isOverride());
+        sig = replayMix(sig, h->vertexOrdering.isIgnored());
+        sig = replayMix(sig, h->shapeType.isIgnored());
+        sig = replayMix(sig, h->faceType.isIgnored());
+        sig = replayMix(sig, h->creaseAngle.isIgnored());
+    }
     {
         SoShapeHintsElement::VertexOrdering vo;
         SoShapeHintsElement::ShapeType shapeType;
@@ -2514,7 +2601,7 @@ bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
     env = replayMix(env, SoLightModelElement::get(st));
     env = replayMix(env, SoFCSeparator::getCacheMode());
 
-    std::vector<ReplayRec>& recs = replayRecs[this];
+    std::vector<ReplayRec>& recs = replayRecs[proto];
     ReplayRec* rec = nullptr;
     for (auto& r : recs) {
         if (r.ctx == ctx && r.sig == sig && r.env == env) {
@@ -2522,14 +2609,17 @@ bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
             break;
         }
     }
-    const SbUniqueId stamp = getNodeId();
+    const SbUniqueId stamp = proto->getNodeId();
     if (rec && rec->stamp == stamp) {
         if (rec->unsafe) {
             return false;
         }
-        glCallList(rec->list);
+        callList(rec->list, li);
         SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
         ++replayCounters[RcReplayed];
+        if (li) {
+            ++replayCounters[RcReplayedLink];
+        }
         return true;
     }
 
@@ -2582,7 +2672,17 @@ bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
         {
             ReplayRecordScope scope;
             SmallCullExemptScope exempt(true);
-            renderStock(action, false);
+            if (li) {
+                SelStack.push_back(this);
+                action->pushCurPath();
+                action->popPushCurPath(li->nodeIndex, li->node);
+                li->node->GLRenderBelowPath(action);
+                action->popCurPath();
+                SelStack.pop_back();
+            }
+            else {
+                renderStock(action, false);
+            }
         }
         glEndList();
         // Not isValid(): the selection counters of the shapes invalidate every open cache while
@@ -2593,7 +2693,7 @@ bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
     }
     st->pop();
     SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
-    if (ViewParams::smallComponentCullPixels() > 0 && replayNestedCandidates > 0) {
+    if (ViewParams::smallComponentCullPixels() > 0 && replayNestedCandidates > (li ? 1 : 0)) {
         // the small cull decides per instance for the candidates below; one recording cannot
         repeatable = false;
         ++replayCounters[RcUnsafeNested];
@@ -2605,9 +2705,97 @@ bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
         return fall(RcUnsafe);
     }
     ++replayCounters[RcRecorded];
-    glCallList(rec->list);
+    callList(rec->list, li);
     SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
     ++replayCounters[RcReplayed];
+        if (li) {
+            ++replayCounters[RcReplayedLink];
+        }
+    return true;
+}
+
+void SoFCSelectionRoot::freeReplayLink()
+{
+    delete replayLink;
+    replayLink = nullptr;
+}
+
+// The link level layout test (cached on the node id of the link root by the caller).
+bool SoFCSelectionRoot::scanReplayLink(ReplayLinkInfo& li)
+{
+    li.node = nullptr;
+    li.linkRoot = nullptr;
+    li.hints = nullptr;
+    li.proto = nullptr;
+    SoTransform* xf = nullptr;
+    SoSwitch* sw = nullptr;
+    // an element of a link array or of a linked container: the placement and the shared root
+    if (getNumChildren() == 2 && getChild(0)->isOfType(SoTransform::getClassTypeId())
+        && getChild(1)->isOfType(SoFCSelectionRoot::getClassTypeId())
+        && static_cast<SoFCSelectionRoot*>(getChild(1))->replayPrototype) {
+        xf = static_cast<SoTransform*>(getChild(0));
+        li.proto = static_cast<SoFCSelectionRoot*>(getChild(1));
+        li.node = li.proto;
+        li.nodeIndex = 1;
+        li.matrix.setTransform(
+            xf->translation.getValue(),
+            xf->rotation.getValue(),
+            xf->scaleFactor.getValue(),
+            xf->scaleOrientation.getValue(),
+            xf->center.getValue()
+        );
+        return true;
+    }
+    for (int i = 0, n = getNumChildren(); i < n; ++i) {
+        SoNode* c = getChild(i);
+        if (c->isOfType(SoPickStyle::getClassTypeId())) {
+            continue;
+        }
+        if (c->isOfType(SoTransform::getClassTypeId()) && !xf && !sw) {
+            xf = static_cast<SoTransform*>(c);
+        }
+        else if (c->isOfType(SoSwitch::getClassTypeId()) && !sw) {
+            sw = static_cast<SoSwitch*>(c);
+            li.nodeIndex = i;
+        }
+        else if (sw && c->isOfType(SoSeparator::getClassTypeId()) && c->getChildren()
+                 && c->getChildren()->getLength() == 1
+                 && (*c->getChildren())[0]->isOfType(SoSwitch::getClassTypeId())
+                 && static_cast<SoSwitch*>((*c->getChildren())[0])->whichChild.getValue()
+                     == SO_SWITCH_NONE) {
+            continue;
+        }
+        else {
+            return false;
+        }
+    }
+    if (!xf || !sw || sw->whichChild.getValue() != 0 || sw->getNumChildren() < 1) {
+        return false;
+    }
+    li.node = sw;
+    SoNode* c0 = sw->getChild(0);
+    if (!c0->isOfType(SoFCSelectionRoot::getClassTypeId())) {
+        return false;
+    }
+    li.linkRoot = static_cast<SoFCSelectionRoot*>(c0);
+    if (li.linkRoot->smallCullCandidate || li.linkRoot->replayPrototype
+        || li.linkRoot->getNumChildren() != 2
+        || !li.linkRoot->getChild(0)->isOfType(SoShapeHints::getClassTypeId())
+        || !li.linkRoot->getChild(1)->isOfType(SoFCSelectionRoot::getClassTypeId())) {
+        return false;
+    }
+    li.hints = static_cast<SoShapeHints*>(li.linkRoot->getChild(0));
+    li.proto = static_cast<SoFCSelectionRoot*>(li.linkRoot->getChild(1));
+    if (!li.proto->replayPrototype) {
+        return false;
+    }
+    li.matrix.setTransform(
+        xf->translation.getValue(),
+        xf->rotation.getValue(),
+        xf->scaleFactor.getValue(),
+        xf->scaleOrientation.getValue(),
+        xf->center.getValue()
+    );
     return true;
 }
 
@@ -2648,8 +2836,14 @@ void SoFCSelectionRoot::renderPrivate(SoGLRenderAction* action, bool inPath)
         }
     }
     SmallCullExemptScope exemptScope(exemptBelow);
-    if (replayPrototype && !inPath && ViewParams::sharedDrawReplay() && tryReplay(action)) {
-        return;
+    if (!inPath && (replayPrototype || smallCullCandidate) && ViewParams::sharedDrawReplay()) {
+        // a plain link is replayed as a whole (its prototype root is not reached), any other
+        // instance of a prototype root is replayed below its own walk
+        // a snapshot of a link object (a child of a linked container) is a link root itself:
+        // when it is not shared, the link level replay applies to it
+        if ((replayPrototype && tryReplay(action, false)) || tryReplay(action, true)) {
+            return;
+        }
     }
     renderStock(action, inPath);
 }

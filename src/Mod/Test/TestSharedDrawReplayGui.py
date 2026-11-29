@@ -273,6 +273,46 @@ class TestSharedDrawReplayGui(unittest.TestCase):
             Gui.ActiveDocument.resetEdit()
             _flush()
 
+    def test_plain_link_is_replayed_as_a_whole(self):
+        # a plain link is replayed without walking the nodes above its prototype (link root, the
+        # link's own root, shape hints): the counter of the link level replay rises, the frame is the stock one
+        off, on, gained = self._both("whole")
+        self.assertGreater(gained["replayed_link"], 0, "no link was replayed as a whole: %s" % gained)
+        self.assertEqual(_differing(on, off), 0, "link level replay differs from the stock frame")
+
+    def test_link_override_material_is_not_skipped(self):
+        # LinkView.setMaterial puts a colour override on the link's own root, a node the link level
+        # replay does not walk: it must draw by the stock walk and show its colour
+        off_plain, _, _ = self._both("plain")
+        self.links[2].ViewObject.LinkView.setMaterial(App.Material(DiffuseColor=(1.0, 0.0, 0.0, 1.0)))
+        _flush()
+        self._replay(False)
+        off_col = self._image("col_off")
+        self.assertGreater(_differing(off_col, off_plain), 100, "override colour not visible")
+        before = self._stats()
+        self._replay(True)
+        on_col = self._image("col_on")
+        gained = {k: v - before[k] for k, v in self._stats().items()}
+        self.assertGreater(gained["fb_color_override"], 0, "no fall-back: %s" % gained)
+        self.assertEqual(_differing(on_col, off_col), 0, "override colour lost under the link level replay")
+
+    def test_array_elements_are_replayed_as_a_whole(self):
+        for link in self.links:
+            link.ViewObject.Visibility = False
+        arr = self.doc.addObject("App::Link", "Array")
+        arr.LinkedObject = self.box
+        arr.ElementCount = 8
+        arr.Placement = App.Placement(App.Vector(0, 60, 0), App.Rotation())
+        self.doc.recompute()
+        arr.ViewObject.Visibility = True
+        for i, el in enumerate(arr.ElementList):
+            el.Placement = App.Placement(App.Vector(20 * i, 0, 0), App.Rotation())
+        self.doc.recompute()
+        _flush()
+        off, on, gained = self._both("array")
+        self.assertGreater(gained["replayed_link"], 0, "no element was replayed as a whole: %s" % gained)
+        self.assertEqual(_differing(on, off), 0, "array elements differ under the replay")
+
     def test_changed_prototype_is_recorded_again(self):
         off0, on0, gained0 = self._both("before")
         self.assertEqual(_differing(on0, off0), 0)

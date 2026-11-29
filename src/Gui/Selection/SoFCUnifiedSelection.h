@@ -537,7 +537,11 @@ protected:
     bool hasLiveSelection() const;
 
     // G05 slice 5b shared-draw replay, see tryReplay()
-    bool tryReplay(SoGLRenderAction* action);
+    struct ReplayLinkInfo;
+    bool tryReplay(SoGLRenderAction* action, bool link);
+    bool scanReplayLink(ReplayLinkInfo& info);
+    void freeReplayLink();
+    ReplayLinkInfo* replayLink = nullptr;
     void renderStock(SoGLRenderAction* action, bool inPath);
     bool hasReplayBlockingContext() const;
     bool replayContentOk();
