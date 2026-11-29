@@ -51,6 +51,7 @@
 #include "ObjectIdentifier.h"
 #include "PropertyExpressionEngine.h"
 #include "PropertyLinks.h"
+#include "ParallelRecompute.h"
 
 
 FC_LOG_LEVEL_INIT("App", true, true)
@@ -1088,6 +1089,13 @@ void DocumentObject::onBeforeChange(const Property* prop)
     if (prop == &Label)
         oldLabel = Label.getStrValue();
 
+    if (ParallelRecompute::inWorker()) {
+        // PROBE: a feature's property write from a worker. The transaction recorder and the
+        // before-change signals are dropped (parallel recompute never runs inside a transaction).
+        ParallelRecompute::noteDroppedBeforeChange();
+        return;
+    }
+
     if (_pDoc){
         onBeforeChangeProperty(_pDoc, prop);
     }
@@ -1259,6 +1267,20 @@ void DocumentObject::onChanged(const Property* prop)
 
     // call the parent for appropriate handling
     TransactionalObject::onChanged(prop);
+
+    ParallelRecompute::noteChange(this);
+    // PROBE: on a worker the document-level and object-level change signals are queued and
+    // replayed on the main thread in topological order after the level's join.
+    if (ParallelRecompute::defer(
+            [this, prop]() {
+                if (_pDoc) {
+                    _pDoc->onChangedProperty(this, prop);
+                }
+                signalChanged(*this, *prop);
+            },
+            0)) {
+        return;
+    }
 
     // Now signal the view provider
     if (_pDoc) {

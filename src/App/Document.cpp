@@ -83,6 +83,7 @@
 #include "License.h"
 #include "Link.h"
 #include "MergeDocuments.h"
+#include "ParallelRecompute.h"
 #include "StringHasher.h"
 #include "Transactions.h"
 
@@ -3159,6 +3160,13 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
         obj->setStatus(ObjectStatus::PendingRecompute, true);
     }
 
+    // PROBE (never merged): parallel execute() of independent features, off unless the
+    // environment variable is set; not inside transactions, undo or guarded agent turns.
+    ParallelRecompute::Session parSession(
+        topoSortedObjects,
+        !d->activeUndoTransaction && !d->agent && d->iTransactionMode == 0
+            && !isTransactionLocked());
+
     ParameterGrp::handle hGrp =
         GetApplication().GetParameterGroupByPath("User parameter:BaseApp/Preferences/Document");
     bool canAbort = hGrp->GetBool("CanAbortRecompute", true);
@@ -3177,13 +3185,16 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
             }
             FC_LOG("Recompute pass " << passes);
             for (; idx < topoSortedObjects.size(); ++idx) {
+                if (passes == 0 && parSession.enabled()) {
+                    parSession.beforeObject(idx, filter);
+                }
                 auto obj = topoSortedObjects[idx];
                 if (!obj->isAttachedToDocument() || filter.find(obj) != filter.end()) {
                     continue;
                 }
                 // ask the object if it should be recomputed
                 bool doRecompute = false;
-                if (obj->mustRecompute()) {
+                if (obj->mustRecompute() || ParallelRecompute::hasPre(obj)) {
                     doRecompute = true;
                     ++objectCount;
                     int res = _recomputeFeature(obj);
@@ -3531,7 +3542,20 @@ int Document::_recomputeFeature(DocumentObject* Feat) // NOLINT
     FC_LOG("Recomputing " << Feat->getFullName());
 
     DocumentObjectExecReturn* returnCode = nullptr;
+    ParallelRecompute::Task* pre = ParallelRecompute::takePre(Feat);
     try {
+        if (pre) {
+            // PROBE: non-output expressions and execute() already ran (execute on a worker).
+            if (pre->ex) {
+                std::rethrow_exception(pre->ex);
+            }
+            returnCode = pre->ret;
+            if (returnCode == DocumentObject::StdReturn) {
+                returnCode =
+                    Feat->ExpressionEngine.execute(PropertyExpressionEngine::ExecuteOutput);
+            }
+        }
+        else {
         returnCode = Feat->ExpressionEngine.execute(PropertyExpressionEngine::ExecuteNonOutput);
         if (returnCode == DocumentObject::StdReturn) {
             returnCode = Feat->recompute();
@@ -3539,6 +3563,7 @@ int Document::_recomputeFeature(DocumentObject* Feat) // NOLINT
                 returnCode =
                     Feat->ExpressionEngine.execute(PropertyExpressionEngine::ExecuteOutput);
             }
+        }
         }
     }
     catch (Base::AbortException& e) {

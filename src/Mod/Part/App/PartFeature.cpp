@@ -63,6 +63,7 @@
 
 #include <App/Application.h>
 #include <App/Document.h>
+#include <App/ParallelRecompute.h>
 #include <App/FeaturePythonPyImp.h>
 #include <App/GeoFeature.h>
 #include <App/Link.h>
@@ -138,6 +139,7 @@ PyObject* Feature::getPyObject()
 
 void Feature::copyMaterial(Feature* feature)
 {
+    App::ParallelRecompute::ShapeReadGuard probeGuard;  // PROBE: MaterialManager/ParameterGrp are not thread-safe
     auto mat = Materials::MaterialManager::defaultMaterial();
     if (feature) {
         if (ShapeMaterial.getValue().getUUID() != feature->ShapeMaterial.getValue().getUUID()) {
@@ -958,6 +960,9 @@ static TopoShape _getTopoShape(
         return shape;
     }
 
+    // PROBE (slice 6): one input read at a time on a parallel-recompute worker
+    App::ParallelRecompute::ShapeReadGuard probeShapeGuard;
+
     PyObject* pyobj = nullptr;
     Base::Matrix4D mat;
     if (powner) {
@@ -994,7 +999,9 @@ static TopoShape _getTopoShape(
     App::StringHasherRef hasher;
     long tag;
     {
+        App::ParallelRecompute::GilProbe probeGil;
         Base::PyGILStateLocker lock;
+        probeGil.acquired();
         owner = obj->getSubObject(subname, shape.isNull() ? &pyobj : nullptr, &mat, false);
         if (!owner) {
             return shape;
