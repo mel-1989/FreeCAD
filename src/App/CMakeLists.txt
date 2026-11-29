@@ -157,6 +157,8 @@ SET(Document_CPP_SRCS
     Annotation.cpp
     BackupPolicy.cpp
     Document.cpp
+    ParallelRecompute.cpp
+    ParallelRecompute.h
     DocumentFolder.cpp
     RecoverySnapshot.cpp
     DocumentObject.cpp

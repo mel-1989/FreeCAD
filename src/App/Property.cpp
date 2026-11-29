@@ -34,6 +34,7 @@
 #include "Property.h"
 #include "ObjectIdentifier.h"
 #include "PropertyContainer.h"
+#include "ParallelRecompute.h"
 
 
 using namespace App;
@@ -300,8 +301,13 @@ void Property::hasSetValue()
             father->onChanged(this);
         }
         if (!testStatus(Busy)) {
-            Base::BitsetLocker<decltype(StatusBits)> guard(StatusBits, Busy);
-            signalChanged(*this);
+            if (ParallelRecompute::defer([this]() { signalChanged(*this); }, 1)) {
+                // PROBE: replayed on the main thread
+            }
+            else {
+                Base::BitsetLocker<decltype(StatusBits)> guard(StatusBits, Busy);
+                signalChanged(*this);
+            }
         }
     }
     StatusBits.set(Touched);

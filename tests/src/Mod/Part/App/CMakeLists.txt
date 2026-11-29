@@ -21,6 +21,7 @@ add_executable(Part_tests_run
         Geometry.cpp
         LinkArrayPolar.cpp
         ModelRefine.cpp
+        ParallelRecompute.cpp
         PartFeature.cpp
         PartFeatures.cpp
         PartTestHelpers.cpp
