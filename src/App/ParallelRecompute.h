@@ -105,8 +105,8 @@ struct Stats
 /// Copy of the stats of the last recompute.
 AppExport Stats lastStats();
 
-/// Adds the module-level function ParallelRecomputeStats to the FreeCAD (App) module.
-AppExport int addPythonFunctions(PyObject* module);
+/// Python entry of App.ParallelRecomputeStats() (registered from FreeCAD.module.pyi).
+AppExport PyObject* pyStats(PyObject* self, PyObject* args);
 
 /// Take and forget the precomputed result for @a obj from the innermost session of this
 /// thread; nullptr in the stock path.

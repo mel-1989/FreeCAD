@@ -38,6 +38,7 @@
 
 #include "Application.h"
 #include "ApplicationPy.h"
+#include "ParallelRecompute.h"
 #include "DocumentPy.h"
 #include "DocumentObserverPython.h"
 #include "DocumentObjectPy.h"
@@ -1080,6 +1081,11 @@ PyObject* ApplicationPy::sSetActiveTransaction(PyObject* /*self*/, PyObject* arg
         return Py::new_reference_to(ret);
     }
     PY_CATCH;
+}
+
+PyObject* ApplicationPy::sParallelRecomputeStats(PyObject* self, PyObject* args)
+{
+    return App::ParallelRecompute::pyStats(self, args);
 }
 
 PyObject* ApplicationPy::sGetActiveTransaction(PyObject* /*self*/, PyObject* args)

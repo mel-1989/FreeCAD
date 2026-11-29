@@ -86,6 +86,7 @@ public:
 
     static PyObject *sSetActiveTransaction   (PyObject *self,PyObject *args);
     static PyObject *sGetActiveTransaction   (PyObject *self,PyObject *args);
+    static PyObject *sParallelRecomputeStats (PyObject *self,PyObject *args);
     static PyObject *sCloseActiveTransaction (PyObject *self,PyObject *args);
     static PyObject *sCheckAbort             (PyObject *self,PyObject *args);
 

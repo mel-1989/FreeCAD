@@ -156,28 +156,14 @@ PyObject* statsDict()
     return d;
 }
 
-PyObject* pyParallelRecomputeStats(PyObject*, PyObject* args)
+}  // namespace
+
+PyObject* pyStats(PyObject*, PyObject* args)
 {
     if (!PyArg_ParseTuple(args, "")) {
         return nullptr;
     }
     return statsDict();
-}
-
-PyMethodDef parallelMethods[] = {
-    {"ParallelRecomputeStats",
-     pyParallelRecomputeStats,
-     METH_VARARGS,
-     "ParallelRecomputeStats() -> dict\n"
-     "What the last recompute in this process did with the parallel scheduler: worker_tasks, "
-     "levels, threads, fallbacks (list of {reason, object}) and cross_object_writes."},
-    {nullptr, nullptr, 0, nullptr}};
-
-}  // namespace
-
-int addPythonFunctions(PyObject* module)
-{
-    return PyModule_AddFunctions(module, parallelMethods);
 }
 
 Stats lastStats()

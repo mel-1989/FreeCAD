@@ -381,7 +381,6 @@ init_freecad_module(void)
     };
     PyObject* module = PyModule_Create(&FreeCADModuleDef);
     App::FreeCADModulePy::addModuleMethods(module);
-    App::ParallelRecompute::addPythonFunctions(module);
     return module;
 }
 

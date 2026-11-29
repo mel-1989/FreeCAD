@@ -263,6 +263,17 @@ def setActiveTransaction(name: str, persist: bool = False, /) -> int:
     """
     ...
 
+def ParallelRecomputeStats() -> dict[str, object]:
+    """Return what the last recompute in this process did with the parallel scheduler.
+
+    Keys: ``worker_tasks`` (tasks run on worker threads), ``levels`` (parallel levels run),
+    ``threads`` (the ``Document/ParallelRecomputeThreads`` preference used), ``fallbacks`` (a list
+    of ``{"reason": str, "object": str | None}``; a whole-recompute fallback has no object) and
+    ``cross_object_writes`` (a list of ``{"task", "object", "property"}``), plus
+    ``fallback_count``, ``deferred_events`` and ``before_change_events``.
+    """
+    ...
+
 def getActiveTransaction() -> tuple[str, int] | None:
     """Return the current transaction name and identifier, if any."""
     ...
