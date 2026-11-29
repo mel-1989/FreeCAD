@@ -20,10 +20,15 @@ import unittest
 
 import FreeCAD as App
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None
+
 if App.GuiUp:
     import FreeCADGui as Gui
     from FreeCADGui import Selection
-    from PySide6 import QtGui, QtWidgets
+    from PySide6 import QtGui, QtOpenGLWidgets, QtWidgets
     from pivy import coin  # noqa: F401  (loads the SWIG wrapper getCameraNode needs)
 
 PARAMS = "User parameter:BaseApp/Preferences/View"
@@ -40,15 +45,15 @@ def _flush():
         time.sleep(0.01)
 
 
+def _array(img):
+    img = img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+    return np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.width(), 4).copy()
+
+
 def _differing(a, b):
-    """The number of pixels that differ between two QImages."""
-    assert a.size() == b.size()
-    n = 0
-    for y in range(a.height()):
-        for x in range(a.width()):
-            if a.pixel(x, y) != b.pixel(x, y):
-                n += 1
-    return n
+    """The number of pixels that differ between two images (arrays of rows of RGBA)."""
+    assert a.shape == b.shape, (a.shape, b.shape)
+    return int((a != b).any(axis=2).sum())
 
 
 @unittest.skipUnless(App.GuiUp, "Requires the FreeCAD GUI")
@@ -83,6 +88,7 @@ class TestSharedDrawReplayGui(unittest.TestCase):
         self.camera = self.view.getCameraNode()
         self.camera.height.setValue(200.0)
         _flush()
+        self.gl = self._gl_widget()
 
     def tearDown(self):
         self.params.SetBool(KEY, self.saved)
@@ -95,12 +101,29 @@ class TestSharedDrawReplayGui(unittest.TestCase):
         App.closeDocument(self.doc.Name)
         self.tmp.cleanup()
 
+    def _gl_widget(self):
+        for g in Gui.getMainWindow().findChildren(QtOpenGLWidgets.QOpenGLWidget):
+            parent = g.parentWidget()
+            if (
+                parent is not None
+                and parent.metaObject().className() == "Gui::View3DInventorViewer"
+                and g.isVisible()
+            ):
+                return g
+        self.fail("no visible 3D view")
+
     def _image(self, name="img", view=None):
-        path = os.path.join(self.tmp.name, name + ".png")
-        (view or self.view).saveImage(path, SIZE[0], SIZE[1], "Current")
-        img = QtGui.QImage(path)
+        """The frame the viewer drew last (its own GL context, so recordings made before are reused),
+        or, for another view, a render of that view with saveImage (a context of its own)."""
+        if view is not None:
+            path = os.path.join(self.tmp.name, name + ".png")
+            view.saveImage(path, SIZE[0], SIZE[1], "Current")
+            img = QtGui.QImage(path)
+        else:
+            _flush()
+            img = self.gl.grabFramebuffer()
         self.assertFalse(img.isNull())
-        return img
+        return _array(img)
 
     def _replay(self, on):
         self.params.SetBool(KEY, on)
@@ -281,16 +304,82 @@ class TestSharedDrawReplayGui(unittest.TestCase):
         light.model = coin.SoLightModel.BASE_COLOR
         light.setOverride(True)
         root.insertChild(light, 0)
+        removed = False
         try:
-            _flush()
+            # the recordings of the lit frame are dropped, the flat frame is recorded again
             on1 = self._image("flat_on")
             self._replay(False)
             off1 = self._image("flat_off")
             self.assertGreater(_differing(off1, off0), 500, "the lighting change must show")
             self.assertEqual(_differing(on1, off1), 0, "recordings made under the old lighting replayed")
-        finally:
+            # and back: the flat recording must not be replayed under the lit scene
+            self._replay(True)
+            self.assertEqual(_differing(self._image("flat_on_again"), off1), 0)
             root.removeChild(light)
+            removed = True
+            on2 = self._image("lit_on_again")
+            self._replay(False)
+            off2 = self._image("lit_off_again")
+            self.assertEqual(_differing(off2, off0), 0, "lighting not restored")
+            self.assertEqual(_differing(on2, off2), 0, "flat recordings replayed under the lit scene")
+        finally:
+            if not removed:
+                root.removeChild(light)
             _flush()
+
+    def test_preselected_link_falls_back(self):
+        off_plain, _, _ = self._both("plain")
+        Selection.setPreselection(self.links[1], "")
+        for _ in range(40):
+            _flush()
+            self._replay(False)
+            off_hl = self._image("hl_off")
+            if _differing(off_hl, off_plain) > 0:
+                break
+        self.assertGreater(_differing(off_hl, off_plain), 100, "preselection not visible")
+        before = self._stats()
+        self._replay(True)
+        on_hl = self._image("hl_on")
+        self.assertGreater(self._stats()["fb_selection"], before["fb_selection"], "no fall-back")
+        self.assertEqual(_differing(on_hl, off_hl), 0, "preselected link drawn without its highlight")
+        Selection.clearSelection()
+        _flush()
+
+    def test_cull_change_drops_the_recordings(self):
+        # Links to an App::Part holding a big box and a tiny one. With the small component cull off the
+        # whole part is recorded; with it on the tiny box is culled per link, so a recording made before
+        # must not be replayed.
+        for link in self.links:
+            link.ViewObject.Visibility = False
+        part = self.doc.addObject("App::Part", "Part")
+        big = self.doc.addObject("Part::Box", "Big")
+        tiny = self.doc.addObject("Part::Box", "Tiny")
+        tiny.Length = tiny.Width = tiny.Height = 0.5
+        tiny.Placement = App.Placement(App.Vector(12, 12, 0), App.Rotation())
+        part.addObject(big)
+        part.addObject(tiny)
+        self.doc.recompute()
+        part_links = []
+        for i in range(LINKS):
+            link = self.doc.addObject("App::Link", "PartLink%d" % i)
+            link.LinkedObject = part
+            link.Placement = App.Placement(App.Vector(30 * i, 0, 0), App.Rotation())
+            part_links.append(link)
+        self.doc.recompute()
+        part.ViewObject.Visibility = False
+        for link in part_links:
+            link.ViewObject.Visibility = True
+        _flush()
+        off0, on0, gained = self._both("cull0")
+        self.assertEqual(_differing(on0, off0), 0)
+        self.assertGreater(gained["replayed"], 0, "the part links were not replayed")
+        self.params.SetInt(CULL_KEY, 4)
+        _flush()
+        on1 = self._image("cull4_on")
+        self._replay(False)
+        off1 = self._image("cull4_off")
+        self.assertGreater(_differing(off1, off0), 5, "the cull must remove the tiny boxes")
+        self.assertEqual(_differing(on1, off1), 0, "recordings made without the cull replayed under it")
 
     def test_second_view_and_closing_a_view(self):
         self._replay(True)
@@ -308,9 +397,19 @@ class TestSharedDrawReplayGui(unittest.TestCase):
         on2 = self._image("second_on", view2)
         self.assertEqual(_differing(on2, off2), 0, "second view differs under the replay")
         # the first view still draws the same after the second one drew from its own context
-        self.assertEqual(_differing(self._image("first_again"), off), 0)
+        off_first = self._image("first_off_2")
+        self._replay(False)
+        off_first = self._image("first_off_3")
+        self._replay(True)
+        self.assertEqual(_differing(self._image("first_again"), off_first), 0)
         # close the second view, the first stays open and replays on
         mdi = Gui.getMainWindow().findChild(QtWidgets.QMdiArea)
         mdi.activeSubWindow().close()
         _flush()
-        self.assertEqual(_differing(self._image("first_after_close"), off), 0)
+        self._replay(False)
+        off_after = self._image("first_off_after")
+        before = self._stats()["replayed"]
+        self._replay(True)
+        after = self._image("first_after_close")
+        self.assertGreater(self._stats()["replayed"], before, "the first view stopped replaying")
+        self.assertEqual(_differing(after, off_after), 0)
