@@ -8,6 +8,7 @@
 #include <Python.h>
 
 #include "ParallelRecompute.h"
+#include "ParallelFlag.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -40,6 +41,8 @@ public:
 
 namespace App::ParallelRecompute
 {
+
+std::atomic<bool> g_levelRunning {false};
 
 namespace
 {
@@ -122,7 +125,7 @@ PyObject* statsDict()
     set("threads", PyLong_FromLong(s.threads));
     set("fallback_count", PyLong_FromLong(s.fallbackCount));
     set("deferred_events", PyLong_FromLong(s.deferredEvents));
-    set("dropped_before_change", PyLong_FromLong(s.droppedBeforeChange));
+    set("before_change_events", PyLong_FromLong(s.beforeChangeEvents));
     PyObject* fb = PyList_New(0);
     for (const auto& f : s.fallbacks) {
         PyObject* e = PyDict_New();
@@ -197,7 +200,7 @@ bool defer(std::function<void()> f)
     return true;
 }
 
-void noteDroppedBeforeChange(const DocumentObject* self, const Property* prop)
+void noteBeforeChange(const DocumentObject* self, const Property* prop)
 {
     if (t_task) {
         ++t_task->dropped;
@@ -275,6 +278,7 @@ public:
             finished = 0;
             ++generation;
         }
+        g_levelRunning.store(true);
         cv.notify_all();
         // The calling thread releases the GIL while the workers run.
         PyThreadState* s = nullptr;
@@ -287,6 +291,7 @@ public:
             std::unique_lock<std::mutex> lk(m);
             cvDone.wait(lk, [&] { return finished == ts.size(); });
         }
+        g_levelRunning.store(false);
         if (released) {
             PyEval_RestoreThread(s);
         }
@@ -364,9 +369,13 @@ Task* takePre(const DocumentObject* obj)
     return t_session ? t_session->takePre(obj) : nullptr;
 }
 
-Session::Session(std::vector<DocumentObject*>& topo_, int threads, const char* blockedBy)
+Session::Session(std::vector<DocumentObject*>& topo_,
+                 int threads,
+                 const char* blockedBy,
+                 std::function<const char*()> blockedNow_)
     : topo(topo_)
     , outer(t_session)
+    , blockedNow(std::move(blockedNow_))
 {
     t_session = this;
     stats.threads = threads > 0 ? threads : 0;
@@ -455,6 +464,12 @@ Task* Session::takePre(const DocumentObject* obj)
     }
     Task* t = it->second;
     pre.erase(it);
+    // Replay the queued hooks at the object's stock position, so an abort in an earlier object
+    // of the level also stops the later objects' signals, as in the stock loop.
+    for (auto& f : t->deferred) {
+        f();
+    }
+    t->deferred.clear();
     return t;
 }
 
@@ -462,6 +477,16 @@ void Session::beforeObject(size_t idx, const std::set<DocumentObject*>& filter)
 {
     if (!active || idx < preparedUpTo || idx >= topo.size()) {
         return;
+    }
+    // Main-thread code of an earlier level (a Python feature) may have opened a transaction:
+    // the rest of this recompute then takes the stock path.
+    if (blockedNow) {
+        if (const char* why = blockedNow()) {
+            addFallback(why, nullptr);
+            active = false;
+            publish();
+            return;
+        }
     }
     size_t end = idx;
     while (end < topo.size() && level[end] == level[idx]) {
@@ -553,15 +578,11 @@ void Session::beforeObject(size_t idx, const std::set<DocumentObject*>& filter)
         ++stats.levels;
         stats.workerTasks += static_cast<int>(run.size());
     }
-    // Replay the queued change hooks on the calling thread in topological order, then hand each
-    // result to the stock loop (output expressions, error handling, post-processing).
+    // The queued hooks are replayed on the calling thread, in topological order, when the stock
+    // loop takes each result (takePre).
     for (auto& t : store) {
-        stats.droppedBeforeChange += t.dropped;
+        stats.beforeChangeEvents += t.dropped;
         stats.deferredEvents += static_cast<int>(t.deferred.size());
-        for (auto& f : t.deferred) {
-            f();
-        }
-        t.deferred.clear();
     }
     keep.emplace_back(std::move(store));
     for (auto& t : keep.back()) {

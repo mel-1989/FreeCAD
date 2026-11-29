@@ -303,7 +303,12 @@ void Property::hasSetValue()
         if (!testStatus(Busy)) {
             if (ParallelRecompute::inWorker()) {
                 // replayed on the calling thread after the parallel level's join
-                ParallelRecompute::defer([this]() { signalChanged(*this); });
+                ParallelRecompute::defer([this]() {
+                    if (!testStatus(Busy)) {
+                        Base::BitsetLocker<decltype(StatusBits)> guard(StatusBits, Busy);
+                        signalChanged(*this);
+                    }
+                });
             }
             else {
                 Base::BitsetLocker<decltype(StatusBits)> guard(StatusBits, Busy);

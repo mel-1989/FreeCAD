@@ -33,6 +33,7 @@
 #include <Base/Bitmask.h>
 #include <Base/Handle.h>
 #include <Base/Persistence.h>
+#include "ParallelFlag.h"
 #include <CXX/Objects.hxx>
 #include <utility>
 
@@ -135,6 +136,10 @@ public:
     StringID& operator=(StringID&& rhs) noexcept = delete;
 
     ~StringID() override;
+
+    /// Drop one reference under the hasher lock: the last release and the lookups of a parallel
+    /// recompute level then cannot interleave between the count reaching 0 and ~StringID.
+    void unrefLocked() const;
 
     /// Returns the ID of this StringID
     long value() const
@@ -320,6 +325,16 @@ private:
 
 /** Counted reference to a StringID instance
  */
+inline void releaseStringID(const StringID* sid)
+{
+    if (ParallelRecompute::g_levelRunning.load(std::memory_order_relaxed)) {
+        sid->unrefLocked();
+    }
+    else {
+        sid->unref();
+    }
+}
+
 class StringIDRef
 {
 public:
@@ -375,7 +390,7 @@ public:
     ~StringIDRef()
     {
         if (_sid) {
-            _sid->unref();
+            releaseStringID(_sid);
         }
     }
 
@@ -405,7 +420,7 @@ public:
             return *this;
         }
         if (_sid) {
-            _sid->unref();
+            releaseStringID(_sid);
         }
         _sid = stringID;
         if (_sid) {
@@ -422,7 +437,7 @@ public:
         }
         if (_sid != stringID._sid) {
             if (_sid) {
-                _sid->unref();
+                releaseStringID(_sid);
             }
             _sid = stringID._sid;
             if (_sid) {
@@ -437,7 +452,7 @@ public:
     {
         if (_sid != stringID._sid) {
             if (_sid) {
-                _sid->unref();
+                releaseStringID(_sid);
             }
             _sid = stringID._sid;
             stringID._sid = nullptr;

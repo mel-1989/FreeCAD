@@ -3167,19 +3167,23 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
     // It never runs where a worker's property write would have to be recorded: inside an undo
     // transaction or agent turn, or when a booked transaction would be opened by the first
     // write (Document::_checkTransaction), which the workers do not reach.
-    const char* parallelBlocked = nullptr;
-    if (d->activeUndoTransaction || d->agent || d->iTransactionMode != 0
-        || isTransactionLocked() || isPerformingTransaction()) {
-        parallelBlocked = "transaction";
-    }
-    else if (d->bookedTransaction != NullTransaction
-             || GetApplication().getGlobalTransaction() != NullTransaction) {
-        parallelBlocked = "booked_transaction";
-    }
+    auto parallelBlockReason = [this]() -> const char* {
+        if (d->activeUndoTransaction || d->agent || d->iTransactionMode != 0
+            || isTransactionLocked() || isPerformingTransaction()) {
+            return "transaction";
+        }
+        if (d->bookedTransaction != NullTransaction
+            || GetApplication().getGlobalTransaction() != NullTransaction) {
+            return "booked_transaction";
+        }
+        return nullptr;
+    };
+    const char* parallelBlocked = parallelBlockReason();
     ParallelRecompute::Session parSession(
         topoSortedObjects,
         static_cast<int>(hGrp->GetInt("ParallelRecomputeThreads", 0)),
-        parallelBlocked);
+        parallelBlocked,
+        parallelBlockReason);
     bool canAbort = hGrp->GetBool("CanAbortRecompute", true);
 
     tracker.checkpoint("pre-recompute & topo sort");

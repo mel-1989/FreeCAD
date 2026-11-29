@@ -42,10 +42,10 @@ AppExport bool inWorker();
 /// On a worker: queue @a f for replay on the calling thread and return true. Elsewhere false.
 AppExport bool defer(std::function<void()> f);
 
-/// On a worker: a "before change" hook of @a self for @a prop is dropped (the transaction
-/// recorder and the before-change signals never run inside a parallel level). Also detects a
-/// write to an object other than the one the task executes.
-AppExport void noteDroppedBeforeChange(const DocumentObject* self, const Property* prop);
+/// On a worker: a "before change" hook of @a self for @a prop was queued (the transaction
+/// recorder never runs inside a parallel level). Also detects a write to an object other than
+/// the one the task executes.
+AppExport void noteBeforeChange(const DocumentObject* self, const Property* prop);
 
 /// On a worker: a property of @a self changed; detects a write to a foreign object.
 AppExport void noteChange(const DocumentObject* self, const Property* prop);
@@ -97,7 +97,7 @@ struct Stats
     int workerTasks {0};
     int fallbackCount {0};
     int deferredEvents {0};
-    int droppedBeforeChange {0};
+    int beforeChangeEvents {0};
     std::vector<Fallback> fallbacks;
     std::vector<CrossWrite> crossWrites;
 };
@@ -119,7 +119,10 @@ class Pool;
 class AppExport Session
 {
 public:
-    Session(std::vector<DocumentObject*>& topo, int threads, const char* blockedBy);
+    Session(std::vector<DocumentObject*>& topo,
+            int threads,
+            const char* blockedBy,
+            std::function<const char*()> blockedNow = {});
     ~Session();
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
@@ -150,6 +153,7 @@ private:
     std::vector<std::vector<Task>> keep;
     std::map<const DocumentObject*, Task*> pre;
     Stats stats;
+    std::function<const char*()> blockedNow;
 };
 
 }  // namespace ParallelRecompute

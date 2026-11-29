@@ -1091,9 +1091,17 @@ void DocumentObject::onBeforeChange(const Property* prop)
 
     if (ParallelRecompute::inWorker()) {
         // A feature's property write from a parallel-recompute worker. The transaction recorder
-        // and the before-change signals are dropped: a parallel level never runs inside a
-        // transaction (Document::recompute falls back to the stock path there).
-        ParallelRecompute::noteDroppedBeforeChange(this, prop);
+        // is skipped (a parallel level never runs inside a transaction: Document::recompute falls
+        // back to the stock path there), the before-change signals are queued and replayed on the
+        // calling thread in topological order. A slot sees the value after the level, not the
+        // value before the write; no in-tree slot reads the old value (docs/G05-6-before-change-audit.md).
+        ParallelRecompute::noteBeforeChange(this, prop);
+        ParallelRecompute::defer([this, prop]() {
+            if (_pDoc) {
+                _pDoc->signalBeforeChangeObject(*this, *prop);
+            }
+            signalBeforeChange(*this, *prop);
+        });
         return;
     }
 

@@ -26,6 +26,8 @@
 #include <deque>
 #include <mutex>
 
+#include "ParallelFlag.h"
+
 #include <Base/Console.h>
 #include <Base/Reader.h>
 #include <Base/Stream.h>
@@ -89,17 +91,44 @@ public:
 
 TYPESYSTEM_SOURCE_ABSTRACT(App::StringID, Base::BaseClass)
 
-// Slice 6: one lock for every StringHasher table access, so parallel features may share
-// a document's hasher without crashing. Ids still depend on the order features reach it.
+// Slice 6: one lock for every StringHasher table access while a parallel level runs, so parallel
+// features may share a document's hasher without crashing. Ids still depend on the order
+// features reach it.
 static std::recursive_mutex& hasherMutex()
 {
     static std::recursive_mutex m;
     return m;
 }
 
+namespace
+{
+// Locks only while a parallel recompute level runs; elsewhere the hasher stays single-threaded
+// and costs nothing.
+class HasherLock
+{
+public:
+    HasherLock()
+        : lock(hasherMutex(), std::defer_lock)
+    {
+        if (ParallelRecompute::g_levelRunning.load(std::memory_order_relaxed)) {
+            lock.lock();
+        }
+    }
+
+private:
+    std::unique_lock<std::recursive_mutex> lock;
+};
+}  // namespace
+
+void StringID::unrefLocked() const
+{
+    HasherLock lock;
+    unref();
+}
+
 StringID::~StringID()
 {
-    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
+    HasherLock lock;
     if (_hasher) {
         _hasher->_hashes->right.erase(_id);
     }
@@ -271,7 +300,7 @@ StringIDRef StringHasher::getID(const char* text, int len, bool hashable)
 
 StringIDRef StringHasher::getID(const QByteArray& data, Options options)
 {
-    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
+    HasherLock lock;
     bool binary = options.testFlag(Option::Binary);
     bool hashable = options.testFlag(Option::Hashable);
     bool nocopy = options.testFlag(Option::NoCopy);
@@ -311,7 +340,7 @@ StringIDRef StringHasher::getID(const QByteArray& data, Options options)
 
 StringIDRef StringHasher::getID(const Data::MappedName& name, const QVector<StringIDRef>& sids)
 {
-    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
+    HasherLock lock;
     StringID tempID;
     tempID._postfix = name.postfixBytes();
 
@@ -446,7 +475,7 @@ StringIDRef StringHasher::getID(const Data::MappedName& name, const QVector<Stri
 
 StringIDRef StringHasher::getID(long id, int index) const
 {
-    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
+    HasherLock lock;
     if (id <= 0) {
         return {};
     }
@@ -741,7 +770,7 @@ void StringHasher::restoreStreamNew(std::istream& stream, std::size_t count)
 
 StringID* StringHasher::insert(const StringIDRef& sid)
 {
-    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
+    HasherLock lock;
     assert(sid && sid._sid->_hasher == nullptr);
     auto& hasher = *sid._sid;
     hasher._hasher = this;

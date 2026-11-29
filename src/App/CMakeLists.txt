@@ -158,6 +158,7 @@ SET(Document_CPP_SRCS
     BackupPolicy.cpp
     Document.cpp
     ParallelRecompute.cpp
+    ParallelFlag.h
     ParallelRecompute.h
     DocumentFolder.cpp
     RecoverySnapshot.cpp

@@ -29,6 +29,7 @@
 #include <unordered_set>
 
 #include "IndexedName.h"
+#include "ParallelFlag.h"
 #include "ByteArray.h"
 
 using namespace Data;
@@ -113,8 +114,12 @@ void IndexedName::set(const char* name,
     // If the type was NOT in the list of allowedNames, but the caller has set the allowOthers flag
     // to true, then add the new type to the static NameSet (if it is not already there).
     if (allowOthers) {
-        static std::mutex nameSetMutex;  // slice 6: parallel recompute workers share the table
-        std::lock_guard<std::mutex> lock(nameSetMutex);
+        // slice 6: parallel recompute workers share the table; locked only while a level runs
+        static std::mutex nameSetMutex;
+        std::unique_lock<std::mutex> lock(nameSetMutex, std::defer_lock);
+        if (App::ParallelRecompute::g_levelRunning.load(std::memory_order_relaxed)) {
+            lock.lock();
+        }
         auto res = NameSet.insert(ByteArray(QByteArray::fromRawData(name, suffixPosition)));
         if (res.second /*The insert succeeded (the type was new)*/) {
             // Make sure that the data in the set is a unique (unshared) copy of the text
