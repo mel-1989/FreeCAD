@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <vector>
 
@@ -13,7 +14,6 @@
 #include "Mod/Part/App/FeaturePartBox.h"
 #include "Mod/Part/App/FeaturePartCut.h"
 #include "Mod/Part/App/FeaturePartFuse.h"
-#include "Mod/Part/App/PrimitiveFeature.h"
 #include <src/App/InitApplication.h>
 
 #include "PartTestHelpers.h"
@@ -27,8 +27,9 @@ protected:
     }
 };
 
-TEST_F(ParallelRecomputeProbe, fourIndependentChains)
+static void fourChains()
 {
+    fprintf(stderr, "STAGE resdir %s\n", App::Application::getResourceDir().c_str());
     auto name = App::GetApplication().getUniqueDocumentName("par");
     App::Document* doc = App::GetApplication().newDocument(name.c_str(), "testUser");
     std::vector<Part::Fuse*> tops;
@@ -37,10 +38,11 @@ TEST_F(ParallelRecomputeProbe, fourIndependentChains)
         a->Length.setValue(40);
         a->Width.setValue(30);
         a->Height.setValue(20);
-        auto* b = doc->addObject<Part::Cylinder>();
-        b->Radius.setValue(6);
+        auto* b = doc->addObject<Part::Box>();
+        b->Length.setValue(12);
+        b->Width.setValue(12);
         b->Height.setValue(30);
-        b->Placement.setValue(Base::Placement(Base::Vector3d(20, 15, -5), Base::Rotation()));
+        b->Placement.setValue(Base::Placement(Base::Vector3d(14, 9, -5), Base::Rotation()));
         auto* c = doc->addObject<Part::Cut>();
         c->Base.setValue(a);
         c->Tool.setValue(b);
@@ -55,10 +57,12 @@ TEST_F(ParallelRecomputeProbe, fourIndependentChains)
         e->Refine.setValue(false);
         tops.push_back(e);
     }
+    fprintf(stderr, "STAGE built\n");
     // serial reference
     unsetenv("FC_PROBE_PARALLEL_RECOMPUTE");
     doc->recompute();
-    double ref = PartTestHelpers::getVolume(tops[0]->Shape.getValue().getShape());
+    double ref = PartTestHelpers::getVolume(tops[0]->Shape.getValue());
+    fprintf(stderr, "STAGE serial ref %f\n", ref);
     ASSERT_GT(ref, 0.0);
 
     setenv("FC_PROBE_PARALLEL_RECOMPUTE", "4", 1);
@@ -68,9 +72,22 @@ TEST_F(ParallelRecomputeProbe, fourIndependentChains)
         }
         doc->recompute();
         for (auto* t : tops) {
-            EXPECT_DOUBLE_EQ(PartTestHelpers::getVolume(t->Shape.getValue().getShape()), ref);
+            EXPECT_DOUBLE_EQ(PartTestHelpers::getVolume(t->Shape.getValue()), ref);
         }
     }
     unsetenv("FC_PROBE_PARALLEL_RECOMPUTE");
     App::GetApplication().closeDocument(name.c_str());
+}
+
+TEST_F(ParallelRecomputeProbe, fourIndependentChains)
+{
+    try {
+        fourChains();
+    }
+    catch (const Base::Exception& e) {
+        FAIL() << "Base::Exception: " << e.what();
+    }
+    catch (const std::exception& e) {
+        FAIL() << "std::exception: " << e.what();
+    }
 }
