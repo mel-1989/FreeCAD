@@ -335,6 +335,49 @@ class TestSharedDrawReplayGui(unittest.TestCase):
         self.assertGreater(_differing(off2, off1), 200)
         self.assertEqual(_differing(on2, off2), 0, "replayed links show the shape before the second change")
 
+    def test_mirrored_link_records_under_its_own_shape_hints(self):
+        # a link scaled by -1 flips the winding of its faces; the link's shape-hints node is skipped by the
+        # link level replay, so the recording is keyed by the hints. A mirrored link must get a recording
+        # of its own, else it replays the unmirrored list and draws with the wrong winding (back faces)
+        for kind in ("Part::Plane", "Part::Box"):
+            with self.subTest(kind=kind):
+                for link in self.links:
+                    link.ViewObject.Visibility = False
+                proto = self.doc.addObject(kind, "Proto" + kind[-3:])
+                proto.ViewObject.Visibility = False
+                links = []
+                for i in range(6):
+                    link = self.doc.addObject("App::Link", "M%s%d" % (kind[-3:], i))
+                    link.LinkedObject = proto
+                    link.Placement = App.Placement(
+                        App.Vector(30 * (i % 3), 30 * (i // 3), 0), App.Rotation(App.Vector(1, 1, 0), 17 * i)
+                    )
+                    links.append(link)
+                self.doc.recompute()
+                for link in links:
+                    link.ViewObject.Visibility = True
+                _flush()
+                off_plain, on_plain, gained_plain = self._both("plain" + kind[-3:])
+                self.assertEqual(_differing(on_plain, off_plain), 0)
+                self.assertGreater(gained_plain["replayed_link"], 0, "no replay: %s" % gained_plain)
+                for i in (0, 2, 3):
+                    links[i].ScaleVector = App.Vector(-1, 1, 1) if i % 2 == 0 else App.Vector(1, -1, 1)
+                self.doc.recompute()
+                _flush()
+                off, on, gained = self._both("mirrored" + kind[-3:])
+                self.assertGreater(_differing(off, off_plain), 100, "the mirroring must show")
+                self.assertGreater(gained["replayed_link"], 0, "no link was replayed as a whole: %s" % gained)
+                self.assertEqual(_differing(on, off), 0, "mirrored link differs under the replay")
+                self.assertGreaterEqual(
+                    gained["recorded"], 2, "mirrored hints share the recording of the plain ones: %s" % gained
+                )
+                for link in links:
+                    link.ViewObject.Visibility = False
+                self.doc.removeObject(proto.Name)
+                for link in links:
+                    self.doc.removeObject(link.Name)
+                self.doc.recompute()
+
     def test_lighting_model_change_drops_the_recordings(self):
         off0, on0, _ = self._both("lit")
         self.assertEqual(_differing(on0, off0), 0)
