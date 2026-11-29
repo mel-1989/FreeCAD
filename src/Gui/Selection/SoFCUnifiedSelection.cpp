@@ -46,6 +46,16 @@
 #include <Inventor/elements/SoDrawStyleElement.h>
 #include <Inventor/elements/SoGLCacheContextElement.h>
 #include <Inventor/elements/SoLazyElement.h>
+#include <Inventor/elements/SoGLLazyElement.h>
+#include <Inventor/nodes/SoPickStyle.h>
+#include <Inventor/nodes/SoShapeHints.h>
+#include <Inventor/nodes/SoSeparator.h>
+#include <unordered_map>
+#include <cstdlib>
+#include <cstdio>
+#include <string>
+#include <map>
+#include <functional>
 #include <Inventor/elements/SoLightModelElement.h>
 #include <Inventor/elements/SoLineWidthElement.h>
 #include <Inventor/elements/SoMaterialBindingElement.h>
@@ -2092,6 +2102,67 @@ bool SoFCSelectionRoot::smallCullTest(SoGLRenderAction* action, long pixels, boo
     return true;
 }
 
+// ---- PROBE G05 slice 5b (run 133), throwaway, never merged: FC_PROBE_INSTANCE=1 replays the shared prototype of a plain link as a GL display list ----
+namespace
+{
+int probeInstanceMode()
+{
+    static const int mode = std::getenv("FC_PROBE_INSTANCE") ? std::atoi(std::getenv("FC_PROBE_INSTANCE")) : 0;
+    return mode;
+}
+struct ProbeList
+{
+    SbUniqueId stamp = 0;
+    unsigned ctx = 0;
+    GLuint list = 0;
+};
+struct ProbeLink
+{
+    bool valid = false;
+    SbUniqueId nodeId = 0;
+    SoSwitch* sw = nullptr;
+    int swIndex = 0;
+    SoNode* target = nullptr;
+    unsigned hash = 0;
+    SbMatrix m;
+};
+std::map<std::string, long> probeWhyMap;
+struct ProbeStats
+{
+    long replay = 0;
+    long builds = 0;
+    long culled = 0;
+    long fb[16] = {};
+    void dump()
+    {
+        const char* path = std::getenv("FC_PROBE_LOG");
+        if (path && probeInstanceMode()) {
+            if (FILE* f = std::fopen(path, "w")) {
+                std::fprintf(f, "replay=%ld builds=%ld culled=%ld", replay, builds, culled);
+                for (int i = 0; i < 16; ++i) {
+                    std::fprintf(f, " fb%d=%ld", i, fb[i]);
+                }
+                std::fprintf(f, "\n");
+                for (auto& kv : probeWhyMap) {
+                    std::fprintf(f, "why %ld %s\n", kv.second, kv.first.c_str());
+                }
+                std::fclose(f);
+            }
+        }
+    }
+    void tick()
+    {
+        if ((++calls % 2000) == 0) {
+            dump();
+        }
+    }
+    long calls = 0;
+};
+ProbeStats probeStats;
+std::map<std::pair<SoNode*, unsigned>, ProbeList> probeLists;
+std::unordered_map<const SoNode*, ProbeLink> probeLinks;
+}  // namespace
+
 void SoFCSelectionRoot::renderPrivate(SoGLRenderAction* action, bool inPath)
 {
     bool exemptBelow = false;
@@ -2102,6 +2173,176 @@ void SoFCSelectionRoot::renderPrivate(SoGLRenderAction* action, bool inPath)
         }
     }
     SmallCullExemptScope exemptScope(exemptBelow);
+    // PROBE G05 5b (throwaway): replay a shared prototype as a GL display list per link matrix
+    if (probeInstanceMode() == 1 && !inPath && smallCullCandidate) {
+        auto replay = [&]() -> bool {
+            SoState* st = action->getState();
+            probeStats.tick();
+            auto fb = [&](int i) {
+                ++probeStats.fb[i];
+                return false;
+            };
+            if (smallCullExemptDepth > 0) {
+                return fb(0);
+            }
+            if (SoCacheElement::anyOpen(st)) {
+                return fb(1);
+            }
+            if (!SelColorStack.empty() || !HlColorStack.empty() || ShapeColorNode) {
+                ++probeStats.fb[10 + std::min<size_t>(SelStack.size(), 3) + (SelColorStack.empty() ? 0 : 3)];
+                return fb(2);
+            }
+            if (overrideColor) {
+                return fb(3);
+            }
+            const SoFCSelectionRoot* front
+                = SelStack.empty() ? this : static_cast<const SoFCSelectionRoot*>(SelStack.front());
+            if (front->hasLiveSelection()) {
+                return fb(4);
+            }
+            if ((front->viewProvider && front->viewProvider->isEditing())
+                || (viewProvider && viewProvider->isEditing())) {
+                return fb(5);
+            }
+            if (scanViewDependence() != ViewDependence::None) {
+                return fb(6);
+            }
+            auto ctx2 = std::static_pointer_cast<SelContext>(getNodeContext2(SelStack, this, SelContext::merge));
+            if (ctx2 && ctx2->hideAll) {
+                return fb(7);
+            }
+            SelContextPtr ctx = getRenderContext<SelContext>(this);
+            if (ctx && (ctx->hideAll || ctx->selAll || ctx->hlAll)) {
+                return fb(8);
+            }
+            ProbeLink& pl = probeLinks[this];
+            if (!pl.valid || pl.nodeId != getNodeId()) {
+                pl.valid = false;
+                pl.nodeId = getNodeId();
+                SoTransform* xf = nullptr;
+                SoSwitch* sw = nullptr;
+                bool ok = true;
+                for (int i = 0, n = getNumChildren(); i < n && ok; ++i) {
+                    SoNode* c = getChild(i);
+                    if (c->isOfType(SoPickStyle::getClassTypeId())) {
+                        continue;
+                    }
+                    if (c->isOfType(SoTransform::getClassTypeId()) && !xf) {
+                        xf = static_cast<SoTransform*>(c);
+                    }
+                    else if (c->isOfType(SoSwitch::getClassTypeId()) && !sw) {
+                        sw = static_cast<SoSwitch*>(c);
+                        pl.swIndex = i;
+                    }
+                    else if (sw && c->isOfType(SoSeparator::getClassTypeId()) && c->getChildren()
+                             && c->getChildren()->getLength() == 1
+                             && (*c->getChildren())[0]->isOfType(SoSwitch::getClassTypeId())
+                             && static_cast<SoSwitch*>((*c->getChildren())[0])->whichChild.getValue() == SO_SWITCH_NONE) {
+                        continue;
+                    }
+                    else {
+                        ok = false;
+                    }
+                }
+                if (ok && xf && sw && sw->whichChild.getValue() == 0 && sw->getNumChildren() >= 1
+                    && sw->getChild(0)->isOfType(SoFCSelectionRoot::getClassTypeId())
+                    && static_cast<SoGroup*>(sw->getChild(0))->getNumChildren() == 2
+                    && static_cast<SoGroup*>(sw->getChild(0))->getChild(0)->isOfType(SoShapeHints::getClassTypeId())
+                    && static_cast<SoGroup*>(sw->getChild(0))->getChild(1)->isOfType(SoFCSelectionRoot::getClassTypeId())
+                    && static_cast<SoGroup*>(sw->getChild(0))->getChild(1)->getRefCount() >= 8) {
+                    pl.sw = sw;
+                    auto* tg = static_cast<SoGroup*>(sw->getChild(0));
+                    auto* hints = static_cast<SoShapeHints*>(tg->getChild(0));
+                    pl.hash = static_cast<unsigned>(hints->vertexOrdering.getValue()) * 31u
+                        + static_cast<unsigned>(hints->shapeType.getValue()) * 7u
+                        + static_cast<unsigned>(hints->faceType.getValue()) * 3u
+                        + static_cast<unsigned>(hints->creaseAngle.getValue() * 1000.0f);
+                    pl.target = tg->getChild(1);
+                    pl.m.setTransform(
+                        xf->translation.getValue(),
+                        xf->rotation.getValue(),
+                        xf->scaleFactor.getValue(),
+                        xf->scaleOrientation.getValue(),
+                        xf->center.getValue()
+                    );
+                    pl.valid = true;
+                }
+            }
+            if (!pl.valid) {
+                {
+                    std::string probeWhy;
+                    probeWhy = std::string(getTypeId().getName().getString()) + ":";
+                    for (int i = 0, n = getNumChildren(); i < n; ++i) {
+                        SoNode* c = getChild(i);
+                        probeWhy += std::string(c->getTypeId().getName().getString());
+                        if (c->isOfType(SoSwitch::getClassTypeId())) {
+                            SoSwitch* sw2 = static_cast<SoSwitch*>(c);
+                            probeWhy += "(which=" + std::to_string(sw2->whichChild.getValue()) + ",n=" + std::to_string(sw2->getNumChildren());
+                            if (sw2->getNumChildren() > 0) {
+                                probeWhy += ",rc=" + std::to_string(sw2->getChild(0)->getRefCount()) + "," + sw2->getChild(0)->getTypeId().getName().getString();
+                            }
+                            for (int q = 1; q < sw2->getNumChildren(); ++q) {
+                                SoNode* qc = sw2->getChild(q);
+                                probeWhy += std::string(";c") + std::to_string(q) + "=" + qc->getTypeId().getName().getString() + "/" + std::to_string(qc->getChildren() ? qc->getChildren()->getLength() : -1);
+                            }
+                            probeWhy += ")";
+                        }
+                        else if (c->getChildren()) {
+                            probeWhy += "[" + std::to_string(c->getChildren()->getLength());
+                            for (int q = 0; q < c->getChildren()->getLength(); ++q) {
+                                probeWhy += std::string(" ") + (*c->getChildren())[q]->getTypeId().getName().getString();
+                            }
+                            probeWhy += "]";
+                        }
+                        probeWhy += ",";
+                    }
+                    ++probeWhyMap[probeWhy];
+                }
+                return fb(9);
+            }
+            st->push();
+            const bool outside = cullTest(st);
+            st->pop();
+            if (outside) {
+                ++probeStats.culled;
+                return true;
+            }
+            ProbeList& L = probeLists[std::make_pair(pl.target, pl.hash)];
+            const unsigned ctxid = SoGLCacheContextElement::get(st);
+            const SbUniqueId stamp = pl.target->getNodeId();
+            if (!L.list || L.stamp != stamp || L.ctx != ctxid) {
+                if (!L.list || L.ctx != ctxid) {
+                    L.list = glGenLists(1);
+                }
+                st->push();
+                SoModelMatrixElement::mult(st, this, pl.m);
+                SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
+                SelStack.push_back(this);
+                glNewList(L.list, GL_COMPILE);
+                action->pushCurPath();
+                action->popPushCurPath(pl.swIndex, pl.sw);
+                pl.sw->GLRenderBelowPath(action);
+                action->popCurPath();
+                glEndList();
+                SelStack.pop_back();
+                st->pop();
+                SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
+                L.stamp = stamp;
+                L.ctx = ctxid;
+                ++probeStats.builds;
+            }
+            glPushMatrix();
+            glMultMatrixf(pl.m[0]);
+            glCallList(L.list);
+            glPopMatrix();
+            SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
+            ++probeStats.replay;
+            return true;
+        };
+        if (replay()) {
+            return;
+        }
+    }
     if (ViewParams::instance()->getCoinCycleCheck() && !SelStack.nodeSet.insert(this).second) {
         std::time_t t = std::time(nullptr);
         if (_CyclicLastReported < t) {
