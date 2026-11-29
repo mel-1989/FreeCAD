@@ -28,6 +28,7 @@
 #include <format>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <xercesc/dom/DOM.hpp>
 #include <xercesc/framework/LocalFileFormatTarget.hpp>
 #include <xercesc/framework/LocalFileInputSource.hpp>
@@ -62,6 +63,17 @@ FC_LOG_LEVEL_INIT("Parameter", true, true)
 
 using namespace XERCES_CPP_NAMESPACE;
 using namespace Base;
+
+namespace
+{
+// One lock for every parameter group tree: the xerces DOM is not thread-safe, and parallel
+// recompute workers read (and, via lazily created groups, write) preferences.
+std::recursive_mutex& parameterMutex()
+{
+    static std::recursive_mutex m;
+    return m;
+}
+}  // namespace
 
 
 #include "XMLTools.h"
@@ -202,6 +214,7 @@ ParameterGrp::~ParameterGrp()
 
 void ParameterGrp::copyTo(const Base::Reference<ParameterGrp>& Grp)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (Grp == this) {
         return;
     }
@@ -215,6 +228,7 @@ void ParameterGrp::copyTo(const Base::Reference<ParameterGrp>& Grp)
 
 void ParameterGrp::insertTo(const Base::Reference<ParameterGrp>& Grp)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (Grp == this) {
         return;
     }
@@ -264,6 +278,7 @@ void ParameterGrp::insertTo(const Base::Reference<ParameterGrp>& Grp)
 
 void ParameterGrp::exportTo(const char* FileName)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     auto Mngr = ParameterManager::Create();
 
     Mngr->CreateDocument();
@@ -276,6 +291,7 @@ void ParameterGrp::exportTo(const char* FileName)
 
 void ParameterGrp::importFrom(const char* FileName)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     auto Mngr = ParameterManager::Create();
 
     if (Mngr->LoadDocument(FileName) != 1) {
@@ -287,6 +303,7 @@ void ParameterGrp::importFrom(const char* FileName)
 
 void ParameterGrp::insert(const char* FileName)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     auto Mngr = ParameterManager::Create();
 
     if (Mngr->LoadDocument(FileName) != 1) {
@@ -298,6 +315,7 @@ void ParameterGrp::insert(const char* FileName)
 
 void ParameterGrp::revert(const char* FileName)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     auto Mngr = ParameterManager::Create();
 
     if (Mngr->LoadDocument(FileName) != 1) {
@@ -309,6 +327,7 @@ void ParameterGrp::revert(const char* FileName)
 
 void ParameterGrp::revert(const Base::Reference<ParameterGrp>& Grp)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (Grp == this) {
         return;
     }
@@ -352,6 +371,7 @@ void ParameterGrp::revert(const Base::Reference<ParameterGrp>& Grp)
 
 DOMElement* ParameterGrp::CreateElement(DOMElement* Start, const char* Type, const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (XMLString::compareString(Start->getNodeName(), XStrLiteral("FCParamGroup").unicodeForm()) != 0
         && XMLString::compareString(Start->getNodeName(), XStrLiteral("FCParameters").unicodeForm())
             != 0) {
@@ -380,6 +400,7 @@ DOMElement* ParameterGrp::CreateElement(DOMElement* Start, const char* Type, con
 
 Base::Reference<ParameterGrp> ParameterGrp::GetGroup(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!Name) {
         throw Base::ValueError("Empty group name");
     }
@@ -409,6 +430,7 @@ Base::Reference<ParameterGrp> ParameterGrp::GetGroup(const char* Name)
 
 Base::Reference<ParameterGrp> ParameterGrp::_GetGroup(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     Base::Reference<ParameterGrp> rParamGrp;
     if (!_pGroupNode) {
         if (FC_LOG_INSTANCE.isEnabled(FC_LOGLEVEL_LOG)) {
@@ -456,6 +478,7 @@ Base::Reference<ParameterGrp> ParameterGrp::_GetGroup(const char* Name)
 
 std::string ParameterGrp::GetPath() const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::string path;
     if (_Parent && _Parent != _Manager) {
         path = _Parent->GetPath();
@@ -469,6 +492,7 @@ std::string ParameterGrp::GetPath() const
 
 std::vector<Base::Reference<ParameterGrp>> ParameterGrp::GetGroups()
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     Base::Reference<ParameterGrp> rParamGrp;
     std::vector<Base::Reference<ParameterGrp>> vrParamGrp;
 
@@ -500,12 +524,14 @@ std::vector<Base::Reference<ParameterGrp>> ParameterGrp::GetGroups()
 /// test if this group is empty
 bool ParameterGrp::IsEmpty() const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     return !(_pGroupNode && _pGroupNode->getFirstChild());
 }
 
 /// test if a special sub group is in this group
 bool ParameterGrp::HasGroup(const char* Name) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (_GroupMap.find(Name) != _GroupMap.end()) {
         return true;
     }
@@ -519,6 +545,7 @@ bool ParameterGrp::HasGroup(const char* Name) const
 
 const char* ParameterGrp::TypeName(ParamType Type)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     switch (Type) {
         case ParamType::FCBool:
             return "FCBool";
@@ -539,6 +566,7 @@ const char* ParameterGrp::TypeName(ParamType Type)
 
 ParameterGrp::ParamType ParameterGrp::TypeValue(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (Name) {
         if (boost::equals(Name, "FCBool")) {
             return ParamType::FCBool;
@@ -564,6 +592,7 @@ ParameterGrp::ParamType ParameterGrp::TypeValue(const char* Name)
 
 void ParameterGrp::SetAttribute(ParamType Type, const char* Name, const char* Value)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     switch (Type) {
         case ParamType::FCBool:
         case ParamType::FCInt:
@@ -582,6 +611,7 @@ void ParameterGrp::SetAttribute(ParamType Type, const char* Name, const char* Va
 
 void ParameterGrp::RemoveAttribute(ParamType Type, const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     switch (Type) {
         case ParamType::FCBool:
             return RemoveBool(Name);
@@ -607,6 +637,7 @@ const char* ParameterGrp::GetAttribute(
     const char* Default
 ) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return Default;
     }
@@ -637,6 +668,7 @@ std::vector<std::pair<std::string, std::string>> ParameterGrp::GetAttributeMap(
     const char* sFilter
 ) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<std::pair<std::string, std::string>> res;
     if (!_pGroupNode) {
         return res;
@@ -681,6 +713,7 @@ std::vector<std::pair<std::string, std::string>> ParameterGrp::GetAttributeMap(
 
 void ParameterGrp::_Notify(ParamType Type, const char* Name, const char* Value)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (_Manager) {
         _Manager->signalParamChanged(this, Type, Name, Value);
     }
@@ -688,6 +721,7 @@ void ParameterGrp::_Notify(ParamType Type, const char* Name, const char* Value)
 
 void ParameterGrp::_SetAttribute(ParamType T, const char* Name, const char* Value)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     const char* Type = TypeName(T);
     if (!Type) {
         return;
@@ -723,6 +757,7 @@ void ParameterGrp::_SetAttribute(ParamType T, const char* Name, const char* Valu
 
 bool ParameterGrp::GetBool(const char* Name, bool bPreset) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return bPreset;
     }
@@ -740,11 +775,13 @@ bool ParameterGrp::GetBool(const char* Name, bool bPreset) const
 
 void ParameterGrp::SetBool(const char* Name, bool bValue)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     _SetAttribute(ParamType::FCBool, Name, bValue ? "1" : "0");
 }
 
 std::vector<bool> ParameterGrp::GetBools(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<bool> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -773,6 +810,7 @@ std::vector<bool> ParameterGrp::GetBools(const char* sFilter) const
 
 std::vector<std::pair<std::string, bool>> ParameterGrp::GetBoolMap(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<std::pair<std::string, bool>> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -801,6 +839,7 @@ std::vector<std::pair<std::string, bool>> ParameterGrp::GetBoolMap(const char* s
 
 long ParameterGrp::GetInt(const char* Name, long lPreset) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return lPreset;
     }
@@ -817,12 +856,14 @@ long ParameterGrp::GetInt(const char* Name, long lPreset) const
 
 void ParameterGrp::SetInt(const char* Name, long lValue)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::string buf = std::to_string(lValue);
     _SetAttribute(ParamType::FCInt, Name, buf.c_str());
 }
 
 std::vector<long> ParameterGrp::GetInts(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<long> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -847,6 +888,7 @@ std::vector<long> ParameterGrp::GetInts(const char* sFilter) const
 
 std::vector<std::pair<std::string, long>> ParameterGrp::GetIntMap(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<std::pair<std::string, long>> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -872,6 +914,7 @@ std::vector<std::pair<std::string, long>> ParameterGrp::GetIntMap(const char* sF
 
 unsigned long ParameterGrp::GetUnsigned(const char* Name, unsigned long lPreset) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return lPreset;
     }
@@ -890,12 +933,14 @@ unsigned long ParameterGrp::GetUnsigned(const char* Name, unsigned long lPreset)
 
 void ParameterGrp::SetUnsigned(const char* Name, unsigned long lValue)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::string buf = std::to_string(lValue);
     _SetAttribute(ParamType::FCUInt, Name, buf.c_str());
 }
 
 std::vector<unsigned long> ParameterGrp::GetUnsigneds(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<unsigned long> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -923,6 +968,7 @@ std::vector<unsigned long> ParameterGrp::GetUnsigneds(const char* sFilter) const
 
 std::vector<std::pair<std::string, unsigned long>> ParameterGrp::GetUnsignedMap(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<std::pair<std::string, unsigned long>> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -953,6 +999,7 @@ std::vector<std::pair<std::string, unsigned long>> ParameterGrp::GetUnsignedMap(
 
 double ParameterGrp::GetFloat(const char* Name, double dPreset) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return dPreset;
     }
@@ -969,6 +1016,7 @@ double ParameterGrp::GetFloat(const char* Name, double dPreset) const
 
 void ParameterGrp::SetFloat(const char* Name, double dValue)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     // use 12 digits after the decimal point instead of the default 6
     // to handle values < 1.0e-6
     std::string buf = std::format("{:.12f}", dValue);
@@ -977,6 +1025,7 @@ void ParameterGrp::SetFloat(const char* Name, double dValue)
 
 std::vector<double> ParameterGrp::GetFloats(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<double> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -1001,6 +1050,7 @@ std::vector<double> ParameterGrp::GetFloats(const char* sFilter) const
 
 std::vector<std::pair<std::string, double>> ParameterGrp::GetFloatMap(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<std::pair<std::string, double>> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -1027,6 +1077,7 @@ std::vector<std::pair<std::string, double>> ParameterGrp::GetFloatMap(const char
 
 void ParameterGrp::SetASCII(const char* Name, const char* sValue)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         if (FC_LOG_INSTANCE.isEnabled(FC_LOGLEVEL_LOG)) {
             FC_WARN("Setting attribute " << "FCText:" << Name << " in an orphan group " << _cName);
@@ -1068,6 +1119,7 @@ void ParameterGrp::SetASCII(const char* Name, const char* sValue)
 
 std::string ParameterGrp::GetASCII(const char* Name, const char* pPreset) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return pPreset ? pPreset : "";
     }
@@ -1091,6 +1143,7 @@ std::string ParameterGrp::GetASCII(const char* Name, const char* pPreset) const
 
 std::vector<std::string> ParameterGrp::GetASCIIs(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<std::string> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -1120,6 +1173,7 @@ std::vector<std::string> ParameterGrp::GetASCIIs(const char* sFilter) const
 
 std::vector<std::pair<std::string, std::string>> ParameterGrp::GetASCIIMap(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<std::pair<std::string, std::string>> vrValues;
     if (!_pGroupNode) {
         return vrValues;
@@ -1155,6 +1209,7 @@ std::vector<std::pair<std::string, std::string>> ParameterGrp::GetASCIIMap(const
 
 void ParameterGrp::RemoveASCII(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return;
     }
@@ -1176,6 +1231,7 @@ void ParameterGrp::RemoveASCII(const char* Name)
 
 void ParameterGrp::RemoveBool(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return;
     }
@@ -1198,6 +1254,7 @@ void ParameterGrp::RemoveBool(const char* Name)
 
 void ParameterGrp::RemoveFloat(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return;
     }
@@ -1219,6 +1276,7 @@ void ParameterGrp::RemoveFloat(const char* Name)
 
 void ParameterGrp::RemoveInt(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return;
     }
@@ -1240,6 +1298,7 @@ void ParameterGrp::RemoveInt(const char* Name)
 
 void ParameterGrp::RemoveUnsigned(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return;
     }
@@ -1261,6 +1320,7 @@ void ParameterGrp::RemoveUnsigned(const char* Name)
 
 Base::Color ParameterGrp::GetColor(const char* Name, Base::Color lPreset) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     auto packed = GetUnsigned(Name, lPreset.getPackedValue());
 
     return Color(static_cast<uint32_t>(packed));
@@ -1268,11 +1328,13 @@ Base::Color ParameterGrp::GetColor(const char* Name, Base::Color lPreset) const
 
 void ParameterGrp::SetColor(const char* Name, Base::Color lValue)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     SetUnsigned(Name, lValue.getPackedValue());
 }
 
 std::vector<Base::Color> ParameterGrp::GetColors(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     auto packed = GetUnsigneds(sFilter);
     std::vector<Base::Color> result;
 
@@ -1288,6 +1350,7 @@ std::vector<Base::Color> ParameterGrp::GetColors(const char* sFilter) const
 
 std::vector<std::pair<std::string, Base::Color>> ParameterGrp::GetColorMap(const char* sFilter) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     auto packed = GetUnsignedMap(sFilter);
     std::vector<std::pair<std::string, Base::Color>> result;
 
@@ -1305,11 +1368,13 @@ std::vector<std::pair<std::string, Base::Color>> ParameterGrp::GetColorMap(const
 
 void ParameterGrp::RemoveColor(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     RemoveUnsigned(Name);
 }
 
 void ParameterGrp::RemoveGrp(const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return;
     }
@@ -1341,6 +1406,7 @@ void ParameterGrp::RemoveGrp(const char* Name)
 
 bool ParameterGrp::RenameGrp(const char* OldName, const char* NewName)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return false;
     }
@@ -1371,6 +1437,7 @@ bool ParameterGrp::RenameGrp(const char* OldName, const char* NewName)
 
 void ParameterGrp::Clear(bool notify)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (!_pGroupNode) {
         return;
     }
@@ -1436,6 +1503,7 @@ void ParameterGrp::Clear(bool notify)
 
 bool ParameterGrp::ShouldRemove() const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (this->getRefCount() > 1) {
         return false;
     }
@@ -1447,6 +1515,7 @@ bool ParameterGrp::ShouldRemove() const
 
 DOMElement* ParameterGrp::FindElement(DOMElement* Start, const char* Type, const char* Name) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     if (XMLString::compareString(Start->getNodeName(), XStrLiteral("FCParamGroup").unicodeForm()) != 0
         && XMLString::compareString(Start->getNodeName(), XStrLiteral("FCParameters").unicodeForm())
             != 0) {
@@ -1486,6 +1555,7 @@ DOMElement* ParameterGrp::FindElement(DOMElement* Start, const char* Type, const
 
 DOMElement* ParameterGrp::FindNextElement(DOMNode* Prev, const char* Type) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     DOMNode* clChild = Prev;
     if (!clChild) {
         return nullptr;
@@ -1505,6 +1575,7 @@ DOMElement* ParameterGrp::FindNextElement(DOMNode* Prev, const char* Type) const
 
 DOMElement* ParameterGrp::FindOrCreateElement(DOMElement* Start, const char* Type, const char* Name)
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     // first try to find it
     DOMElement* pcElem = FindElement(Start, Type, Name);
     if (pcElem) {
@@ -1516,6 +1587,7 @@ DOMElement* ParameterGrp::FindOrCreateElement(DOMElement* Start, const char* Typ
 
 DOMNode* ParameterGrp::FindAttribute(DOMNode* Node, const char* Name) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     DOMNamedNodeMap* attr = Node->getAttributes();
     if (attr) {
         return attr->getNamedItem(XStr(Name).unicodeForm());
@@ -1527,6 +1599,7 @@ std::vector<std::pair<ParameterGrp::ParamType, std::string>> ParameterGrp::GetPa
     const char* sFilter
 ) const
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     std::vector<std::pair<ParameterGrp::ParamType, std::string>> res;
     if (!_pGroupNode) {
         return res;
@@ -1556,6 +1629,7 @@ std::vector<std::pair<ParameterGrp::ParamType, std::string>> ParameterGrp::GetPa
 
 void ParameterGrp::NotifyAll()
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     // get all ints and notify
     std::vector<std::pair<std::string, long>> IntMap = GetIntMap();
     for (const auto& it : IntMap) {
@@ -1589,6 +1663,7 @@ void ParameterGrp::NotifyAll()
 
 void ParameterGrp::_Reset()
 {
+    std::lock_guard<std::recursive_mutex> paramLock(parameterMutex());
     _pGroupNode = nullptr;
     for (auto& v : _GroupMap) {
         v.second->_Reset();
