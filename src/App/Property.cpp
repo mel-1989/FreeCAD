@@ -241,12 +241,12 @@ struct PropertyCleaner
     Property* prop;
 
     static std::vector<Property*> _RemovedProps;
-    static int _PropCleanerCounter;
+    static thread_local int _PropCleanerCounter;  // PROBE (slice 6): was a plain global
 };
 }  // namespace App
 
 std::vector<Property*> PropertyCleaner::_RemovedProps;
-int PropertyCleaner::_PropCleanerCounter = 0;
+thread_local int PropertyCleaner::_PropCleanerCounter = 0;
 
 void Property::destroy(Property* p)
 {

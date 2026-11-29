@@ -245,7 +245,7 @@ public:
     {
         {
             std::lock_guard<std::mutex> g(m);
-            jobs = &ts;
+            cur = ts;  // own copy: a late worker must never touch the caller's vector
             next = 0;
             finished = 0;
             ++generation;
@@ -261,7 +261,6 @@ public:
         {
             std::unique_lock<std::mutex> lk(m);
             cvDone.wait(lk, [&] { return finished == ts.size(); });
-            jobs = nullptr;
         }
         if (released) {
             PyEval_RestoreThread(s);
@@ -281,7 +280,6 @@ private:
         }
         std::uint64_t seen = 0;
         for (;;) {
-            std::vector<Task*>* js = nullptr;
             {
                 std::unique_lock<std::mutex> lk(m);
                 cv.wait(lk, [&] { return stop || generation != seen; });
@@ -289,18 +287,18 @@ private:
                     break;
                 }
                 seen = generation;
-                js = jobs;
             }
             for (;;) {
                 size_t i;
+                Task* t;
                 {
                     std::lock_guard<std::mutex> g(m);
-                    if (!js || next >= js->size()) {
+                    if (generation != seen || next >= cur.size()) {
                         break;
                     }
                     i = next++;
+                    t = cur[i];
                 }
-                Task* t = (*js)[i];
                 t_task = t;
                 auto a = nowNs();
                 try {
@@ -314,7 +312,7 @@ private:
                 {
                     std::lock_guard<std::mutex> g(m);
                     ++finished;
-                    if (finished == js->size()) {
+                    if (finished == cur.size()) {
                         cvDone.notify_all();
                     }
                 }
@@ -330,7 +328,7 @@ private:
     std::mutex m;
     std::condition_variable cv;
     std::condition_variable cvDone;
-    std::vector<Task*>* jobs {nullptr};
+    std::vector<Task*> cur;
     size_t next {0};
     size_t finished {0};
     std::uint64_t generation {0};
