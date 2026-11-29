@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -42,6 +43,26 @@
 #include <Inventor/details/SoFaceDetail.h>
 #include <Inventor/details/SoLineDetail.h>
 #include <Inventor/elements/SoCacheElement.h>
+#include <Inventor/caches/SoCache.h>
+#include <Inventor/elements/SoGLLazyElement.h>
+#include <Inventor/elements/SoLinePatternElement.h>
+#include <Inventor/elements/SoPointSizeElement.h>
+#include <Inventor/elements/SoPolygonOffsetElement.h>
+#include <Inventor/elements/SoShapeHintsElement.h>
+#include <Inventor/misc/SoContextHandler.h>
+#include <Inventor/nodes/SoAnnotation.h>
+#include <Inventor/nodes/SoAsciiText.h>
+#include <Inventor/nodes/SoCallback.h>
+#include <Inventor/nodes/SoCamera.h>
+#include <Inventor/nodes/SoClipPlane.h>
+#include <Inventor/nodes/SoImage.h>
+#include <Inventor/nodes/SoLight.h>
+#include <Inventor/nodes/SoMarkerSet.h>
+#include <Inventor/nodes/SoText2.h>
+#include <Inventor/nodes/SoText3.h>
+#include <Inventor/nodes/SoTexture2.h>
+#include <Inventor/nodes/SoTexture3.h>
+#include <Inventor/nodes/SoTransparencyType.h>
 #include <Inventor/elements/SoCoordinateElement.h>
 #include <Inventor/elements/SoDrawStyleElement.h>
 #include <Inventor/elements/SoGLCacheContextElement.h>
@@ -113,6 +134,11 @@
 FC_LOG_LEVEL_INIT("SoFCUnifiedSelection", false, true, true)
 
 using namespace Gui;
+
+namespace
+{
+void replayForget(const SoFCSelectionRoot* root);
+}
 
 namespace Gui
 {
@@ -1415,7 +1441,11 @@ SoFCSelectionRoot::SoFCSelectionRoot(bool trackCacheMode, ViewProvider* vp)
 }
 
 SoFCSelectionRoot::~SoFCSelectionRoot()
-= default;
+{
+    if (replayPrototype) {
+        replayForget(this);
+    }
+}
 
 void SoFCSelectionRoot::initClass()
 {
@@ -2092,16 +2122,498 @@ bool SoFCSelectionRoot::smallCullTest(SoGLRenderAction* action, long pixels, boo
     return true;
 }
 
-void SoFCSelectionRoot::renderPrivate(SoGLRenderAction* action, bool inPath)
+// ---------------------------------------------------------------------------------
+// G05 slice 5b: shared-draw replay (preference View/SharedDrawReplay, default off).
+//
+// A link snapshot (the shared prototype root of a linked object) is traversed once per link
+// instance and every traversal issues the same GL commands under a different model matrix. With
+// the preference on, the commands of one traversal are compiled into an OpenGL display list (the
+// generic technique of OpenGL 2.1, section 5.4, and of Coin's own SoSeparator render caching) and
+// the list is called for every later instance: the matrix of the link is already current when the
+// prototype root is reached, so the list only holds what the prototype draws.
+//
+// One recording belongs to one prototype root, one GL cache context and one variant of the
+// state the links above it set (shape hints, draw style, polygon offset and the like). It is
+// compiled again when the node id of the prototype root changes (anything below it changed) or
+// when the environment the commands depend on changes (the preference, a colour override
+// anywhere, the lighting model, the transparency type, the render cache mode, the small cull). A
+// context that is destroyed takes its recordings with it. Everything that draws a link
+// differently from its siblings (selection, highlight, colour override, hidden sub-elements,
+// editing, view dependent content, transparency, VBOs, an open render cache above) is drawn by
+// the stock traversal, so the output is the same pixels as with the preference off.
+namespace
 {
-    bool exemptBelow = false;
-    if (!inPath && smallCullCandidate) {
-        const long pixels = ViewParams::smallComponentCullPixels();
-        if (pixels > 0 && smallCullTest(action, pixels, exemptBelow)) {
-            return;
+struct ReplayRec
+{
+    uint32_t ctx = 0;
+    uint64_t sig = 0;    // state set by the links above the prototype root
+    uint64_t env = 0;    // viewer wide environment the recording was made in
+    SbUniqueId stamp = 0;  // node id of the prototype root
+    GLuint list = 0;
+    bool unsafe = false;  // recording failed or is not repeatable: always the stock traversal
+};
+
+std::unordered_map<const SoFCSelectionRoot*, std::vector<ReplayRec>> replayRecs;
+std::vector<std::pair<uint32_t, GLuint>> replayPendingDelete;
+int replayRecordDepth = 0;
+int replayNestedCandidates = 0;
+bool replayContextCallback = false;
+uint32_t replayLastCtx = 0;
+unsigned replayLastGen = ~0u;
+bool replayLastValid = false;
+
+enum ReplayCounter
+{
+    RcReplayed,
+    RcRecorded,
+    RcUnsafe,
+    RcUnsafeNested,
+    RcFbDepth,
+    RcFbShared,
+    RcFbCache,
+    RcFbVbo,
+    RcFbColor,
+    RcFbSelection,
+    RcFbEditing,
+    RcFbViewDependent,
+    RcFbContent,
+    RcFbNoLists,
+    RcContextsDestroyed,
+    RcRerecordEnv,
+    RcRerecordStamp,
+    RcNewRecord,
+    RcCount
+};
+const char* const replayCounterNames[RcCount] = {
+    "replayed",
+    "recorded",
+    "unsafe",
+    "unsafe_nested",
+    "fb_exempt_depth",
+    "fb_not_shared",
+    "fb_cache_open",
+    "fb_vbo",
+    "fb_color_override",
+    "fb_selection",
+    "fb_editing",
+    "fb_view_dependent",
+    "fb_content",
+    "fb_no_lists",
+    "contexts_destroyed",
+    "rerecord_env",
+    "rerecord_stamp",
+    "new_record",
+};
+long replayCounters[RcCount] = {};
+
+inline uint64_t replayMix(uint64_t h, uint64_t v)
+{
+    return (h ^ v) * 1099511628211ULL;
+}
+
+inline uint64_t replayBits(float f)
+{
+    uint32_t u;
+    std::memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+void replayDeleteCtx(uint32_t ctx)
+{
+    for (auto it = replayRecs.begin(); it != replayRecs.end();) {
+        auto& v = it->second;
+        for (auto r = v.begin(); r != v.end();) {
+            if (r->ctx == ctx) {
+                if (r->list) {
+                    glDeleteLists(r->list, 1);
+                }
+                r = v.erase(r);
+            }
+            else {
+                ++r;
+            }
+        }
+        it = v.empty() ? replayRecs.erase(it) : std::next(it);
+    }
+    for (auto it = replayPendingDelete.begin(); it != replayPendingDelete.end();) {
+        if (it->first == ctx) {
+            glDeleteLists(it->second, 1);
+            it = replayPendingDelete.erase(it);
+        }
+        else {
+            ++it;
         }
     }
-    SmallCullExemptScope exemptScope(exemptBelow);
+    replayLastValid = false;
+}
+
+void replayContextDestroyed(uint32_t ctx, void*)
+{
+    // Quarter makes the context current while it calls this
+    replayDeleteCtx(ctx);
+    ++replayCounters[RcContextsDestroyed];
+}
+
+void replayForget(const SoFCSelectionRoot* root)
+{
+    auto it = replayRecs.find(root);
+    if (it == replayRecs.end()) {
+        return;
+    }
+    // no GL context is current in a node destructor: the lists go at the next replay in their context
+    for (auto& r : it->second) {
+        if (r.list) {
+            replayPendingDelete.emplace_back(r.ctx, r.list);
+        }
+    }
+    replayRecs.erase(it);
+}
+
+struct ReplayRecordScope
+{
+    ReplayRecordScope()
+    {
+        ++replayRecordDepth;
+        replayNestedCandidates = 0;
+    }
+    ~ReplayRecordScope()
+    {
+        --replayRecordDepth;
+    }
+    ReplayRecordScope(const ReplayRecordScope&) = delete;
+    ReplayRecordScope& operator=(const ReplayRecordScope&) = delete;
+};
+}  // namespace
+
+std::atomic<unsigned> SoFCSelectionRoot::overrideEpoch {0};
+
+std::vector<std::pair<std::string, long>> SoFCSelectionRoot::replayStats()
+{
+    std::vector<std::pair<std::string, long>> out;
+    for (int i = 0; i < RcCount; ++i) {
+        out.emplace_back(replayCounterNames[i], replayCounters[i]);
+    }
+    return out;
+}
+
+// Any context of the first root of the path that could change how a node below is drawn: whole
+// object or element selection, preselection, and the hidden or coloured sub-elements kept in the
+// secondary map. They are keyed by the path of the link, so a recording made under one link
+// must never be replayed under another while any of them exists.
+bool SoFCSelectionRoot::hasReplayBlockingContext() const
+{
+    for (const ContextMap* map : {&contextMap, &contextMap2}) {
+        for (const auto& it : *map) {
+            const auto* ctx = it.second.get();
+            if (!ctx) {
+                continue;
+            }
+            if (const auto* sel = dynamic_cast<const SelContext*>(ctx)) {
+                if (sel->selAll || sel->hlAll || sel->hideAll) {
+                    return true;
+                }
+            }
+            else if (const auto* elem = dynamic_cast<const SoFCSelectionContext*>(ctx)) {
+                if (elem->isSelected() || elem->isHighlighted()) {
+                    return true;
+                }
+                if (const auto* ex = dynamic_cast<const SoFCSelectionContextEx*>(elem)) {
+                    if (!ex->colors.empty()) {
+                        return true;
+                    }
+                }
+            }
+            else {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Content that a recording cannot repeat: it is drawn by the stock traversal. Transparent
+// materials are drawn in a delayed pass by the render action, textures, lights, clip planes and
+// callbacks change state outside the commands of the shapes, text and markers depend on the view,
+// and a switch that inherits its child depends on the state above.
+bool SoFCSelectionRoot::scanReplayNode(SoNode* node, std::unordered_set<SoNode*>& seen)
+{
+    if (!seen.insert(node).second) {
+        return true;
+    }
+    if (node->isOfType(SoLight::getClassTypeId()) || node->isOfType(SoCamera::getClassTypeId())
+        || node->isOfType(SoClipPlane::getClassTypeId())
+        || node->isOfType(SoCallback::getClassTypeId())
+        || node->isOfType(SoTexture2::getClassTypeId())
+        || node->isOfType(SoTexture3::getClassTypeId())
+        || node->isOfType(SoTransparencyType::getClassTypeId())
+        || node->isOfType(SoText2::getClassTypeId()) || node->isOfType(SoText3::getClassTypeId())
+        || node->isOfType(SoAsciiText::getClassTypeId())
+        || node->isOfType(SoImage::getClassTypeId())
+        || node->isOfType(SoMarkerSet::getClassTypeId())
+        || node->isOfType(SoAnnotation::getClassTypeId())) {
+        return false;
+    }
+    if (node->isOfType(SoFCSelectionRoot::getClassTypeId())) {
+        // secondary contexts (an override material of one link, hidden sub-elements) are kept
+        // in the roots below the prototype, keyed by the path of the link they belong to
+        if (static_cast<SoFCSelectionRoot*>(node)->hasReplayBlockingContext()) {
+            return false;
+        }
+    }
+    if (node->isOfType(SoMaterial::getClassTypeId())) {
+        auto* mat = static_cast<SoMaterial*>(node);
+        for (int i = 0, n = mat->transparency.getNum(); i < n; ++i) {
+            if (mat->transparency[i] > 0.0f) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (node->isOfType(SoGroup::getClassTypeId())) {
+        SoChildList* children = node->getChildren();
+        const int n = children ? children->getLength() : 0;
+        int first = 0;
+        int last = n - 1;
+        if (node->isOfType(SoSwitch::getClassTypeId())) {
+            const int which = static_cast<SoSwitch*>(node)->whichChild.getValue();
+            if (which == SO_SWITCH_NONE) {
+                return true;
+            }
+            if (which == SO_SWITCH_INHERIT) {
+                return false;
+            }
+            if (which >= 0) {
+                if (which >= n) {
+                    return true;
+                }
+                first = last = which;
+            }
+        }
+        for (int i = first; i <= last; ++i) {
+            if (!scanReplayNode((*children)[i], seen)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool SoFCSelectionRoot::replayContentOk()
+{
+    if (replayScanId == getNodeId()) {
+        return replayScanOk;
+    }
+    std::unordered_set<SoNode*> seen;
+    bool ok = !hasReplayBlockingContext();
+    SoChildList* children = getChildren();
+    for (int i = 0, n = children ? children->getLength() : 0; i < n && ok; ++i) {
+        ok = scanReplayNode((*children)[i], seen);
+    }
+    replayScanOk = ok;
+    replayScanId = getNodeId();
+    return ok;
+}
+
+bool SoFCSelectionRoot::tryReplay(SoGLRenderAction* action)
+{
+    auto fall = [](ReplayCounter c) {
+        ++replayCounters[c];
+        return false;
+    };
+    if (replayRecordDepth > 0 || smallCullExemptDepth > 0) {
+        // inside a recording (a list cannot hold a list) or inside view dependent content
+        return fall(RcFbDepth);
+    }
+    if (getRefCount() < 7) {
+        // fewer than three instances: a recording would not pay for itself
+        return fall(RcFbShared);
+    }
+    SoState* st = action->getState();
+    if (SoCacheElement::anyOpen(st)) {
+        return fall(RcFbCache);
+    }
+    if (ViewParams::useVBO()) {
+        return fall(RcFbVbo);
+    }
+    const SoFCSelectionRoot* front
+        = SelStack.empty() ? this : static_cast<const SoFCSelectionRoot*>(SelStack.front());
+    if (front->hasReplayBlockingContext() || !SelColorStack.empty() || !HlColorStack.empty()) {
+        return fall(RcFbSelection);
+    }
+    if (ShapeColorNode) {
+        return fall(RcFbColor);
+    }
+    if ((front->viewProvider && front->viewProvider->isEditing())
+        || (viewProvider && viewProvider->isEditing())) {
+        return fall(RcFbEditing);
+    }
+    if (scanViewDependence() != ViewDependence::None) {
+        return fall(RcFbViewDependent);
+    }
+    if (!replayContentOk()) {
+        return fall(RcFbContent);
+    }
+
+    const uint32_t ctx = SoGLCacheContextElement::get(st);
+    const unsigned generation = ViewParams::sharedDrawReplayGeneration();
+    if (!replayLastValid || replayLastCtx != ctx || replayLastGen != generation) {
+        // first call in this context or the preference changed since the last one
+        if (!replayContextCallback) {
+            SoContextHandler::addContextDestructionCallback(replayContextDestroyed, nullptr);
+            replayContextCallback = true;
+        }
+        if (replayLastValid && replayLastCtx == ctx && replayLastGen != generation) {
+            replayDeleteCtx(ctx);
+        }
+        for (auto it = replayPendingDelete.begin(); it != replayPendingDelete.end();) {
+            if (it->first == ctx) {
+                glDeleteLists(it->second, 1);
+                it = replayPendingDelete.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
+        replayLastCtx = ctx;
+        replayLastGen = generation;
+        replayLastValid = true;
+    }
+
+    // What the links above set and the recording reads: one recording per variant.
+    uint64_t sig = 1469598103934665603ULL;
+    {
+        SoShapeHintsElement::VertexOrdering vo;
+        SoShapeHintsElement::ShapeType shapeType;
+        SoShapeHintsElement::FaceType faceType;
+        SoShapeHintsElement::get(st, vo, shapeType, faceType);
+        sig = replayMix(sig, vo);
+        sig = replayMix(sig, shapeType);
+        sig = replayMix(sig, faceType);
+        float factor;
+        float units;
+        SoPolygonOffsetElement::Style styles;
+        SbBool on;
+        SoPolygonOffsetElement::get(st, factor, units, styles, on);
+        sig = replayMix(sig, replayBits(factor));
+        sig = replayMix(sig, replayBits(units));
+        sig = replayMix(sig, styles);
+        sig = replayMix(sig, on);
+        sig = replayMix(sig, SoDrawStyleElement::get(st));
+        sig = replayMix(sig, replayBits(SoLineWidthElement::get(st)));
+        sig = replayMix(sig, replayBits(SoPointSizeElement::get(st)));
+        sig = replayMix(sig, static_cast<uint32_t>(SoLinePatternElement::get(st)));
+        sig = replayMix(sig, SoMaterialBindingElement::get(st));
+        sig = replayMix(sig, SoOverrideElement::getFlags(st));
+    }
+    // What the viewer sets for every link alike: a change drops the recordings.
+    uint64_t env = 1469598103934665603ULL;
+    env = replayMix(env, generation);
+    env = replayMix(env, overrideEpoch.load(std::memory_order_relaxed));
+    env = replayMix(env, ViewParams::smallComponentCullPixels() > 0);
+    env = replayMix(env, action->getTransparencyType());
+    env = replayMix(env, SoLightModelElement::get(st));
+    env = replayMix(env, SoFCSeparator::getCacheMode());
+
+    std::vector<ReplayRec>& recs = replayRecs[this];
+    ReplayRec* rec = nullptr;
+    for (auto& r : recs) {
+        if (r.ctx == ctx && r.sig == sig && r.env == env) {
+            rec = &r;
+            break;
+        }
+    }
+    const SbUniqueId stamp = getNodeId();
+    if (rec && rec->stamp == stamp) {
+        if (rec->unsafe) {
+            return false;
+        }
+        glCallList(rec->list);
+        SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
+        ++replayCounters[RcReplayed];
+        return true;
+    }
+
+    // Record. The commands of one stock traversal go into a list that is not executed here, so a
+    // recording that turns out not to be repeatable costs nothing but the traversal.
+    if (!rec) {
+        // one recording per variant of the environment (the viewer and an offscreen render
+        // differ in it); at most eight per prototype, the oldest one is dropped
+        if (recs.size() >= 8) {
+            for (auto& r : recs) {
+                if (r.list && r.ctx == ctx) {
+                    glDeleteLists(r.list, 1);
+                }
+                else if (r.list) {
+                    replayPendingDelete.emplace_back(r.ctx, r.list);
+                }
+            }
+            recs.clear();
+        }
+        recs.emplace_back();
+        rec = &recs.back();
+        rec->ctx = ctx;
+        rec->sig = sig;
+        rec->env = env;
+        ++replayCounters[RcNewRecord];
+    }
+    else {
+        ++replayCounters[RcRerecordStamp];
+    }
+    rec->stamp = stamp;
+    rec->unsafe = false;
+    if (!rec->list) {
+        rec->list = glGenLists(1);
+        if (!rec->list) {
+            rec->unsafe = true;
+            return fall(RcFbNoLists);
+        }
+    }
+    bool repeatable = false;
+    st->push();
+    {
+        // An open cache keeps every node below from compiling a list of its own (a list cannot
+        // be compiled inside a list), switches Coin's culling off, and is invalidated by any node
+        // that cannot be repeated.
+        SoCache* guard = new SoCache(st);
+        guard->ref();
+        SoCacheElement::set(st, guard);
+        SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
+        glNewList(rec->list, GL_COMPILE);
+        {
+            ReplayRecordScope scope;
+            SmallCullExemptScope exempt(true);
+            renderStock(action, false);
+        }
+        glEndList();
+        // Not isValid(): the selection counters of the shapes invalidate every open cache while
+        // any link of the shared shape holds a selection or colour context, and the contexts of
+        // this link have been ruled out above (they live in the first root of its path).
+        repeatable = guard->getInvalidElement(st) == nullptr && !action->hasTerminated();
+        guard->unref(st);
+    }
+    st->pop();
+    SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
+    if (ViewParams::smallComponentCullPixels() > 0 && replayNestedCandidates > 0) {
+        // the small cull decides per instance for the candidates below; one recording cannot
+        repeatable = false;
+        ++replayCounters[RcUnsafeNested];
+    }
+    if (!repeatable) {
+        glDeleteLists(rec->list, 1);
+        rec->list = 0;
+        rec->unsafe = true;
+        return fall(RcUnsafe);
+    }
+    ++replayCounters[RcRecorded];
+    glCallList(rec->list);
+    SoGLLazyElement::getInstance(st)->reset(st, SoLazyElement::ALL_MASK);
+    ++replayCounters[RcReplayed];
+    return true;
+}
+
+// The stock traversal of this root: selection stack, the context aware children render.
+void SoFCSelectionRoot::renderStock(SoGLRenderAction* action, bool inPath)
+{
     if (ViewParams::instance()->getCoinCycleCheck() && !SelStack.nodeSet.insert(this).second) {
         std::time_t t = std::time(nullptr);
         if (_CyclicLastReported < t) {
@@ -2121,6 +2633,25 @@ void SoFCSelectionRoot::renderPrivate(SoGLRenderAction* action, bool inPath)
     }
     SelStack.pop_back();
     SelStack.nodeSet.erase(this);
+}
+
+void SoFCSelectionRoot::renderPrivate(SoGLRenderAction* action, bool inPath)
+{
+    bool exemptBelow = false;
+    if (!inPath && smallCullCandidate) {
+        if (replayRecordDepth > 0) {
+            ++replayNestedCandidates;
+        }
+        const long pixels = ViewParams::smallComponentCullPixels();
+        if (pixels > 0 && smallCullTest(action, pixels, exemptBelow)) {
+            return;
+        }
+    }
+    SmallCullExemptScope exemptScope(exemptBelow);
+    if (replayPrototype && !inPath && ViewParams::sharedDrawReplay() && tryReplay(action)) {
+        return;
+    }
+    renderStock(action, inPath);
 }
 
 bool SoFCSelectionRoot::_renderPrivate(SoGLRenderAction* action, bool inPath)

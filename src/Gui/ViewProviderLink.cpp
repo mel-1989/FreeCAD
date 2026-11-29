@@ -450,6 +450,9 @@ public:
                 // G05 slice 5c: a linked object's snapshot is a component of its own (an
                 // App::Origin or datum below a linked Part, the Part itself, a linked leaf)
                 snapshotRoot->setSmallCullCandidate(true);
+                // G05 slice 5b: every link to the object shares this root, the unit that is recorded
+                // once and replayed per instance when View/SharedDrawReplay is on
+                snapshotRoot->setReplayPrototype(true);
                 pcSnapshot = snapshotRoot;
             }
             else {

@@ -106,4 +106,5 @@ FreeCAD.__unit_test__ += [
     "TestViewProviderLink",
     "TestLinkSuppressTopGui",
     "TestSmallComponentCullGui",
+    "TestSharedDrawReplayGui",
 ]
