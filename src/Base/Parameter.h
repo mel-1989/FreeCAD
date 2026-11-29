@@ -76,6 +76,11 @@ class InputSource;
 
 class ParameterManager;
 
+/// True while the calling thread is inside a ParameterGrp call (the process-wide parameter
+/// lock is held, observers included). Code that waits for other threads that read preferences,
+/// such as parallel recompute, must not wait while this is true.
+BaseExport bool parameterLockHeldByThisThread();
+
 /** The parameter container class
  *  This is the base class of all classes handle parameter.
  *  The class contains a map of key-value pairs in a grouping

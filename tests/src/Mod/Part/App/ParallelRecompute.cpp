@@ -5,10 +5,14 @@
 
 #include <gtest/gtest.h>
 
+#include <string>
+#include <thread>
 #include <vector>
 
 #include <App/Application.h>
 #include <App/Document.h>
+#include <App/ParallelFlag.h>
+#include <App/StringHasher.h>
 #include "Mod/Part/App/FeaturePartBox.h"
 #include "Mod/Part/App/FeaturePartCut.h"
 #include "Mod/Part/App/FeaturePartFuse.h"
@@ -88,4 +92,42 @@ TEST_F(ParallelRecompute, fourIndependentChains)
     catch (const std::exception& e) {
         FAIL() << "std::exception: " << e.what();
     }
+}
+
+// Many workers of one level share one document hasher. Ids are handed out and released while
+// the level flag is set; without the hasher lock the table is corrupted (the ThreadSanitizer lane
+// reports it at once, a release build crashes or loses an id).
+TEST_F(ParallelRecompute, ManyThreadsShareOneHasher)
+{
+    App::StringHasherRef hasher(new App::StringHasher);
+    constexpr int threadCount = 8;
+    constexpr int rounds = 20000;
+    constexpr int names = 64;
+    std::vector<std::thread> pool;
+    std::vector<int> mismatches(threadCount, 0);
+    App::ParallelRecompute::g_levelRunning = true;
+    for (int t = 0; t < threadCount; ++t) {
+        pool.emplace_back([&, t] {
+            std::vector<App::StringIDRef> held;
+            for (int i = 0; i < rounds; ++i) {
+                const std::string text = "Face" + std::to_string((i * 7 + t) % names);
+                App::StringIDRef sid = hasher->getID(text.c_str());
+                if (!sid || sid.dataToText() != text) {
+                    ++mismatches[t];
+                }
+                held.push_back(sid);
+                if (held.size() > 8) {
+                    held.erase(held.begin());
+                }
+            }
+        });
+    }
+    for (auto& th : pool) {
+        th.join();
+    }
+    App::ParallelRecompute::g_levelRunning = false;
+    for (int m : mismatches) {
+        EXPECT_EQ(m, 0);
+    }
+    EXPECT_LE(hasher->size(), static_cast<size_t>(names));
 }

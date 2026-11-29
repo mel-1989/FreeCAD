@@ -36,6 +36,13 @@
 namespace App
 {
 
+namespace ParallelRecompute
+{
+// Defined in ParallelRecompute.cpp (declared here to avoid an include cycle).
+AppExport bool inWorker();
+AppExport bool defer(std::function<void()> f);
+}  // namespace ParallelRecompute
+
 // App owns these signal types because App::Document declares them. Gui installs
 // the actual main-thread hooks when a GUI application is available.
 //
@@ -223,6 +230,25 @@ private:
         typename ::fastsignals::signal_arg_t<Arguments>... args
     )
     {
+        if (ParallelRecompute::inWorker()) {
+            // A parallel-recompute worker must never wait for the main thread (which is waiting
+            // for the worker) nor touch the GIL it does not hold: queue the emission and let the
+            // calling thread replay it, in order, when it takes this object's result.
+            auto caps = std::make_tuple(
+                detail::captureSignalArg<typename ::fastsignals::signal_arg_t<Arguments>>(args)...
+            );
+            if (ParallelRecompute::defer([self, caps = std::move(caps)]() mutable {
+                    std::apply([self](auto&... c) { self->sig_(c.get()...); }, caps);
+                })) {
+                if constexpr (std::is_void_v<result_type>) {
+                    return;
+                }
+                else {
+                    return result_type();
+                }
+            }
+        }
+
         if (MainThreadSignalConfig::isMainThread()) {
             return self->sig_(std::forward<typename ::fastsignals::signal_arg_t<Arguments>>(args)...);
         }

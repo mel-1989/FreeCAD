@@ -56,6 +56,7 @@
 
 #include <App/DocumentPy.h>
 #include <Base/Interpreter.h>
+#include <Base/Parameter.h>
 #include <Base/Console.h>
 #include <Base/Exception.h>
 #include <Base/FileInfo.h>
@@ -3171,6 +3172,11 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
         if (d->activeUndoTransaction || d->agent || d->iTransactionMode != 0
             || isTransactionLocked() || isPerformingTransaction()) {
             return "transaction";
+        }
+        if (parameterLockHeldByThisThread()) {
+            // inside a parameter-change notification: workers read preferences under the same
+            // lock, so waiting for them here would deadlock
+            return "parameter_notification";
         }
         if (d->bookedTransaction != NullTransaction
             || GetApplication().getGlobalTransaction() != NullTransaction) {

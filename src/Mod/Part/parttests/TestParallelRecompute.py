@@ -351,3 +351,130 @@ class TestParallelRecomputeSchedule(unittest.TestCase):
         self.assertGreater(s4["worker_tasks"], 0)
         writes = s4["cross_object_writes"]
         self.assertEqual(writes, [], f"{len(writes)} cross-object writes: {writes[:3]}")
+
+
+class _ParamObserver:
+    """A preference observer that recomputes inside the notification (a Python observer or a
+    preferences page doing so)."""
+
+    def __init__(self, doc, boxes):
+        self.doc = doc
+        self.boxes = boxes
+        self.calls = 0
+
+    def onChange(self, grp, reason):
+        if reason != "trig":
+            return
+        self.calls += 1
+        for k, b in enumerate(self.boxes):
+            b.Length = 10 + k + self.calls
+        self.doc.recompute()
+
+
+class _ChangeLog:
+    def __init__(self):
+        self.events = []
+
+    def slotChangedObject(self, obj, prop):
+        self.events.append((obj.Name, prop))
+
+
+class TestParallelRecomputeR139(unittest.TestCase):
+    """R139: signals from workers reach observers, a throwing C++ feature gives the stock error
+    state, and a recompute inside a preference notification does not deadlock."""
+
+    body = TestParallelRecomputeSchedule.body
+
+    def setUp(self):
+        self.grp = FreeCAD.ParamGet(PREF)
+        self.saved = self.grp.GetInt(KEY, 0)
+
+    def tearDown(self):
+        self.grp.SetInt(KEY, self.saved)
+
+    def testObserverSeesTheSameChangeSignalsAtZeroAndFour(self):
+        def run(threads):
+            self.grp.SetInt(KEY, threads)
+            doc = FreeCAD.newDocument(f"PRSig{threads}")
+            try:
+                for k in range(4):
+                    self.body(doc, k)
+                for o in doc.Objects:
+                    o.touch()
+                log = _ChangeLog()
+                FreeCAD.addDocumentObserver(log)
+                try:
+                    doc.recompute()
+                finally:
+                    FreeCAD.removeDocumentObserver(log)
+                return sorted(log.events), FreeCAD.ParallelRecomputeStats()
+            finally:
+                FreeCAD.closeDocument(doc.Name)
+
+        e0, _ = run(0)
+        e4, s4 = run(4)
+        self.assertGreater(s4["worker_tasks"], 0)
+        self.assertGreater(len(e0), 50)
+        self.assertEqual(e4, e0)
+
+    def testThrowingCxxFeatureGivesTheSameErrorState(self):
+        def run(threads):
+            self.grp.SetInt(KEY, threads)
+            doc = FreeCAD.newDocument(f"PRThrow{threads}")
+            try:
+                for k in range(4):
+                    b = doc.addObject("Part::Box", f"Ok{k}")
+                    b.Length = 10 + k
+                # these throw a C++ exception from execute() (nothing to fuse, no source to extrude)
+                doc.addObject("Part::MultiFuse", "EmptyFuse")
+                doc.addObject("Part::Extrusion", "NoBase")
+                doc.recompute()
+                for o in doc.Objects:
+                    o.touch()
+                rc = doc.recompute()
+                state = {o.Name: (tuple(sorted(o.State)), o.isValid()) for o in doc.Objects}
+                return rc, state, FreeCAD.ParallelRecomputeStats()
+            finally:
+                FreeCAD.closeDocument(doc.Name)
+
+        rc0, st0, _ = run(0)
+        rc4, st4, s4 = run(4)
+        self.assertGreater(s4["worker_tasks"], 0)
+        self.assertEqual(rc4, rc0)
+        self.assertEqual(st4, st0)
+        invalid = [n for n, (state, _) in st0.items() if "Invalid" in state]
+        self.assertTrue({"EmptyFuse", "NoBase"} <= set(invalid), invalid)
+
+    def testRecomputeInsideAPreferenceNotificationCompletes(self):
+        import os
+        import threading
+
+        watchdog = threading.Timer(90.0, lambda: os._exit(3))
+        watchdog.daemon = True
+        watchdog.start()
+        doc = FreeCAD.newDocument("PRParamObserver")
+        grp = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/Mod/ZZParallelObserver")
+        obs = None
+        try:
+            boxes = [doc.addObject("Part::Box", f"B{k}") for k in range(8)]
+            doc.recompute()
+            self.grp.SetInt(KEY, 4)
+            obs = _ParamObserver(doc, boxes)
+            grp.Attach(obs)
+            grp.SetInt("trig", 5)  # the notification recomputes while the lock is held
+            self.assertEqual(obs.calls, 1)
+            self.assertEqual([round(b.Shape.Volume, 3) for b in boxes],
+                             [round((11 + k) * 10 * 10, 3) for k in range(8)])
+            s = FreeCAD.ParallelRecomputeStats()
+            self.assertEqual(s["worker_tasks"], 0)
+            self.assertIn("parameter_notification", [f["reason"] for f in s["fallbacks"]])
+            # outside a notification the same document engages again
+            for o in doc.Objects:
+                o.touch()
+            doc.recompute()
+            self.assertGreater(FreeCAD.ParallelRecomputeStats()["worker_tasks"], 0)
+        finally:
+            watchdog.cancel()
+            if obs is not None:
+                grp.Detach(obs)
+            FreeCAD.closeDocument(doc.Name)
