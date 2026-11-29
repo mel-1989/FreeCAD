@@ -32,6 +32,7 @@
 #include "GeoFeatureGroupExtension.h"
 #include "ElementNamingUtils.h"
 #include "Link.h"
+#include "ParallelRecompute.h"
 
 
 using namespace App;
@@ -270,6 +271,13 @@ void GeoFeature::updateElementReference()
         _ElementMapVersion.setValue(version);
     }
 
+    if (ParallelRecompute::inWorker()) {
+        // The links of other objects to this one are updated on the calling thread, when the
+        // recompute takes this object's result (as a worker must not write another object).
+        ParallelRecompute::defer(
+            [this, reset]() { PropertyLinkBase::updateElementReferences(this, reset); });
+        return;
+    }
     PropertyLinkBase::updateElementReferences(this, reset);
 }
 

@@ -24,6 +24,7 @@
 #include "DocumentObject.h"
 #include "DocumentObjectExtension.h"
 #include "Property.h"
+#include "ObjectIdentifier.h"
 #include "PropertyExpressionEngine.h"
 
 namespace App
@@ -91,6 +92,18 @@ bool isPartFeature(DocumentObject* obj)
 {
     static const Base::Type partFeature = Base::Type::fromName("Part::Feature");
     return !partFeature.isBad() && obj->isDerivedFrom(partFeature);
+}
+
+// Objects whose execute() only looks up their own origin features (App::LocalCoordinateSystem,
+// which App::Origin derives from) or does nothing (App::DatumElement: the origin's axes and
+// planes). They run on the calling thread in the stock loop, but no other
+// object can tell when they run, so they do not split the stock order.
+bool isInert(DocumentObject* obj)
+{
+    static const Base::Type lcs = Base::Type::fromName("App::LocalCoordinateSystem");
+    static const Base::Type datum = Base::Type::fromName("App::DatumElement");
+    return (obj->isDerivedFrom(lcs) || obj->isDerivedFrom(datum))
+        && !isPythonDriven(obj) && obj->ExpressionEngine.getExpressions().empty();
 }
 
 void noteForeign(const DocumentObject* self, const Property* prop)
@@ -381,29 +394,31 @@ Session::Session(std::vector<DocumentObject*>& topo_,
         return;
     }
     active = true;
-    std::unordered_map<const DocumentObject*, int> lv;
-    lv.reserve(topo.size());
+    level.reserve(topo.size());
+    willRun.reserve(topo.size());
+    // Levels from the dependency order; and the objects that can execute in this recompute: the
+    // ones that must now, plus everything that depends on one (the stock loop forces those).
     for (auto* o : topo) {
         int l = 0;
+        bool run = o->mustRecompute() || o->isTouched();
         for (auto* d : o->getOutList()) {
-            auto it = lv.find(d);
-            if (it != lv.end()) {
+            auto it = level.find(d);
+            if (it != level.end()) {
                 l = std::max(l, it->second + 1);
             }
+            if (willRun.contains(d)) {
+                run = true;
+            }
         }
-        lv[o] = l;
-    }
-    std::vector<std::pair<int, DocumentObject*>> tmp;
-    tmp.reserve(topo.size());
-    for (auto* o : topo) {
-        tmp.emplace_back(lv[o], o);
-    }
-    // Stable by level: still a valid dependency order, and the stock order inside a level.
-    std::stable_sort(tmp.begin(), tmp.end(), [](auto& a, auto& b) { return a.first < b.first; });
-    level.reserve(tmp.size());
-    for (size_t i = 0; i < tmp.size(); ++i) {
-        topo[i] = tmp[i].second;
-        level.push_back(tmp[i].first);
+        level[o] = l;
+        if (run) {
+            willRun.insert(o);
+            // Runs on the calling thread and may read or write anything: it keeps its place
+            // in the stock order relative to every other object.
+            if (!(isPartFeature(o) && !isPythonDriven(o)) && !isInert(o)) {
+                barrier.insert(o);
+            }
+        }
     }
     publish();
 }
@@ -459,6 +474,39 @@ Task* Session::takePre(const DocumentObject* obj)
     return t;
 }
 
+void Session::startSegment(size_t idx)
+{
+    // The segment is the run of objects from idx up to the next barrier (or just the barrier).
+    if (barrier.contains(topo[idx])) {
+        segEnd = idx + 1;
+        segSorted = false;
+        return;
+    }
+    size_t end = idx;
+    while (end < topo.size() && !barrier.contains(topo[end])) {
+        ++end;
+    }
+    segEnd = end;
+    // Reorder only when a level of the segment can run on workers: two objects that will run
+    // at one level. Otherwise the segment runs in exactly the stock order.
+    std::unordered_map<int, int> perLevel;
+    bool wide = false;
+    for (size_t i = idx; i < end && !wide; ++i) {
+        DocumentObject* o = topo[i];
+        if (willRun.contains(o) && isPartFeature(o) && !isInert(o)) {
+            wide = ++perLevel[level.at(o)] >= 2;
+        }
+    }
+    segSorted = wide;
+    if (wide) {
+        std::stable_sort(topo.begin() + static_cast<std::ptrdiff_t>(idx),
+                         topo.begin() + static_cast<std::ptrdiff_t>(end),
+                         [this](DocumentObject* a, DocumentObject* b) {
+                             return level.at(a) < level.at(b);
+                         });
+    }
+}
+
 void Session::beforeObject(size_t idx, const std::set<DocumentObject*>& filter)
 {
     if (!active || idx < preparedUpTo || idx >= topo.size()) {
@@ -474,8 +522,21 @@ void Session::beforeObject(size_t idx, const std::set<DocumentObject*>& filter)
             return;
         }
     }
+    if (idx >= segEnd) {
+        startSegment(idx);
+        if (!segSorted) {
+            preparedUpTo = segEnd;
+            DocumentObject* o = topo[idx];
+            if (barrier.contains(o) && isPythonDriven(o) && o->isAttachedToDocument()
+                && !filter.contains(o)) {
+                addFallback("python_feature", o);
+                publish();
+            }
+            return;
+        }
+    }
     size_t end = idx;
-    while (end < topo.size() && level[end] == level[idx]) {
+    while (end < segEnd && level.at(topo[end]) == level.at(topo[idx])) {
         ++end;
     }
     preparedUpTo = end;
@@ -541,24 +602,23 @@ void Session::beforeObject(size_t idx, const std::set<DocumentObject*>& filter)
             }
         }
     }
-    // A worker that wrote to another object broke the independence of the level: throw every
-    // result of the level away and let the stock loop run the level serially, in stock order.
-    bool crossed = false;
+    // A worker that wrote to another object broke the independence of the level, and the write
+    // cannot be undone (the object and the foreign one were both changed in place): fail the
+    // writer loudly instead of keeping or rerunning anything. The known writers (element
+    // reference updates after a shape change) are deferred to the calling thread and never get
+    // here.
     for (auto& t : store) {
         for (auto& c : t.cross) {
             stats.crossWrites.push_back(c);
-            crossed = true;
-        }
-    }
-    if (crossed) {
-        for (auto& t : store) {
-            if (t.ret && t.ret != DocumentObject::StdReturn) {
-                delete t.ret;
+            addFallback("cross_object_write", t.obj);
+            if (!t.ex && t.ret == DocumentObject::StdReturn) {
+                t.ret = new DocumentObjectExecReturn(
+                    "Parallel recompute: this feature wrote property '" + c.property
+                    + "' of object '" + c.object
+                    + "'; set Document/ParallelRecomputeThreads to 0 and recompute");
             }
+            break;
         }
-        addFallback("cross_object_write", nullptr);
-        publish();
-        return;
     }
     if (parallel) {
         ++stats.levels;

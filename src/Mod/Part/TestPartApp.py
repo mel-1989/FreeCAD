@@ -42,6 +42,7 @@ from parttests.TestLinkArrayPath import TestLinkArrayPath
 from parttests.TestLinkArrayPoint import TestLinkArrayPoint
 from parttests.TestLinkCycle import TestLinkGroupCycle
 from parttests.TestParallelRecompute import TestParallelRecompute
+from parttests.TestParallelRecompute import TestParallelRecomputeSchedule
 from parttests.TestWallThickness import TestWallThickness
 from parttests.TestThicknessNoOp import TestThicknessNoOp
 from parttests.TestPartMirror import TestPartMirroringRegression

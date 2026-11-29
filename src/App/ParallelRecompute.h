@@ -22,6 +22,8 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct _object;
@@ -144,8 +146,16 @@ private:
     void addFallback(const char* reason, const DocumentObject* obj);
     void publish();
 
+    void startSegment(size_t idx);
+
+    // The stock order, kept as the document gave it; only a segment between two barriers is
+    // ever permuted (by level), and only when that segment has a level to run in parallel.
     std::vector<DocumentObject*>& topo;
-    std::vector<int> level;
+    std::unordered_map<const DocumentObject*, int> level;
+    std::unordered_set<const DocumentObject*> willRun;
+    std::unordered_set<const DocumentObject*> barrier;
+    size_t segEnd {0};
+    bool segSorted {false};
     size_t preparedUpTo {0};
     bool active {false};
     Pool* pool {nullptr};
