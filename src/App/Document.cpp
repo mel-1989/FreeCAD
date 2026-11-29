@@ -3160,15 +3160,26 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
         obj->setStatus(ObjectStatus::PendingRecompute, true);
     }
 
-    // PROBE (never merged): parallel execute() of independent features, off unless the
-    // environment variable is set; not inside transactions, undo or guarded agent turns.
-    ParallelRecompute::Session parSession(
-        topoSortedObjects,
-        !d->activeUndoTransaction && !d->agent && d->iTransactionMode == 0
-            && !isTransactionLocked());
-
     ParameterGrp::handle hGrp =
         GetApplication().GetParameterGroupByPath("User parameter:BaseApp/Preferences/Document");
+
+    // Parallel recompute of independent features (read on every recompute; 0 = stock path).
+    // It never runs where a worker's property write would have to be recorded: inside an undo
+    // transaction or agent turn, or when a booked transaction would be opened by the first
+    // write (Document::_checkTransaction), which the workers do not reach.
+    const char* parallelBlocked = nullptr;
+    if (d->activeUndoTransaction || d->agent || d->iTransactionMode != 0
+        || isTransactionLocked() || isPerformingTransaction()) {
+        parallelBlocked = "transaction";
+    }
+    else if (d->bookedTransaction != NullTransaction
+             || GetApplication().getGlobalTransaction() != NullTransaction) {
+        parallelBlocked = "booked_transaction";
+    }
+    ParallelRecompute::Session parSession(
+        topoSortedObjects,
+        static_cast<int>(hGrp->GetInt("ParallelRecomputeThreads", 0)),
+        parallelBlocked);
     bool canAbort = hGrp->GetBool("CanAbortRecompute", true);
 
     tracker.checkpoint("pre-recompute & topo sort");
@@ -3184,6 +3195,9 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
                                                                 topoSortedObjects.size());
             }
             FC_LOG("Recompute pass " << passes);
+            if (passes == 1) {
+                parSession.noteDependencyInversion();
+            }
             for (; idx < topoSortedObjects.size(); ++idx) {
                 if (passes == 0 && parSession.enabled()) {
                     parSession.beforeObject(idx, filter);
@@ -3194,7 +3208,7 @@ int Document::recompute(const std::vector<DocumentObject*>& objs,
                 }
                 // ask the object if it should be recomputed
                 bool doRecompute = false;
-                if (obj->mustRecompute() || ParallelRecompute::hasPre(obj)) {
+                if (obj->mustRecompute() || parSession.hasPre(obj)) {
                     doRecompute = true;
                     ++objectCount;
                     int res = _recomputeFeature(obj);
@@ -3545,7 +3559,7 @@ int Document::_recomputeFeature(DocumentObject* Feat) // NOLINT
     ParallelRecompute::Task* pre = ParallelRecompute::takePre(Feat);
     try {
         if (pre) {
-            // PROBE: non-output expressions and execute() already ran (execute on a worker).
+            // The non-output expressions and recompute() already ran (recompute() on a worker).
             if (pre->ex) {
                 std::rethrow_exception(pre->ex);
             }

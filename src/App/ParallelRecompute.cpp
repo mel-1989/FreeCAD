@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-// THROWAWAY PROBE (G05 slice 6, stage 2). See ParallelRecompute.h.
+// Parallel recompute of independent DAG branches (G05 slice 6). See ParallelRecompute.h.
+//
+// Techniques: level-synchronous scheduling of a task DAG (levels from the dependency order, a
+// barrier between levels) on a std::thread pool, thread_local state for the per-task bookkeeping.
+
+#include <Python.h>
 
 #include "ParallelRecompute.h"
 
 #include <algorithm>
-#include <atomic>
 #include <condition_variable>
-#include <cstdlib>
-#include <cstdio>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <csignal>
-#include <execinfo.h>
-#include <unistd.h>
 
 #include <Base/Interpreter.h>
 #include <Base/Type.h>
@@ -23,6 +22,7 @@
 #include "Document.h"
 #include "DocumentObject.h"
 #include "DocumentObjectExtension.h"
+#include "Property.h"
 #include "PropertyExpressionEngine.h"
 
 namespace App
@@ -44,18 +44,14 @@ namespace App::ParallelRecompute
 namespace
 {
 thread_local Task* t_task = nullptr;
-
-std::atomic<std::uint64_t> g_gilWaitNs {0};
-std::atomic<std::uint64_t> g_gilHoldNs {0};
-std::atomic<std::uint64_t> g_gilCount {0};
-std::atomic<std::uint64_t> g_shapeWaitNs {0};
-std::atomic<std::uint64_t> g_shapeCount {0};
-std::atomic<std::uint64_t> g_deferred {0};
-std::atomic<std::uint64_t> g_droppedBefore {0};
-std::atomic<std::uint64_t> g_crossObject {0};
+thread_local Session* t_session = nullptr;
 
 std::recursive_mutex g_shapeMutex;
-std::unordered_map<const DocumentObject*, Task*> g_pre;
+
+std::mutex g_statsMutex;
+Stats g_stats;
+
+constexpr size_t maxListed = 256;
 
 bool endsWith(const std::string& s, const char* suffix)
 {
@@ -63,44 +59,128 @@ bool endsWith(const std::string& s, const char* suffix)
     return s.size() >= x.size() && s.compare(s.size() - x.size(), x.size(), x) == 0;
 }
 
-bool pythonReady()
+std::string nameOf(const DocumentObject* obj)
 {
-    return Py_IsInitialized() != 0;
+    const char* n = obj ? obj->getNameInDocument() : nullptr;
+    return n ? std::string(n) : std::string();
 }
 
-bool isEligible(DocumentObject* obj)
+bool isPythonDriven(DocumentObject* obj)
 {
-    static const Base::Type partFeature = Base::Type::fromName("Part::Feature");
-    if (partFeature.isBad() || !obj->isDerivedFrom(partFeature)) {
-        return false;
-    }
     for (Base::Type t = obj->getTypeId(); !t.isBad(); t = t.getParent()) {
         std::string n(t.getName());
         if (endsWith(n, "Python") || n.find("Binder") != std::string::npos) {
-            return false;
+            return true;
         }
     }
     if (obj->getPropertyByName("Proxy")) {
-        return false;
+        return true;
     }
     for (auto* ext : obj->getExtensionsDerivedFromType<App::DocumentObjectExtension>()) {
         if (endsWith(std::string(ext->getExtensionTypeId().getName()), "Python")) {
-            return false;
+            return true;
         }
     }
-    return true;
+    return false;
 }
+
+bool isPartFeature(DocumentObject* obj)
+{
+    static const Base::Type partFeature = Base::Type::fromName("Part::Feature");
+    return !partFeature.isBad() && obj->isDerivedFrom(partFeature);
+}
+
+void noteForeign(const DocumentObject* self, const Property* prop)
+{
+    if (!t_task || self == t_task->obj) {
+        return;
+    }
+    CrossWrite w {nameOf(t_task->obj),
+                  nameOf(self),
+                  prop && prop->getName() ? std::string(prop->getName()) : std::string()};
+    for (const auto& c : t_task->cross) {
+        if (c.object == w.object && c.property == w.property) {
+            return;
+        }
+    }
+    t_task->cross.push_back(std::move(w));
+}
+
+PyObject* statsDict()
+{
+    Stats s = lastStats();
+    PyObject* d = PyDict_New();
+    auto set = [&](const char* k, PyObject* v) {
+        PyDict_SetItemString(d, k, v);
+        Py_DECREF(v);
+    };
+    auto str = [](const std::string& x) {
+        return PyUnicode_FromStringAndSize(x.data(), static_cast<Py_ssize_t>(x.size()));
+    };
+    set("worker_tasks", PyLong_FromLong(s.workerTasks));
+    set("levels", PyLong_FromLong(s.levels));
+    set("threads", PyLong_FromLong(s.threads));
+    set("fallback_count", PyLong_FromLong(s.fallbackCount));
+    set("deferred_events", PyLong_FromLong(s.deferredEvents));
+    set("dropped_before_change", PyLong_FromLong(s.droppedBeforeChange));
+    PyObject* fb = PyList_New(0);
+    for (const auto& f : s.fallbacks) {
+        PyObject* e = PyDict_New();
+        PyObject* r = str(f.reason);
+        PyDict_SetItemString(e, "reason", r);
+        Py_DECREF(r);
+        PyObject* o = f.object ? str(*f.object) : Py_NewRef(Py_None);
+        PyDict_SetItemString(e, "object", o);
+        Py_DECREF(o);
+        PyList_Append(fb, e);
+        Py_DECREF(e);
+    }
+    set("fallbacks", fb);
+    PyObject* cw = PyList_New(0);
+    for (const auto& c : s.crossWrites) {
+        PyObject* e = PyDict_New();
+        for (auto [k, v] : {std::pair<const char*, const std::string*> {"task", &c.task},
+                            {"object", &c.object},
+                            {"property", &c.property}}) {
+            PyObject* x = str(*v);
+            PyDict_SetItemString(e, k, x);
+            Py_DECREF(x);
+        }
+        PyList_Append(cw, e);
+        Py_DECREF(e);
+    }
+    set("cross_object_writes", cw);
+    return d;
+}
+
+PyObject* pyParallelRecomputeStats(PyObject*, PyObject* args)
+{
+    if (!PyArg_ParseTuple(args, "")) {
+        return nullptr;
+    }
+    return statsDict();
+}
+
+PyMethodDef parallelMethods[] = {
+    {"ParallelRecomputeStats",
+     pyParallelRecomputeStats,
+     METH_VARARGS,
+     "ParallelRecomputeStats() -> dict\n"
+     "What the last recompute in this process did with the parallel scheduler: worker_tasks, "
+     "levels, threads, fallbacks (list of {reason, object}) and cross_object_writes."},
+    {nullptr, nullptr, 0, nullptr}};
 
 }  // namespace
 
-int requestedThreads()
+int addPythonFunctions(PyObject* module)
 {
-    const char* v = std::getenv("FC_PROBE_PARALLEL_RECOMPUTE");
-    if (!v || !*v) {
-        return 0;
-    }
-    int n = std::atoi(v);
-    return n > 0 ? n : 0;
+    return PyModule_AddFunctions(module, parallelMethods);
+}
+
+Stats lastStats()
+{
+    std::lock_guard<std::mutex> g(g_statsMutex);
+    return g_stats;
 }
 
 bool inWorker()
@@ -108,34 +188,26 @@ bool inWorker()
     return t_task != nullptr;
 }
 
-std::uint64_t nowNs()
-{
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-}
-
-bool defer(std::function<void()> f, int)
+bool defer(std::function<void()> f)
 {
     if (!t_task) {
         return false;
     }
     t_task->deferred.push_back(std::move(f));
-    ++g_deferred;
     return true;
 }
 
-void noteDroppedBeforeChange()
+void noteDroppedBeforeChange(const DocumentObject* self, const Property* prop)
 {
-    ++g_droppedBefore;
+    if (t_task) {
+        ++t_task->dropped;
+        noteForeign(self, prop);
+    }
 }
 
-void noteChange(const DocumentObject* self)
+void noteChange(const DocumentObject* self, const Property* prop)
 {
-    if (t_task && self != t_task->obj) {
-        ++g_crossObject;
-    }
+    noteForeign(self, prop);
 }
 
 ShapeReadGuard::ShapeReadGuard()
@@ -143,9 +215,8 @@ ShapeReadGuard::ShapeReadGuard()
     if (!t_task) {
         return;
     }
-    auto t0 = nowNs();
     if (!g_shapeMutex.try_lock()) {
-        if (pythonReady() && PyGILState_Check()) {
+        if (Py_IsInitialized() != 0 && PyGILState_Check()) {
             PyThreadState* s = PyEval_SaveThread();
             g_shapeMutex.lock();
             PyEval_RestoreThread(s);
@@ -155,9 +226,6 @@ ShapeReadGuard::ShapeReadGuard()
         }
     }
     locked = true;
-    t1 = nowNs();
-    g_shapeWaitNs += t1 - t0;
-    ++g_shapeCount;
 }
 
 ShapeReadGuard::~ShapeReadGuard()
@@ -167,50 +235,7 @@ ShapeReadGuard::~ShapeReadGuard()
     }
 }
 
-GilProbe::GilProbe()
-    : active(t_task != nullptr)
-{
-    if (active) {
-        t0 = nowNs();
-    }
-}
-
-void GilProbe::acquired()
-{
-    if (active) {
-        t1 = nowNs();
-        g_gilWaitNs += t1 - t0;
-        ++g_gilCount;
-    }
-}
-
-GilProbe::~GilProbe()
-{
-    if (active && t1) {
-        g_gilHoldNs += nowNs() - t1;
-    }
-}
-
-bool hasPre(const DocumentObject* obj)
-{
-    return !g_pre.empty() && g_pre.count(obj) != 0;
-}
-
-Task* takePre(const DocumentObject* obj)
-{
-    if (g_pre.empty()) {
-        return nullptr;
-    }
-    auto it = g_pre.find(obj);
-    if (it == g_pre.end()) {
-        return nullptr;
-    }
-    Task* t = it->second;
-    g_pre.erase(it);
-    return t;
-}
-
-// Simple persistent-per-session pool: run(tasks) blocks until every task has run.
+// A persistent-per-session pool: run(tasks) blocks until every task has run.
 class Pool
 {
 public:
@@ -225,7 +250,7 @@ public:
         // The workers re-take the GIL to retire their thread states: drop it while joining.
         PyThreadState* gs = nullptr;
         bool released = false;
-        if (pythonReady() && PyGILState_Check()) {
+        if (Py_IsInitialized() != 0 && PyGILState_Check()) {
             gs = PyEval_SaveThread();
             released = true;
         }
@@ -251,10 +276,10 @@ public:
             ++generation;
         }
         cv.notify_all();
-        // Main thread: release the GIL while the workers run.
+        // The calling thread releases the GIL while the workers run.
         PyThreadState* s = nullptr;
         bool released = false;
-        if (pythonReady() && PyGILState_Check()) {
+        if (Py_IsInitialized() != 0 && PyGILState_Check()) {
             s = PyEval_SaveThread();
             released = true;
         }
@@ -272,9 +297,10 @@ private:
     {
         PyGILState_STATE gs {};
         PyThreadState* ts = nullptr;
-        bool py = pythonReady();
+        bool py = Py_IsInitialized() != 0;
         if (py) {
-            // One persistent thread state per worker; the GIL is dropped until an input read needs it.
+            // One persistent thread state per worker; the GIL is dropped until an input read
+            // needs it.
             gs = PyGILState_Ensure();
             ts = PyEval_SaveThread();
         }
@@ -300,14 +326,12 @@ private:
                     t = cur[i];
                 }
                 t_task = t;
-                auto a = nowNs();
                 try {
                     t->ret = ObjectExecution::run(t->obj);
                 }
                 catch (...) {
                     t->ex = std::current_exception();
                 }
-                t->ns = nowNs() - a;
                 t_task = nullptr;
                 {
                     std::lock_guard<std::mutex> g(m);
@@ -335,30 +359,33 @@ private:
     bool stop {false};
 };
 
-static void probeCrashHandler(int sig)
+Task* takePre(const DocumentObject* obj)
 {
-    void* bt[40];
-    int n = backtrace(bt, 40);
-    const char msg[] = "PROBE CRASH backtrace\n";
-    write(2, msg, sizeof(msg) - 1);
-    backtrace_symbols_fd(bt, n, 2);
-    signal(sig, SIG_DFL);
-    raise(sig);
+    return t_session ? t_session->takePre(obj) : nullptr;
 }
 
-Session::Session(std::vector<DocumentObject*>& topo_, bool allowed)
+Session::Session(std::vector<DocumentObject*>& topo_, int threads, const char* blockedBy)
     : topo(topo_)
+    , outer(t_session)
 {
-    if (std::getenv("FC_PROBE_PARALLEL_STATS") && requestedThreads() > 0) {
-        signal(SIGTRAP, probeCrashHandler);
-        signal(SIGSEGV, probeCrashHandler);
-        signal(SIGABRT, probeCrashHandler);
+    t_session = this;
+    stats.threads = threads > 0 ? threads : 0;
+    const char* why = nullptr;
+    if (threads <= 0) {
+        why = "preference_off";
     }
-    int n = requestedThreads();
-    if (!allowed || n <= 0 || topo.size() < 2) {
+    else if (blockedBy) {
+        why = blockedBy;
+    }
+    else if (topo.size() < 2) {
+        why = "level_too_small";
+    }
+    if (why) {
+        addFallback(why, nullptr);
+        publish();
         return;
     }
-    threads = n;
+    active = true;
     std::unordered_map<const DocumentObject*, int> lv;
     lv.reserve(topo.size());
     for (auto* o : topo) {
@@ -376,19 +403,64 @@ Session::Session(std::vector<DocumentObject*>& topo_, bool allowed)
     for (auto* o : topo) {
         tmp.emplace_back(lv[o], o);
     }
+    // Stable by level: still a valid dependency order, and the stock order inside a level.
     std::stable_sort(tmp.begin(), tmp.end(), [](auto& a, auto& b) { return a.first < b.first; });
     level.reserve(tmp.size());
     for (size_t i = 0; i < tmp.size(); ++i) {
         topo[i] = tmp[i].second;
         level.push_back(tmp[i].first);
     }
-    g_gilWaitNs = g_gilHoldNs = g_gilCount = g_shapeWaitNs = g_shapeCount = 0;
-    g_deferred = g_droppedBefore = g_crossObject = 0;
+    publish();
+}
+
+void Session::addFallback(const char* reason, const DocumentObject* obj)
+{
+    ++stats.fallbackCount;
+    if (stats.fallbacks.size() < maxListed) {
+        Fallback f;
+        f.reason = reason;
+        if (obj) {
+            f.object = nameOf(obj);
+        }
+        stats.fallbacks.push_back(std::move(f));
+    }
+}
+
+void Session::publish()
+{
+    std::lock_guard<std::mutex> g(g_statsMutex);
+    g_stats = stats;
+}
+
+void Session::noteDependencyInversion()
+{
+    if (active) {
+        addFallback("dependency_inversion", nullptr);
+    }
+}
+
+bool Session::hasPre(const DocumentObject* obj) const
+{
+    return !pre.empty() && pre.count(obj) != 0;
+}
+
+Task* Session::takePre(const DocumentObject* obj)
+{
+    if (pre.empty()) {
+        return nullptr;
+    }
+    auto it = pre.find(obj);
+    if (it == pre.end()) {
+        return nullptr;
+    }
+    Task* t = it->second;
+    pre.erase(it);
+    return t;
 }
 
 void Session::beforeObject(size_t idx, const std::set<DocumentObject*>& filter)
 {
-    if (threads <= 0 || idx < preparedUpTo || idx >= topo.size()) {
+    if (!active || idx < preparedUpTo || idx >= topo.size()) {
         return;
     }
     size_t end = idx;
@@ -400,19 +472,29 @@ void Session::beforeObject(size_t idx, const std::set<DocumentObject*>& filter)
     store.reserve(end - idx);
     for (size_t i = idx; i < end; ++i) {
         DocumentObject* o = topo[i];
-        if (!o->isAttachedToDocument() || filter.contains(o) || !isEligible(o)
-            || !o->mustRecompute()) {
+        if (!o->isAttachedToDocument() || filter.contains(o) || !o->mustRecompute()) {
+            continue;
+        }
+        if (isPythonDriven(o)) {
+            addFallback("python_feature", o);
+            continue;
+        }
+        if (!isPartFeature(o)) {
             continue;
         }
         store.emplace_back();
         store.back().obj = o;
     }
     if (store.size() < 2) {
+        if (store.size() == 1) {
+            addFallback("level_too_small", store.front().obj);
+        }
+        publish();
         return;
     }
     std::vector<Task*> run;
     for (auto& t : store) {
-        // Expression engine (non-output) stays on the main thread, in the stock position.
+        // The expression engine (non-output) stays on the calling thread, in the stock position.
         try {
             t.ret = t.obj->ExpressionEngine.execute(PropertyExpressionEngine::ExecuteNonOutput);
         }
@@ -421,29 +503,25 @@ void Session::beforeObject(size_t idx, const std::set<DocumentObject*>& filter)
         }
         if (t.ex || t.ret != DocumentObject::StdReturn) {
             t.skipWorker = true;
-            ++skipped;
+            addFallback("expression", t.obj);
         }
         else {
             run.push_back(&t);
         }
     }
-    if (run.size() >= 2) {
+    bool parallel = run.size() >= 2;
+    if (parallel) {
         if (!pool) {
-            pool = new Pool(threads);
+            pool = new Pool(stats.threads);
         }
-        auto a = nowNs();
         pool->run(run);
-        wallNs += nowNs() - a;
-        widths.push_back(static_cast<int>(run.size()));
-        tasks += run.size();
-        for (auto* t : run) {
-            taskNs += t->ns;
-        }
     }
     else {
-        // not worth a level barrier: execute the single one inline in the stock way
+        // not worth a level barrier: run the single one inline in the stock way
+        if (run.size() == 1) {
+            addFallback("level_too_small", run.front()->obj);
+        }
         for (auto* t : run) {
-            t->skipWorker = false;
             try {
                 t->ret = ObjectExecution::run(t->obj);
             }
@@ -452,46 +530,51 @@ void Session::beforeObject(size_t idx, const std::set<DocumentObject*>& filter)
             }
         }
     }
-    // Replay deferred hooks on the main thread in topological order, then hand each result to
-    // the stock loop (which runs the output expressions, error handling and post-processing).
+    // A worker that wrote to another object broke the independence of the level: throw every
+    // result of the level away and let the stock loop run the level serially, in stock order.
+    bool crossed = false;
     for (auto& t : store) {
+        for (auto& c : t.cross) {
+            stats.crossWrites.push_back(c);
+            crossed = true;
+        }
+    }
+    if (crossed) {
+        for (auto& t : store) {
+            if (t.ret && t.ret != DocumentObject::StdReturn) {
+                delete t.ret;
+            }
+        }
+        addFallback("cross_object_write", nullptr);
+        publish();
+        return;
+    }
+    if (parallel) {
+        ++stats.levels;
+        stats.workerTasks += static_cast<int>(run.size());
+    }
+    // Replay the queued change hooks on the calling thread in topological order, then hand each
+    // result to the stock loop (output expressions, error handling, post-processing).
+    for (auto& t : store) {
+        stats.droppedBeforeChange += t.dropped;
+        stats.deferredEvents += static_cast<int>(t.deferred.size());
         for (auto& f : t.deferred) {
             f();
         }
         t.deferred.clear();
     }
-    // `store` outlives the loop only until beforeObject returns: keep results in a session list.
     keep.emplace_back(std::move(store));
     for (auto& t : keep.back()) {
-        g_pre[t.obj] = &t;
+        pre[t.obj] = &t;
     }
+    publish();
 }
 
 Session::~Session()
 {
     delete pool;
-    g_pre.clear();
-    if (threads > 0 && std::getenv("FC_PROBE_PARALLEL_STATS")) {
-        std::fprintf(stderr,
-                     "PARSTATS threads=%d levels=%zu tasks=%llu skipped=%llu wall_ms=%.3f "
-                     "task_ms=%.3f gil_wait_ms=%.3f gil_hold_ms=%.3f gil_n=%llu "
-                     "shape_wait_ms=%.3f shape_n=%llu deferred=%llu dropped_before=%llu "
-                     "cross_obj=%llu\n",
-                     threads,
-                     widths.size(),
-                     (unsigned long long)tasks,
-                     (unsigned long long)skipped,
-                     wallNs / 1e6,
-                     taskNs / 1e6,
-                     g_gilWaitNs.load() / 1e6,
-                     g_gilHoldNs.load() / 1e6,
-                     (unsigned long long)g_gilCount.load(),
-                     g_shapeWaitNs.load() / 1e6,
-                     (unsigned long long)g_shapeCount.load(),
-                     (unsigned long long)g_deferred.load(),
-                     (unsigned long long)g_droppedBefore.load(),
-                     (unsigned long long)g_crossObject.load());
-    }
+    t_session = outer;
+    publish();
 }
 
 }  // namespace App::ParallelRecompute

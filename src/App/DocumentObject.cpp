@@ -1090,9 +1090,10 @@ void DocumentObject::onBeforeChange(const Property* prop)
         oldLabel = Label.getStrValue();
 
     if (ParallelRecompute::inWorker()) {
-        // PROBE: a feature's property write from a worker. The transaction recorder and the
-        // before-change signals are dropped (parallel recompute never runs inside a transaction).
-        ParallelRecompute::noteDroppedBeforeChange();
+        // A feature's property write from a parallel-recompute worker. The transaction recorder
+        // and the before-change signals are dropped: a parallel level never runs inside a
+        // transaction (Document::recompute falls back to the stock path there).
+        ParallelRecompute::noteDroppedBeforeChange(this, prop);
         return;
     }
 
@@ -1268,17 +1269,16 @@ void DocumentObject::onChanged(const Property* prop)
     // call the parent for appropriate handling
     TransactionalObject::onChanged(prop);
 
-    ParallelRecompute::noteChange(this);
-    // PROBE: on a worker the document-level and object-level change signals are queued and
-    // replayed on the main thread in topological order after the level's join.
-    if (ParallelRecompute::defer(
-            [this, prop]() {
-                if (_pDoc) {
-                    _pDoc->onChangedProperty(this, prop);
-                }
-                signalChanged(*this, *prop);
-            },
-            0)) {
+    // On a parallel-recompute worker the document-level and object-level change signals are
+    // queued and replayed on the calling thread in topological order after the level's join.
+    if (ParallelRecompute::inWorker()) {
+        ParallelRecompute::noteChange(this, prop);
+        ParallelRecompute::defer([this, prop]() {
+            if (_pDoc) {
+                _pDoc->onChangedProperty(this, prop);
+            }
+            signalChanged(*this, *prop);
+        });
         return;
     }
 

@@ -89,7 +89,7 @@ public:
 
 TYPESYSTEM_SOURCE_ABSTRACT(App::StringID, Base::BaseClass)
 
-// PROBE (slice 6): one lock for every StringHasher table access, so parallel features may share
+// Slice 6: one lock for every StringHasher table access, so parallel features may share
 // a document's hasher without crashing. Ids still depend on the order features reach it.
 static std::recursive_mutex& hasherMutex()
 {
@@ -99,7 +99,7 @@ static std::recursive_mutex& hasherMutex()
 
 StringID::~StringID()
 {
-    std::lock_guard<std::recursive_mutex> probeLock(hasherMutex());
+    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
     if (_hasher) {
         _hasher->_hashes->right.erase(_id);
     }
@@ -271,7 +271,7 @@ StringIDRef StringHasher::getID(const char* text, int len, bool hashable)
 
 StringIDRef StringHasher::getID(const QByteArray& data, Options options)
 {
-    std::lock_guard<std::recursive_mutex> probeLock(hasherMutex());
+    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
     bool binary = options.testFlag(Option::Binary);
     bool hashable = options.testFlag(Option::Hashable);
     bool nocopy = options.testFlag(Option::NoCopy);
@@ -311,7 +311,7 @@ StringIDRef StringHasher::getID(const QByteArray& data, Options options)
 
 StringIDRef StringHasher::getID(const Data::MappedName& name, const QVector<StringIDRef>& sids)
 {
-    std::lock_guard<std::recursive_mutex> probeLock(hasherMutex());
+    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
     StringID tempID;
     tempID._postfix = name.postfixBytes();
 
@@ -446,7 +446,7 @@ StringIDRef StringHasher::getID(const Data::MappedName& name, const QVector<Stri
 
 StringIDRef StringHasher::getID(long id, int index) const
 {
-    std::lock_guard<std::recursive_mutex> probeLock(hasherMutex());
+    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
     if (id <= 0) {
         return {};
     }
@@ -741,7 +741,7 @@ void StringHasher::restoreStreamNew(std::istream& stream, std::size_t count)
 
 StringID* StringHasher::insert(const StringIDRef& sid)
 {
-    std::lock_guard<std::recursive_mutex> probeLock(hasherMutex());
+    std::lock_guard<std::recursive_mutex> lock(hasherMutex());
     assert(sid && sid._sid->_hasher == nullptr);
     auto& hasher = *sid._sid;
     hasher._hasher = this;

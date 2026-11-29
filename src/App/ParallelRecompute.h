@@ -1,49 +1,57 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-// THROWAWAY PROBE (G05 slice 6, stage 2): level-by-level parallel execute() of independent
-// features. Never merged. Enabled only when FC_PROBE_PARALLEL_RECOMPUTE=<threads> is set in the
-// environment (read on every recompute); unset means the stock serial path.
+// Parallel recompute of independent DAG branches (G05 slice 6).
+//
+// Document::recompute() can run the execute() of independent, non-Python Part::Feature objects
+// on a small pool of worker threads, one dependency level at a time (level-synchronous
+// scheduling of a task DAG: every object of a level has all its inputs in earlier levels, so the
+// level is run, joined, and only then the next level starts). Everything outside
+// DocumentObject::recompute() (expressions with output, signals, purgeTouched, error handling,
+// the second pass) stays on the calling thread in the stock order. Enabled by the integer
+// preference User parameter:BaseApp/Preferences/Document/ParallelRecomputeThreads (0, the
+// default, is the stock path); the preference is read on every recompute.
 
 #ifndef APP_PARALLELRECOMPUTE_H
 #define APP_PARALLELRECOMPUTE_H
 
 #include <FCGlobal.h>
 
-#include <chrono>
-#include <cstdint>
 #include <exception>
 #include <functional>
+#include <map>
+#include <optional>
 #include <set>
+#include <string>
 #include <vector>
+
+struct _object;
+using PyObject = _object;
 
 namespace App
 {
 class DocumentObject;
 class DocumentObjectExecReturn;
+class Property;
 
 namespace ParallelRecompute
 {
 
-/// Threads requested by FC_PROBE_PARALLEL_RECOMPUTE (0 = off). Read from the environment each call.
-AppExport int requestedThreads();
-
-/// True on a pool worker while it runs execute() of a feature.
+/// True on a pool worker while it runs recompute() of a feature.
 AppExport bool inWorker();
 
-/// On a worker: queue @a f for replay on the main thread and return true. Elsewhere: false.
-/// @a kind counts the event (0 = changed hook).
-AppExport bool defer(std::function<void()> f, int kind);
+/// On a worker: queue @a f for replay on the calling thread and return true. Elsewhere false.
+AppExport bool defer(std::function<void()> f);
 
-/// On a worker: count a dropped "before change" hook (document hook plus object signal).
-AppExport void noteDroppedBeforeChange();
+/// On a worker: a "before change" hook of @a self for @a prop is dropped (the transaction
+/// recorder and the before-change signals never run inside a parallel level). Also detects a
+/// write to an object other than the one the task executes.
+AppExport void noteDroppedBeforeChange(const DocumentObject* self, const Property* prop);
 
-/// On a worker: count a property change on an object other than the one the task executes.
-AppExport void noteChange(const DocumentObject* self);
+/// On a worker: a property of @a self changed; detects a write to a foreign object.
+AppExport void noteChange(const DocumentObject* self, const Property* prop);
 
-AppExport std::uint64_t nowNs();
-
-/// RAII for Part::Feature input reads: on a worker, serialises on one recursive mutex (releasing
-/// the GIL while blocked on it) and records the wait.
+/// RAII for input reads and shared-registry access of Part::Feature: on a worker, serialises on
+/// one recursive mutex (releasing the GIL while blocked on it). Does nothing elsewhere.
 class AppExport ShapeReadGuard
 {
 public:
@@ -54,27 +62,16 @@ public:
 
 private:
     bool locked {false};
-    std::uint64_t t1 {0};
 };
 
-/// Times one PyGILStateLocker acquisition on a worker: construct, then call acquired() right
-/// after the locker; hold time is recorded when this object is destroyed.
-class AppExport GilProbe
+struct CrossWrite
 {
-public:
-    GilProbe();
-    void acquired();
-    ~GilProbe();
-    GilProbe(const GilProbe&) = delete;
-    GilProbe& operator=(const GilProbe&) = delete;
-
-private:
-    bool active;
-    std::uint64_t t0 {0};
-    std::uint64_t t1 {0};
+    std::string task;
+    std::string object;
+    std::string property;
 };
 
-/// Result of the parallel part of one object's recompute (execute plus extensions).
+/// Result of the parallel part of one object's recompute.
 struct Task
 {
     DocumentObject* obj {nullptr};
@@ -82,45 +79,77 @@ struct Task
     DocumentObjectExecReturn* ret {nullptr};
     bool skipWorker {false};
     std::vector<std::function<void()>> deferred;
-    std::uint64_t ns {0};
+    std::vector<CrossWrite> cross;
+    int dropped {0};
 };
 
-/// Is there a precomputed result for @a obj (peek)?
-AppExport bool hasPre(const DocumentObject* obj);
-/// Take and forget the precomputed result for @a obj; nullptr in the stock path.
+struct Fallback
+{
+    std::string reason;
+    std::optional<std::string> object;
+};
+
+/// What the last recompute in the process did, as returned by App.ParallelRecomputeStats().
+struct Stats
+{
+    int threads {0};
+    int levels {0};
+    int workerTasks {0};
+    int fallbackCount {0};
+    int deferredEvents {0};
+    int droppedBeforeChange {0};
+    std::vector<Fallback> fallbacks;
+    std::vector<CrossWrite> crossWrites;
+};
+
+/// Copy of the stats of the last recompute.
+AppExport Stats lastStats();
+
+/// Adds the module-level function ParallelRecomputeStats to the FreeCAD (App) module.
+AppExport int addPythonFunctions(PyObject* module);
+
+/// Take and forget the precomputed result for @a obj from the innermost session of this
+/// thread; nullptr in the stock path.
 AppExport Task* takePre(const DocumentObject* obj);
 
 class Pool;
 
-/// One recompute pass. Reorders @a topo stably by level (still a valid dependency order), then
-/// runs the independent, parallel-safe objects of each level on worker threads.
+/// One recompute. @a threads is the preference value; @a blockedBy is nullptr when the
+/// document allows a parallel recompute, else the reason it must take the stock path.
 class AppExport Session
 {
 public:
-    Session(std::vector<DocumentObject*>& topo, bool allowed);
+    Session(std::vector<DocumentObject*>& topo, int threads, const char* blockedBy);
     ~Session();
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
     bool enabled() const
     {
-        return threads > 0;
+        return active;
     }
     /// Called by the stock loop before it handles topo[idx] in pass 0.
     void beforeObject(size_t idx, const std::set<DocumentObject*>& filter);
+    /// The stock loop started its second pass.
+    void noteDependencyInversion();
+    /// Is there a precomputed result for @a obj?
+    bool hasPre(const DocumentObject* obj) const;
+    /// Take and forget the precomputed result for @a obj; nullptr in the stock path.
+    Task* takePre(const DocumentObject* obj);
 
 private:
+    void addFallback(const char* reason, const DocumentObject* obj);
+    void publish();
+
     std::vector<DocumentObject*>& topo;
     std::vector<int> level;
     size_t preparedUpTo {0};
-    int threads {0};
+    bool active {false};
     Pool* pool {nullptr};
-    std::vector<int> widths;
+    Session* outer {nullptr};
     std::vector<std::vector<Task>> keep;
-    std::uint64_t tasks {0};
-    std::uint64_t wallNs {0};
-    std::uint64_t taskNs {0};
-    std::uint64_t skipped {0};
+    std::map<const DocumentObject*, Task*> pre;
+    Stats stats;
 };
 
 }  // namespace ParallelRecompute

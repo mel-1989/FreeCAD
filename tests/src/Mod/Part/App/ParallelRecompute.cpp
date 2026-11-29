@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-// THROWAWAY PROBE (G05 slice 6, stage 2): drives the parallel recompute prototype on four
-// independent Part chains (box, cylinder, cut, fuse) so a ThreadSanitizer build can count races.
+// G05 slice 6: drives the parallel recompute on four independent Part chains (box, cut, fuse),
+// also the lane a ThreadSanitizer build counts races on.
 
 #include <gtest/gtest.h>
 
-#include <cstdio>
-#include <cstdlib>
 #include <vector>
 
 #include <App/Application.h>
@@ -18,7 +16,7 @@
 
 #include "PartTestHelpers.h"
 
-class ParallelRecomputeProbe: public ::testing::Test
+class ParallelRecompute: public ::testing::Test
 {
 protected:
     static void SetUpTestSuite()
@@ -29,7 +27,6 @@ protected:
 
 static void fourChains()
 {
-    fprintf(stderr, "STAGE resdir %s\n", App::Application::getResourceDir().c_str());
     auto name = App::GetApplication().getUniqueDocumentName("par");
     App::Document* doc = App::GetApplication().newDocument(name.c_str(), "testUser");
     std::vector<Part::Fuse*> tops;
@@ -57,15 +54,16 @@ static void fourChains()
         e->Refine.setValue(false);
         tops.push_back(e);
     }
-    fprintf(stderr, "STAGE built\n");
     // serial reference
-    unsetenv("FC_PROBE_PARALLEL_RECOMPUTE");
+    auto hGrp = App::GetApplication().GetParameterGroupByPath(
+        "User parameter:BaseApp/Preferences/Document");
+    const long saved = hGrp->GetInt("ParallelRecomputeThreads", 0);
+    hGrp->SetInt("ParallelRecomputeThreads", 0);
     doc->recompute();
     double ref = PartTestHelpers::getVolume(tops[0]->Shape.getValue());
-    fprintf(stderr, "STAGE serial ref %f\n", ref);
     ASSERT_GT(ref, 0.0);
 
-    setenv("FC_PROBE_PARALLEL_RECOMPUTE", "4", 1);
+    hGrp->SetInt("ParallelRecomputeThreads", 4);
     for (int rep = 0; rep < 5; ++rep) {
         for (auto* o : doc->getObjects()) {
             o->touch();
@@ -75,11 +73,11 @@ static void fourChains()
             EXPECT_DOUBLE_EQ(PartTestHelpers::getVolume(t->Shape.getValue()), ref);
         }
     }
-    unsetenv("FC_PROBE_PARALLEL_RECOMPUTE");
+    hGrp->SetInt("ParallelRecomputeThreads", saved);
     App::GetApplication().closeDocument(name.c_str());
 }
 
-TEST_F(ParallelRecomputeProbe, fourIndependentChains)
+TEST_F(ParallelRecompute, fourIndependentChains)
 {
     try {
         fourChains();

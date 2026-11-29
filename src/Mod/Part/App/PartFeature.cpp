@@ -139,7 +139,7 @@ PyObject* Feature::getPyObject()
 
 void Feature::copyMaterial(Feature* feature)
 {
-    App::ParallelRecompute::ShapeReadGuard probeGuard;  // PROBE: MaterialManager/ParameterGrp are not thread-safe
+    App::ParallelRecompute::ShapeReadGuard readGuard;  // MaterialManager and ParameterGrp are not thread-safe
     auto mat = Materials::MaterialManager::defaultMaterial();
     if (feature) {
         if (ShapeMaterial.getValue().getUUID() != feature->ShapeMaterial.getValue().getUUID()) {
@@ -960,8 +960,8 @@ static TopoShape _getTopoShape(
         return shape;
     }
 
-    // PROBE (slice 6): one input read at a time on a parallel-recompute worker
-    App::ParallelRecompute::ShapeReadGuard probeShapeGuard;
+    // one input read at a time on a parallel-recompute worker
+    App::ParallelRecompute::ShapeReadGuard shapeGuard;
 
     PyObject* pyobj = nullptr;
     Base::Matrix4D mat;
@@ -999,9 +999,7 @@ static TopoShape _getTopoShape(
     App::StringHasherRef hasher;
     long tag;
     {
-        App::ParallelRecompute::GilProbe probeGil;
         Base::PyGILStateLocker lock;
-        probeGil.acquired();
         owner = obj->getSubObject(subname, shape.isNull() ? &pyobj : nullptr, &mat, false);
         if (!owner) {
             return shape;

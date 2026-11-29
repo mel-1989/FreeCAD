@@ -241,7 +241,7 @@ struct PropertyCleaner
     Property* prop;
 
     static std::vector<Property*> _RemovedProps;
-    static thread_local int _PropCleanerCounter;  // PROBE (slice 6): was a plain global
+    static thread_local int _PropCleanerCounter;  // per thread: parallel recompute workers
 };
 }  // namespace App
 
@@ -301,8 +301,9 @@ void Property::hasSetValue()
             father->onChanged(this);
         }
         if (!testStatus(Busy)) {
-            if (ParallelRecompute::defer([this]() { signalChanged(*this); }, 1)) {
-                // PROBE: replayed on the main thread
+            if (ParallelRecompute::inWorker()) {
+                // replayed on the calling thread after the parallel level's join
+                ParallelRecompute::defer([this]() { signalChanged(*this); });
             }
             else {
                 Base::BitsetLocker<decltype(StatusBits)> guard(StatusBits, Busy);
