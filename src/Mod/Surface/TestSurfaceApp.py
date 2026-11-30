@@ -25,6 +25,7 @@
 from SurfaceTests.TestBlendCurve import TestBlendCurve
 from SurfaceTests.TestGordon import TestGordonApi, TestGordonUsable, TestGordonFeature
 from SurfaceTests.TestMoldAnalysis import TestMoldAnalysis
+from SurfaceTests.TestMoldTooling import TestMoldTooling
 from SurfaceTests.TestSurfaceAnalysis import TestSurfaceAnalysis
 from SurfaceTests.TestTwoRail import (
     TestTwoRailApi,
