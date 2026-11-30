@@ -12,7 +12,9 @@ imports it when it initialises):
     transaction, never touches the document and never changes a view provider property.
 ``Surface_PartingSurface``, ``Surface_Shutoffs``, ``Surface_CoreCavity``
     open one tooling panel on the one selected solid: pull direction, margin and (core and cavity only)
-    allow undercuts. OK makes the feature of :mod:`MoldTooling` in one undo transaction. A part inside an
+    allow undercuts. A pick inside a ``PartDesign::Body`` (a feature, a face or edge of one, or the Body with
+    a sub-element name) is resolved to the Body: its ``Shape`` is the source and the feature goes to the Body's
+    own container, never into the Body. OK makes the feature of :mod:`MoldTooling` in one undo transaction. A part inside an
     ``App::Part`` is handled in its own frame: the global pull is turned into the part's local frame and
     the feature is added to the same ``App::Part``, so it is shown where its source is shown. A failing
     OK aborts its transaction, leaves nothing behind, keeps the panel open and shows the guard's message.
@@ -33,7 +35,7 @@ import MoldTooling as MT
 import SurfaceAnalysisGui as SG
 from SurfaceAnalysisCommands import _PULLS, _Relay, _quantity_spin_box, _sub_type
 
-__all__ = ["MoldAnalysisPanel", "MoldToolingPanel", "selected_solid_objects"]
+__all__ = ["MoldAnalysisPanel", "MoldToolingPanel", "selected_solid_objects", "selected_tooling_sources"]
 
 DEFAULT_MIN_DRAFT = 1.0
 DEFAULT_MARGIN = 10.0
@@ -87,6 +89,54 @@ def selected_solid_objects():
             obj = _leaf_object(sel.Object, name)
             if obj is None or not _holds_solid(obj):
                 continue
+            key = (obj.Document.Name, obj.Name)
+            if key not in seen:
+                seen.add(key)
+                out.append(obj)
+    return out
+
+
+def _owning_body(obj):
+    """The ``PartDesign::Body`` that is ``obj`` or holds it (a feature, sketch or origin object of the Body,
+    walking up the geometry feature groups), else None."""
+    cur = obj
+    for _ in range(64):  # the bound only guards a corrupt document
+        if cur is None:
+            return None
+        if cur.isDerivedFrom("PartDesign::Body"):
+            return cur
+        try:
+            cur = cur.getParentGeoFeatureGroup()
+        except Exception:
+            return None
+    return None
+
+
+def selected_tooling_sources():
+    """The distinct objects the tooling commands work on, one per pick target. A pick whose object is a
+    ``PartDesign::Body`` or lies inside one (a feature of the Body, Tip or not; a face or edge of such a
+    feature; the Body with a sub-element name such as ``Pad.Face1``) resolves to that Body, and two picks
+    in one Body count once. The Body is listed even when it holds no solid, so the commands can refuse it
+    (check ``_holds_solid``). Picks outside a Body are exactly those of :func:`selected_solid_objects`."""
+    out, seen = [], set()
+    try:
+        selection = Gui.Selection.getSelectionEx("", 0)
+    except Exception:
+        return out
+    for sel in selection:
+        names = [n for n in sel.SubElementNames if n] or [""]
+        for name in names:
+            kind = _sub_type(name) if name else "object"
+            leaf = _leaf_object(sel.Object, name) if kind in ("Face", "Edge", "object") else None
+            if leaf is None:
+                continue
+            body = _owning_body(leaf)
+            if body is not None:
+                obj = body
+            elif kind == "Edge" or not _holds_solid(leaf):
+                continue
+            else:
+                obj = leaf
             key = (obj.Document.Name, obj.Name)
             if key not in seen:
                 seen.add(key)
@@ -297,8 +347,8 @@ class MoldToolingPanel(_PanelBase):
             raise ValueError("unknown tooling kind %r" % (kind,))
         self.kind = kind
         if source is None:
-            found = selected_solid_objects()
-            source = found[0] if len(found) == 1 else None
+            found = selected_tooling_sources()
+            source = found[0] if len(found) == 1 and _holds_solid(found[0]) else None
         self.source = source
         self.feature = None
         self._spins = []
@@ -468,7 +518,8 @@ class _ToolingCommand(_MoldCommand):
     kind = ""
 
     def _selection_ok(self):
-        return len(selected_solid_objects()) == 1
+        found = selected_tooling_sources()
+        return len(found) == 1 and _holds_solid(found[0])
 
     def _panel(self):
         return MoldToolingPanel(self.kind)

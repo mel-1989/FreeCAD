@@ -691,8 +691,8 @@ def _make(doc, cls, part, pull, margin, name):
             import MoldGui
 
             MoldGui.ViewProviderMoldTooling(obj.ViewObject)
-        except Exception:
-            pass
+        except Exception as exc:
+            FreeCAD.Console.PrintWarning(f"MoldTooling: no view provider attached to {obj.Name}: {exc}\n")
     return obj
 
 
