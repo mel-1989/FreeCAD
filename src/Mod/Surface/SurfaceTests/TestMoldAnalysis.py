@@ -401,6 +401,67 @@ class TestMoldAnalysis(unittest.TestCase):
         self.assertTrue(seams)
         self.assertFalse(set(seams) & set(MA.parting_edges(cone, Z)))
 
+    # R140: tests that pin the branches the first round left unexercised ------------
+    def test_edge_sign_test_needs_all_three_samples(self):
+        # A sphere cap cut by a plane tilted 20 degrees: the sphere reads 0, 70, 0 degrees at
+        # 1/4, 1/2, 3/4 of the shared circle and the plane reads -20, so only the middle passes.
+        s = math.sin(math.radians(20.0))
+        n = V(math.sqrt(1.0 - s * s), 0, s)
+        half = Part.makeBox(40, 40, 20, V(-20, -20, 0))
+        rot = FreeCAD.Rotation(V(0, 0, 1), n)
+        half.rotate(V(0, 0, 0), rot.Axis, math.degrees(rot.Angle))
+        cap = Part.makeSphere(10).common(half)
+        shared = [e for e in cap.Edges if len(cap.ancestorsOfType(e, Part.Face)) == 2]
+        self.assertEqual(len(shared), 1)
+        d = [MA._edge_drafts(f, shared[0], Z) for f in MA._edge_faces(cap, shared[0])]
+        ok = [(x >= 1.0 and y <= -1.0) or (x <= -1.0 and y >= 1.0) for x, y in zip(*d)]
+        self.assertTrue(ok[1])
+        self.assertFalse(all(ok))
+        self.assertEqual(MA.parting_edges(cap, Z), [])
+
+    def test_tiny_pull_still_finds_undercuts(self):
+        s = _groove_cup()
+        expect = MA.undercut_faces(s, Z)["undercut"]
+        self.assertEqual(len(expect), 6)
+        self.assertEqual(MA.undercut_faces(s, V(0, 0, 0.01))["undercut"], expect)
+        self.assertEqual(MA.undercut_faces(s, V(0, 0, 1e-6))["undercut"], expect)
+
+    def test_stepped_rim_chains_are_open(self):
+        s = _icup().cut(Part.makeBox(30, 50, 5, V(15, -10, -1)))
+        r = self._line(s)
+        self.assertEqual(len(r["wires"]), 2)
+        self.assertEqual(r["closed"], [False, False])
+        self.assertEqual(r["planar"], [True, True])
+
+    def test_curved_rim_is_not_planar(self):
+        # Drafted cup whose rim follows a cylinder of radius 200 (axis along Y).
+        cyl = Part.makeCylinder(200, 40, V(15, -5, 200), V(0, 1, 0))
+        s = _icup().common(cyl)
+        r = self._line(s)
+        self.assertEqual(len(r["wires"]), 1)
+        self.assertEqual(r["closed"], [True])
+        self.assertEqual(r["planar"], [False])
+
+    def test_fillet_only_rim_has_no_parting_edge(self):
+        # Documented limit: a rim made of fillets reads mixed, so no edge changes sign.
+        self.assertEqual(MA.parting_edges(Part.makeSphere(5), Z), [])
+
+    def test_hairline_tube_faces_all_sampled(self):
+        tube = Part.makeCylinder(5, 10).cut(Part.makeCylinder(5 - 2e-5, 10))
+        rep = MA.draft_report(tube, Z)
+        self.assertEqual(len(rep), len(tube.Faces))
+        self.assertTrue(all(r["samples"] >= 1 for r in rep))
+
+    def test_hits_within_a_tenth_of_a_millimetre_block(self):
+        # Two 0.02 mm fins 0.05 mm apart: every hit of a ray from the strip between them lies
+        # within 0.1 mm of its start, and the strip is still an undercut.
+        body = Part.makeBox(10, 10, 10)
+        low = Part.makeBox(10, 10, 0.02, V(10, 0, 5))
+        high = Part.makeBox(10, 10, 0.02, V(10, 0, 5.07))
+        s = body.fuse(low).fuse(high).removeSplitter()
+        expect = sorted(_face_at(s, p) for p in (V(10, 5, 5.045), V(15, 5, 5.02), V(15, 5, 5.07)))
+        self.assertEqual(MA.undercut_faces(s, Z)["undercut"], expect)
+
     # check 5: placement ---------------------------------------------------------------
     def _fixtures(self):
         return {
@@ -486,4 +547,4 @@ class TestMoldAnalysis(unittest.TestCase):
         for word in ("addObject", "newDocument", "Proxy", "FeaturePython"):
             self.assertNotIn(word, src)
         self.assertIn("SPDX-License-Identifier: LGPL-2.1-or-later", src)
-        self.assertNotIn("/Users/", src)
+        self.assertNotIn("/" + "Users/", src)

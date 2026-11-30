@@ -53,6 +53,9 @@ Rays
 Parting edges
     An edge with one adjacent face, or one face on both sides (a seam), is
     never a parting edge.
+    Limit: a rim made of fillets has no parting edge under this rule, because
+    the fillet faces read ``mixed`` and no edge changes sign, so ``edges`` is
+    empty and no warning is given.
 """
 
 import math
