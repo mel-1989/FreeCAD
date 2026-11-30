@@ -362,6 +362,90 @@ class TestMoldBase(unittest.TestCase):
             MB.mould_base(bigcore, big, Z, plate_size=156)
         self.assertEqual(before, (self.core.exportBrepToString(), self.cavity.exportBrepToString()))
 
+    # ------------------------------------------------------------------ 4c: named refusals, pillar sizes, projection
+
+    def test_refusals_name_their_parts(self):
+        big = Part.makeBox(100, 100, 20, V(-35, -35, 0))
+        bigcore = Part.makeBox(100, 100, 20, V(-35, -35, -20))
+        with self.assertRaises(MB.MoldBaseError) as cm:
+            MB.mould_base(bigcore, big, Z, plate_size=156)
+        msg = str(cm.exception)
+        self.assertTrue(msg.startswith("a_plate: guide bush "), msg)
+        self.assertIn("hole is closer than 2 mm to the pocket (plate too small)", msg)
+        found = set()
+        for plate in (156, 196, 246, 296):
+            for rw in (28, 40, 60):
+                for rd in (10, 16, 20):
+                    try:
+                        self.build(plate_size=plate, rail_width=rw, return_d=rd)
+                    except MB.MoldBaseError as e:
+                        m = str(e)
+                        if "hole" in m:
+                            found.add(m)
+                            self.assertRegex(
+                                m,
+                                r"^(a_plate|b_plate|support): (guide pillar|guide bush|return pin) [1-4] "
+                                r"(hole is closer than 2 mm to (the plate edge|the pocket) \(plate too small\)"
+                                r"|and (guide pillar|guide bush|return pin) [1-4] holes are closer than 2 mm wall to wall)$",
+                            )
+        self.assertTrue(found)
+        # the three refusal kinds of the wall check, provoked directly
+        cases = (
+            ([(40.0, 0.0, 10.0, "guide pillar 1")], [], "b_plate: guide pillar 1 hole is closer than 2 mm to the plate edge (plate too small)"),
+            ([(0.0, 0.0, 10.0, "return pin 2")], [(-5.0, 5.0, -5.0, 5.0)], "support: return pin 2 hole is closer than 2 mm to the pocket (plate too small)"),
+            (
+                [(0.0, 0.0, 10.0, "guide bush 1"), (21.0, 0.0, 10.0, "guide bush 2")],
+                [],
+                "a_plate: guide bush 1 and guide bush 2 holes are closer than 2 mm wall to wall",
+            ),
+        )
+        for circles, rects, want in cases:
+            with self.assertRaises(MB.MoldBaseError) as cm:
+                MB._check_walls(want.split(":")[0], circles, rects, 50.0)
+            self.assertEqual(str(cm.exception), want)
+
+    def test_fitting_pillar_sizes_equal_a_brute_force(self):
+        for plate in (156, 196, 246, 296, 346, 396):
+            for rw in (28, 40):
+                for rd in (10, 16):
+                    got = MB.fitting_pillar_sizes(self.core, self.cavity, Z, plate_size=plate, rail_width=rw, return_d=rd)
+                    want = []
+                    for d in sorted(MB.ODD_PILLAR):
+                        try:
+                            self.build(plate_size=plate, rail_width=rw, return_d=rd, pillar_d=d)
+                        except MB.MoldBaseError:
+                            continue
+                        want.append(d)
+                    self.assertEqual(got, want, (plate, rw, rd))
+        self.assertEqual(MB.fitting_pillar_sizes(self.core, self.cavity, Z, plate_size=156, rail_width=70), [])
+        with self.assertRaises(MB.MoldBaseError):
+            MB.fitting_pillar_sizes(self.core, self.cavity, Z, pillar_d=20)
+        self.assertNotIn(14, MB.fitting_pillar_sizes(self.core, self.cavity, Z))
+
+    def test_project_to_core(self):
+        cb = self.core.BoundBox
+        for (x, y, z0) in ((15 + 8, 15, 40.0), (15, 15 - 8, 25.0), (15 + 13.9, 15 + 13.9, 5.0)):
+            for dxy in (0.0, 1e-4):
+                p = V(x + dxy, y - dxy, z0)
+                q = MB.project_to_core(self.core, Z, p)
+                self.assertAlmostEqual(q.x, p.x, delta=1e-9)
+                self.assertAlmostEqual(q.y, p.y, delta=1e-9)
+                self.assertLess(self.core.distToShape(Part.Vertex(q))[0], 1e-7)
+                self.assertGreater(q.z, cb.ZMin)
+        top = MB.project_to_core(self.core, Z, V(23, 15, 99.0))
+        self.assertAlmostEqual(top.z, cb.ZMax, delta=1e-9)
+        # accepted by mould_base as an ejector point
+        MB.mould_base(self.core, self.cavity, Z, ejector_points=[top])
+        # the same line seen from below gives the same point under a placement
+        place = FreeCAD.Placement(V(100, 0, 0), FreeCAD.Rotation(Z, 90))
+        moved = self.core.transformed(place.toMatrix())
+        q = MB.project_to_core(moved, place.Rotation.multVec(Z), place.multVec(V(23, 15, 99.0)))
+        self.assertLess((q - place.multVec(top)).Length, 1e-9)
+        with self.assertRaises(MB.MoldBaseError):
+            MB.project_to_core(self.core, Z, V(200, 200, 5))
+        with self.assertRaises(MB.MoldBaseError):
+            MB.project_to_core(self.core, V(0, 0, 0), V(15, 15, 5))
+
     def test_placement_under_skew_pull(self):
         # about Y so that the pull frame (global X projected) turns with the part
         rot = FreeCAD.Rotation(V(0, 1, 0), 37.0)

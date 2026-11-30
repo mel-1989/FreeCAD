@@ -360,16 +360,17 @@ def _insert_box(shape, what):
 
 
 def _check_walls(label, circles, rects, edge):
-    """``circles`` are (x, y, r); every circle keeps ``_WALL`` to the others, the rectangles and the plate edge."""
-    for i, (x, y, r) in enumerate(circles):
+    """``circles`` are (x, y, r, name); every circle keeps ``_WALL`` to the others, the rectangles and the
+    plate edge. A refusal names the plate and the parts (``guide pillar 1``, ``return pin 3``)."""
+    for i, (x, y, r, name) in enumerate(circles):
         if edge - abs(x) - r < _WALL or edge - abs(y) - r < _WALL:
-            raise MoldBaseError(f"{label}: a hole is closer than {_WALL:g} mm to the plate edge (plate too small)")
+            raise MoldBaseError(f"{label}: {name} hole is closer than {_WALL:g} mm to the plate edge (plate too small)")
         for (x0, x1, y0, y1) in rects:
             if _circle_rect_gap(x, y, r, x0, x1, y0, y1) < _WALL:
-                raise MoldBaseError(f"{label}: a hole is closer than {_WALL:g} mm to the pocket (plate too small)")
-        for (x2, y2, r2) in circles[i + 1:]:
+                raise MoldBaseError(f"{label}: {name} hole is closer than {_WALL:g} mm to the pocket (plate too small)")
+        for (x2, y2, r2, name2) in circles[i + 1:]:
             if math.hypot(x - x2, y - y2) - r - r2 < _WALL:
-                raise MoldBaseError(f"{label}: two holes are closer than {_WALL:g} mm wall to wall")
+                raise MoldBaseError(f"{label}: {name} and {name2} holes are closer than {_WALL:g} mm wall to wall")
 
 
 def _accepts_point(core_local, p):
@@ -499,14 +500,20 @@ def mould_base(core, cavity, pull, plate_size=None, a_thickness=46, b_thickness=
     pocket_a = (-hx, hx, -hy, hy)
     pocket_b = (-hx, hx, -hy, hy)
     ret_r = rt_d / 2.0 + _RETURN_SLIDE
-    _check_walls("a_plate", [(x, y, od / 2.0) for (x, y), od in zip(corners, pil_od)], [pocket_a], hw)
+    pillar_names = [f"guide pillar {i}" for i in range(1, 5)]
+    bush_names = [f"guide bush {i}" for i in range(1, 5)]
+    return_names = [f"return pin {i}" for i in range(1, 5)]
+    _check_walls(
+        "a_plate", [(x, y, od / 2.0, n) for (x, y), od, n in zip(corners, pil_od, bush_names)], [pocket_a], hw
+    )
     _check_walls(
         "b_plate",
-        [(x, y, d / 2.0) for (x, y), d in zip(corners, pil_d)] + [(x, y, ret_r) for (x, y) in rcorners],
+        [(x, y, d / 2.0, n) for (x, y), d, n in zip(corners, pil_d, pillar_names)]
+        + [(x, y, ret_r, n) for (x, y), n in zip(rcorners, return_names)],
         [pocket_b],
         hw,
     )
-    _check_walls("support", [(x, y, ret_r) for (x, y) in rcorners], [], hw)
+    _check_walls("support", [(x, y, ret_r, n) for (x, y), n in zip(rcorners, return_names)], [], hw)
 
     # ---- ejector points
     core_local = core_g.transformed(inv0)
@@ -639,6 +646,52 @@ _PARAMS = (
     ("return_d", "ReturnD", "L", 10.0),
 )
 _AUTO = ("plate_size", "stroke")  # a property value of 0 means automatic
+
+
+@_boundary
+def project_to_core(core, pull, point):
+    """The point where the line through ``point`` parallel to ``pull`` meets ``core`` furthest along
+    ``pull``: the core's top surface under the point, seen from the +pull side, exactly on the surface.
+    Everything is in one frame (the caller's). Raises ``MoldBaseError`` when the line misses the core."""
+    pv = V(pull)
+    if not all(math.isfinite(c) for c in (pv.x, pv.y, pv.z)) or pv.Length == 0.0:
+        raise MoldBaseError("pull: must be a finite, non-zero vector")
+    pv.normalize()
+    p = V(point)
+    if not all(math.isfinite(c) for c in (p.x, p.y, p.z)):
+        raise MoldBaseError("point: must be finite")
+    if not isinstance(core, Part.Shape) or core.isNull() or not core.Solids:
+        raise MoldBaseError("core: must hold a solid")
+    bb = core.BoundBox
+    length = 2.0 * (bb.DiagonalLength + (p - bb.Center).Length) + 1.0
+    line = Part.LineSegment(p + pv * length, p - pv * length).toShape()
+    common = core.common(line)
+    best = None
+    for v in common.Vertexes:
+        t = v.Point.dot(pv)
+        if best is None or t > best[0]:
+            best = (t, v.Point)
+    if best is None:
+        raise MoldBaseError("point: the line along the pull misses the core")
+    return V(best[1])
+
+
+@_boundary
+def fitting_pillar_sizes(core, cavity, pull, **params):
+    """Every main guide pillar diameter (ascending) for which ``mould_base`` with ``params`` raises no
+    ``MoldBaseError``. ``pillar_d`` is not a parameter here."""
+    if "pillar_d" in params:
+        raise MoldBaseError("pillar_d: not a parameter of fitting_pillar_sizes, it is what it returns")
+    out = []
+    for d in PILLAR_DIAMETERS:
+        if d not in ODD_PILLAR:
+            continue
+        try:
+            mould_base(core, cavity, pull, pillar_d=d, **params)
+        except MoldBaseError:
+            continue
+        out.append(d)
+    return out
 
 
 def _flat(res):
