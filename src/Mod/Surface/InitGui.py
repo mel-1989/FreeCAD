@@ -48,6 +48,7 @@ class SurfaceWorkbench(Gui.Workbench):
         import SurfaceGui
         import SurfaceAnalysisCommands  # noqa: F401  (registers the analysis commands)
         import SurfaceGordonCommands  # noqa: F401  (registers the Gordon surface command)
+        import MoldCommands  # noqa: F401  (registers the mould analysis and tooling commands)
         import SurfaceTwoRailCommands  # noqa: F401  (registers the two-rail sweep command)
         import SurfaceBlendSurfaceCommands  # noqa: F401  (registers the blend surface command)
         import SurfacePoleEditCommands  # noqa: F401  (registers the control point editing command)

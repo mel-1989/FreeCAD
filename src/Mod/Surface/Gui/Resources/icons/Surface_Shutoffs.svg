@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="64px" height="64px" viewBox="0 0 64 64">
+  <title>Surface_Shutoffs</title>
+  <path d="M 8,20 L 40,20 L 56,10 L 24,10 Z" style="fill:#e8eaee;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 8,20 L 40,20 L 40,52 L 8,52 Z" style="fill:#c9ced8;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 40,20 L 56,10 L 56,42 L 40,52 Z" style="fill:#aab0bd;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <ellipse cx="32" cy="15" rx="7" ry="3.5" style="fill:#0066ff;fill-opacity:0.8;stroke:#1f2430;stroke-width:1.5" />
+  <ellipse cx="18" cy="26" rx="4" ry="4" style="fill:#0066ff;fill-opacity:0.8;stroke:#1f2430;stroke-width:1.5" />
+</svg>

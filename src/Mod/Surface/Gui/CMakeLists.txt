@@ -54,6 +54,10 @@ SET(SurfaceGui_SRCS
 
 SET(SurfaceGuiIcon_SVG
     Resources/icons/Surface_Workbench.svg
+    Resources/icons/Surface_MoldAnalysis.svg
+    Resources/icons/Surface_PartingSurface.svg
+    Resources/icons/Surface_Shutoffs.svg
+    Resources/icons/Surface_CoreCavity.svg
 )
 
 add_library(SurfaceGui SHARED

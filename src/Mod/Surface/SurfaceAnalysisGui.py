@@ -522,6 +522,20 @@ def _build_legend(kind, info):
         ):
             grp.addChild(_legend_text(coin, text, left, y, right))
         grp.addChild(_legend_text(coin, _KIND_TITLES[info["kind"]], _LEGEND_X1, _LEGEND_Y1 + 0.05, right))
+    elif kind == "mold":
+        # G17 slice 3a: the mould colouring's legend, rows and layout as the draft legend's
+        grp.addChild(ink)
+        right = coin.SoText2.RIGHT
+        rows = [(label, color) for label, color in info["rows"]]
+        h, gap = 0.08, 0.02
+        for i, (label, color) in enumerate(rows):
+            y1 = _LEGEND_Y1 - i * (h + gap)
+            grp.addChild(_legend_swatch(coin, color, y1 - h, y1))
+            grp.addChild(ink)
+            grp.addChild(_legend_text(coin, label, left, y1 - h / 2.0, right))
+        y = _LEGEND_Y1 - len(rows) * (h + gap) - 0.02
+        grp.addChild(_legend_text(coin, "Minimum draft %.3g deg" % info["min_draft"], _LEGEND_X1, y, right))
+        grp.addChild(_legend_text(coin, "Mould", _LEGEND_X1, _LEGEND_Y1 + 0.05, right))
     else:
         grp.addChild(ink)
         right = coin.SoText2.RIGHT

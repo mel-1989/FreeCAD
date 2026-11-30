@@ -23,5 +23,9 @@
         <file>icons/Surface_Sewing.svg</file>
         <file>icons/Surface_Surface.svg</file>
         <file>icons/Surface_Workbench.svg</file>
+        <file>icons/Surface_MoldAnalysis.svg</file>
+        <file>icons/Surface_PartingSurface.svg</file>
+        <file>icons/Surface_Shutoffs.svg</file>
+        <file>icons/Surface_CoreCavity.svg</file>
     </qresource>
 </RCC>

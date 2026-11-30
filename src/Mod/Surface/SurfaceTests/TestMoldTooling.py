@@ -599,3 +599,53 @@ class TestMoldTooling(unittest.TestCase):
         # a block whose pull-normal faces are not planar boxes' faces cannot be used
         with self.assertRaises(MT.MoldToolingError):
             MT.split_block(_icup(), Z, block=Part.makeSphere(60, V(15, 15, 10)))
+
+    # -- slice 3 carried gaps (slice 2 ruling 2(c)) ---------------------------
+
+    def test_trial_split_runs_on_the_callers_block(self):
+        big = _box(-40, -40, -40, 110, 110, 110)
+        seen = []
+        real = MT._trial_split
+
+        def spy(shape, p, blk, surf):
+            seen.append(blk.Volume)
+            return real(shape, p, blk, surf)
+
+        part = _rim_a()  # a stepped rim: its parting surface is a skirt, which is trial-split
+        with mock.patch.object(MT, "_trial_split", spy):
+            MT.parting_surface(part, Z)
+            MT.parting_surface(part, Z, block=big)
+        self.assertEqual(len(seen), 2)
+        self.assertLess(_rel(seen[1], 110.0**3), 1e-12)
+        self.assertGreater(abs(seen[0] - seen[1]), 1.0)  # the default block is another one
+
+    def test_scaled_wire_scales_x_and_y_and_keeps_heights(self):
+        loop = MT.parting_loop(_rim_a(), Z)
+        k, cx, cy = 3.0, 15.0, 15.0
+        out = MT._scaled_wire(loop, k, cx, cy)
+        a, b = loop.BoundBox, out.BoundBox
+        for lo, hi, alo, ahi, c in (("XMin", "XMax", a.XMin, a.XMax, cx), ("YMin", "YMax", a.YMin, a.YMax, cy)):
+            self.assertAlmostEqual(getattr(b, lo), c + k * (alo - c), delta=1e-6)
+            self.assertAlmostEqual(getattr(b, hi), c + k * (ahi - c), delta=1e-6)
+        self.assertAlmostEqual(b.ZMin, a.ZMin, delta=1e-6)
+        self.assertAlmostEqual(b.ZMax, a.ZMax, delta=1e-6)
+        self.assertTrue(out.isClosed())
+
+    def test_shutoff_nonplanar_fill_branch_is_reached_only_when_forced(self):
+        """No part we can build reaches ``Part.makeFilledFace``: every through-opening has a planar end
+        loop (the domed cup's holes are planar on the plate side), and the planar loop is filled first.
+        The branch is therefore forced by patching ``MoldAnalysis._is_planar`` on the flat two-hole cup (the
+        same forced fill on the domed cup fails ``check(True)``, which is why it is not used); the test checks
+        that the fill is called once per opening and that natural parts never call it."""
+        dome = _icup().common(Part.makeCylinder(100, 80, V(15, -25, -80), V(0, 1, 0)))
+        domed = dome.cut(Part.makeCylinder(3, 10, V(8, 15, 15), Z)).cut(Part.makeCylinder(3, 10, V(22, 15, 15), Z))
+        flat = _icup().cut(Part.makeCylinder(3, 10, V(8, 15, 15), Z)).cut(Part.makeCylinder(3, 10, V(22, 15, 15), Z))
+        with mock.patch.object(Part, "makeFilledFace", wraps=Part.makeFilledFace) as spy:
+            for part in (_holed([(3, 15, 15)]), domed, _bore_cup(), _window_cup()):
+                MT.shutoff_faces(part, Z)
+            self.assertEqual(spy.call_count, 0)
+        with mock.patch.object(MA, "_is_planar", return_value=False):
+            with mock.patch.object(Part, "makeFilledFace", wraps=Part.makeFilledFace) as spy:
+                faces = MT.shutoff_faces(flat, Z)
+        self.assertEqual(len(faces), 2)
+        self.assertEqual(spy.call_count, 2)

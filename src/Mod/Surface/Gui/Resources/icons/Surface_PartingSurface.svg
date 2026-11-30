@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="64px" height="64px" viewBox="0 0 64 64">
+  <title>Surface_PartingSurface</title>
+  <path d="M 20,14 L 44,14 L 44,50 L 20,50 Z" style="fill:#e8eaee;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 4,38 L 18,24 L 60,24 L 46,38 Z" style="fill:#0066ff;fill-opacity:0.75;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 20,32 L 44,32" style="fill:none;stroke:#1f2430;stroke-width:1.5;stroke-dasharray:3,2" />
+</svg>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="64px" height="64px" viewBox="0 0 64 64">
+  <title>Surface_CoreCavity</title>
+  <path d="M 8,8 L 56,8 L 56,28 L 40,28 L 40,24 L 24,24 L 24,28 L 8,28 Z" style="fill:#e8eaee;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 8,36 L 24,36 L 24,32 L 40,32 L 40,36 L 56,36 L 56,56 L 8,56 Z" style="fill:#aab0bd;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 4,32 L 60,32" style="fill:none;stroke:#0066ff;stroke-width:2;stroke-dasharray:4,3" />
+  <path d="M 32,2 L 32,6 M 30,4 L 32,2 L 34,4 M 32,62 L 32,58 M 30,60 L 32,62 L 34,60" style="fill:none;stroke:#1f2430;stroke-width:1.5" />
+</svg>

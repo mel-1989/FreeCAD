@@ -1,0 +1,598 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+"""GUI tests of the mould overlays, commands and panels (G17 slice 3).
+
+Run with ``FreeCAD -t TestSurfaceGui`` (needs the GUI binary). Truth comes from direct ``MoldAnalysis``
+and ``MoldTooling`` calls on the shape as it is shown. Public sources: generic mould-design practice for
+draft, undercut and parting-line display; the Coin3D API documentation; FreeCAD's task dialog API.
+"""
+
+import math
+import os
+import tempfile
+import unittest
+
+import FreeCAD
+import FreeCADGui
+import Part
+from PySide import QtGui, QtWidgets
+
+import MoldAnalysis as MA
+import MoldGui
+import MoldTooling as MT
+import SurfaceAnalysisGui as SG
+from SurfaceTests.TestMoldTooling import _bore_cup, _holed, _icup, _sideways_cylinder
+from SurfaceTests.TestSurfaceAnalysisGui import _child, _colors, _points, _pump
+
+V = FreeCAD.Vector
+Z = V(0, 0, 1)
+TOL = 1e-9
+
+
+def _side_bore():
+    """The inverted cup with a bore from the side into its cavity: an undercut."""
+    return _icup().cut(Part.makeCylinder(3, 12, V(-5, 15, 10), V(1, 0, 0)))
+
+
+class _MoldGuiBase(unittest.TestCase):
+    def setUp(self):
+        self.doc = FreeCAD.newDocument("G17Gui")
+        anchor = self.doc.addObject("Part::Feature", "Anchor")  # a document needs content before its view shows
+        anchor.Shape = Part.makeBox(1, 1, 1, V(500, 500, 500))
+        self.doc.recompute()
+        FreeCADGui.ActiveDocument = FreeCADGui.getDocument(self.doc.Name)
+        _pump()
+        self.view = FreeCADGui.ActiveDocument.ActiveView
+        self.assertIsNotNone(self.view, "no 3D view")
+        self.ufs = SG._find_selection_node(self.view)
+        self.base_children = self.ufs.getNumChildren()
+
+    def tearDown(self):
+        if FreeCADGui.Control.activeDialog():
+            FreeCADGui.Control.closeDialog()
+            _pump()
+        FreeCADGui.Selection.clearSelection()
+        SG.clear(self.view)
+        FreeCAD.closeDocument(self.doc.Name)
+
+    def obj(self, shape, name="Cup"):
+        o = self.doc.addObject("Part::Feature", name)
+        o.Shape = shape
+        self.doc.recompute()
+        _pump()
+        return o
+
+    def nested(self, shape, name="Cup", rotation=None):
+        part = self.doc.addObject("App::Part", "Holder")
+        part.Placement = FreeCAD.Placement(V(100, 0, 0), rotation or FreeCAD.Rotation(Z, 90))
+        o = self.doc.addObject("Part::Feature", name)
+        o.Shape = shape
+        part.addObject(o)
+        self.doc.recompute()
+        _pump()
+        return part, o
+
+    def assertClean(self):
+        self.assertEqual(self.ufs.getNumChildren(), self.base_children)
+
+
+class TestMoldGuiOverlays(_MoldGuiBase):
+    def _expected(self, shape, pull, min_draft=1.0, undercuts=True):
+        classes = {r["index"]: r["cls"] for r in MA.draft_report(shape, pull, min_draft)}
+        if undercuts:
+            for i in MA.undercut_faces(shape, pull, 5, 5)["undercut"]:
+                classes[i] = "undercut"
+        return classes
+
+    def test_classes_and_colours_equal_the_api(self):
+        for shape in (_icup(), _holed([(3, 15, 15)]), _side_bore()):
+            o = self.obj(shape)
+            for pull in (Z, V(1, 2, 3)):
+                h = MoldGui.show_mold(o, pull, view=self.view)
+                self.assertEqual(h.classes, self._expected(shape, pull))
+                self.assertEqual(h.kind, "mold")
+                self.assertIsNone(h.range)
+                for rec in h.vertices:
+                    want = MoldGui.CLASS_COLOR[h.classes[rec["face"]]]
+                    for a, b in zip(rec["color"], want):
+                        self.assertLess(abs(a - b), TOL)
+                SG.remove(h)
+            self.assertClean()
+
+    def test_side_bore_has_undercut_faces_and_the_flag_turns_them_off(self):
+        o = self.obj(_side_bore())
+        on = MoldGui.show_mold(o, Z, view=self.view)
+        self.assertIn("undercut", on.classes.values())
+        listed = set(MA.undercut_faces(o.Shape, Z, 5, 5)["undercut"])
+        self.assertEqual({i for i, c in on.classes.items() if c == "undercut"}, listed)
+        off = MoldGui.show_mold(o, Z, undercuts=False, view=self.view)
+        self.assertNotIn("undercut", off.classes.values())
+        self.assertEqual(off.classes, self._expected(o.Shape, Z, undercuts=False))
+        self.assertEqual(len(self._legend_swatches(off)), 4)
+        self.assertEqual(len(self._legend_swatches(on)), 5)
+
+    def _legend_swatches(self, handle):
+        out = []
+        grp = handle.legend.getChild(0)
+        for i in range(grp.getNumChildren()):
+            ch = grp.getChild(i)
+            if hasattr(ch, "getNumChildren") and _child(ch, "SoFaceSet") is not None:
+                out.append(tuple(_child(ch, "SoMaterial").diffuseColor.getValues(0)[0].getValue()))
+        return out
+
+    def test_legend_swatch_colours(self):
+        o = self.obj(_icup())
+        h = MoldGui.show_mold(o, Z, view=self.view)
+        got = self._legend_swatches(h)
+        want = [MoldGui.CLASS_COLOR[c] for c in ("positive", "negative", "vertical", "mixed", "undercut")]
+        for g, w in zip(got, want):
+            for a, b in zip(g, w):
+                self.assertLess(abs(a - b), 1e-6)
+        self.assertEqual(h.legend.getName().getString(), "G09_LEGEND_mold")
+        self.assertEqual(h.node.getName().getString(), "G09_OVERLAY_mold")
+
+    def test_nested_part_is_analysed_where_it_is_shown(self):
+        part, cup = self.nested(_icup())
+        placed = SG.placed_shape(cup)
+        pull = V(1, 0, 0)  # global +X: the cup's own frame sees it as -Y
+        h = MoldGui.show_mold(cup, pull, view=self.view)
+        self.assertEqual(h.classes, self._expected(placed, pull))
+        local = MoldGui.show_mold(Part.Shape(cup.Shape), pull, view=self.view)
+        self.assertNotEqual(local.classes, h.classes)
+        for rec in h.vertices:
+            self.assertLess(placed.distToShape(Part.Vertex(rec["point"]))[0], 0.2 * 40 + 1e-6)
+        xs = [r["point"].x for r in h.vertices]
+        self.assertGreater(min(xs), 60.0)  # drawn at the placed position (70..100), not at 0..30
+
+    def test_parting_line_wires_and_polyline(self):
+        o = self.obj(_icup())
+        res = MA.parting_line(o.Shape, Z, 1.0)
+        h = MoldGui.show_parting_line(o, Z, view=self.view)
+        self.assertEqual(h.kind, "partingline")
+        self.assertEqual(h.wires, len(res["wires"]))
+        self.assertIsNone(h.legend)
+        ls = _child(h.node, "SoLineSet")
+        self.assertEqual([ls.numVertices[i] for i in range(ls.numVertices.getNum())], [5] * h.wires)
+        length = sum((a - b).Length for a, b in zip(h.vertices, h.vertices[1:]))
+        total = sum(res["length"])
+        self.assertLessEqual(length, total + 1e-6)
+        self.assertGreaterEqual(length, 0.99 * total)
+        edges = [res["wires"][0].Edges]
+        for q in h.vertices:
+            self.assertLess(min(Part.Vertex(q).distToShape(e)[0] for e in edges[0]), 1e-6)
+        self.assertEqual(h.node.getName().getString(), "G09_OVERLAY_partingline")
+        for a, b in zip(_colors(h.node)[0], MoldGui.PARTING_COLOR):
+            self.assertAlmostEqual(a, b, places=6)
+        st = _child(h.node, "SoDrawStyle")
+        self.assertAlmostEqual(st.lineWidth.getValue(), 3.0)
+
+    def test_parting_line_of_a_ring_has_two_closed_wires(self):
+        ring = Part.makeCone(20, 20 - 20 * math.tan(math.radians(3)), 20).cut(
+            Part.makeCone(8 + 0.05, 8 - 21 * 0.05, 22, V(0, 0, -1))
+        )
+        o = self.obj(ring)
+        h = MoldGui.show_parting_line(o, Z, view=self.view)
+        self.assertEqual(h.wires, len(MA.parting_line(o.Shape, Z, 1.0)["wires"]))
+        ls = _child(h.node, "SoLineSet")
+        self.assertEqual(ls.numVertices.getNum(), h.wires)
+        pts = h.vertices
+        n0 = ls.numVertices[0]
+        self.assertLess((pts[0] - pts[n0 - 1]).Length, 1e-9)  # a closed wire is drawn closed
+
+    def test_no_parting_line_raises_and_adds_nothing(self):
+        o = self.obj(_sideways_cylinder())
+        with self.assertRaises(ValueError) as cm:
+            MoldGui.show_parting_line(o, V(0, 0, 1), view=self.view)
+        self.assertIn("no parting line", str(cm.exception))
+        self.assertClean()
+
+    def test_lifecycle_remove_and_clear(self):
+        o = self.obj(_icup())
+        a = MoldGui.show_mold(o, Z, view=self.view)
+        b = MoldGui.show_parting_line(o, Z, view=self.view)
+        self.assertEqual(self.ufs.getNumChildren(), self.base_children + 3)
+        SG.remove(b)
+        SG.remove(b)  # a second remove is a no-op
+        self.assertEqual(self.ufs.getNumChildren(), self.base_children + 2)
+        SG.remove(a)
+        self.assertClean()
+        no_legend = MoldGui.show_mold(o, Z, view=self.view, legend=False)
+        self.assertIsNone(no_legend.legend)
+        self.assertEqual(self.ufs.getNumChildren(), self.base_children + 1)
+        MoldGui.show_mold(o, Z, view=self.view)
+        MoldGui.show_parting_line(o, Z, view=self.view)
+        SG.clear(self.view)
+        self.assertClean()
+
+    def test_bad_inputs_raise_and_add_nothing(self):
+        o = self.obj(_icup())
+        face_only = self.obj(Part.makePlane(5, 5), "Plane")
+        for fn in (MoldGui.show_mold, MoldGui.show_parting_line):
+            with self.assertRaises(ValueError):
+                fn(o, V(0, 0, 0), view=self.view)
+            with self.assertRaises(ValueError):
+                fn(o, Z, min_draft=float("nan"), view=self.view)
+            with self.assertRaises(ValueError):
+                fn(face_only, Z, view=self.view)
+        self.assertClean()
+
+    def test_overlay_does_not_touch_the_document(self):
+        o = self.obj(_icup())
+        before = (list(self.doc.UndoNames), [x.Name for x in self.doc.Objects], o.ViewObject.Transparency)
+        h = MoldGui.show_mold(o, Z, view=self.view)
+        SG.remove(h)
+        self.assertEqual(before, (list(self.doc.UndoNames), [x.Name for x in self.doc.Objects], o.ViewObject.Transparency))
+
+
+COMMAND_TEXT = {
+    "Surface_MoldAnalysis": "Mould analysis",
+    "Surface_PartingSurface": "Parting surface",
+    "Surface_Shutoffs": "Shut-off surfaces",
+    "Surface_CoreCavity": "Core and cavity",
+}
+TRANSACTION = {
+    "Surface_PartingSurface": "Parting surface",
+    "Surface_Shutoffs": "Shut-off surfaces",
+    "Surface_CoreCavity": "Core and cavity",
+}
+
+
+def _rel(a, b):
+    return abs(a - b) / abs(b)
+
+
+class TestMoldGuiCommands(_MoldGuiBase):
+    @classmethod
+    def setUpClass(cls):
+        FreeCADGui.activateWorkbench("SurfaceWorkbench")
+        _pump()
+
+    @classmethod
+    def tearDownClass(cls):
+        # no task dialog may outlive this class: the tests after it need the task view free
+        if FreeCADGui.Control.activeDialog():
+            FreeCADGui.Control.closeDialog()
+        _pump()
+
+    def tearDown(self):
+        self._close()
+        super().tearDown()
+
+    # ---- helpers
+    @property
+    def mw(self):
+        return FreeCADGui.getMainWindow()
+
+    def _close(self):
+        if FreeCADGui.Control.activeDialog():
+            for _ in range(100):
+                cancel = [b for b in self.mw.findChildren(QtWidgets.QPushButton)
+                          if b.text().replace("&", "") == "Cancel" and b.isVisible()]
+                if cancel:
+                    cancel[0].click()
+                    break
+                _pump(1)
+            _pump()
+        for _ in range(50):
+            if not FreeCADGui.Control.activeDialog():
+                break
+            _pump(1)
+        if FreeCADGui.Control.activeDialog():
+            FreeCADGui.Control.closeDialog()
+            _pump()
+
+    def _button(self, text):
+        for _ in range(100):
+            for b in self.mw.findChildren(QtWidgets.QPushButton):
+                if b.text().replace("&", "") == text and b.isVisible():
+                    return b
+            _pump(1)
+        self.fail("no %s button" % text)
+
+    def _w(self, name):
+        w = self.mw.findChild(QtWidgets.QWidget, name)
+        self.assertIsNotNone(w, name)
+        return w
+
+    def _select(self, items):
+        FreeCADGui.Selection.clearSelection()
+        for obj, sub in items:
+            FreeCADGui.Selection.addSelection(self.doc.Name, obj.Name, sub)
+        _pump()
+
+    def _active(self, name):
+        return FreeCADGui.Command.get(name).isActive()
+
+    def _set_pull(self, box_name, text):
+        box = self._w(box_name)
+        box.setCurrentIndex(box.findText(text))
+        _pump()
+
+    def _spin(self, name, value):
+        self._w(name).setProperty("rawValue", value)
+        _pump()
+
+    def _overlays(self, kind):
+        out = []
+        for i in range(self.ufs.getNumChildren()):
+            if self.ufs.getChild(i).getName().getString() == "G09_OVERLAY_" + kind:
+                out.append(self.ufs.getChild(i))
+        return out
+
+    def _open_tool(self, command, items, margin=None, pull=None, allow=False):
+        self._select(items)
+        FreeCADGui.runCommand(command)
+        _pump()
+        self.assertTrue(FreeCADGui.Control.activeDialog())
+        if pull is not None:
+            self._set_pull("G17_ToolPull", pull)
+        if margin is not None:
+            self._spin("G17_ToolMargin", margin)
+        if allow:
+            self._w("G17_ToolAllowUndercuts").setChecked(True)
+            _pump()
+
+    def _ok(self):
+        self._button("OK").click()
+        _pump(8)
+
+    def _names(self):
+        return [o.Name for o in self.doc.Objects]
+
+    # ---- commands
+    def test_commands_exist_with_text_icon_and_placement(self):
+        toolbar = [t for t in self.mw.findChildren(QtWidgets.QToolBar) if t.windowTitle() == "Mould tools"]
+        self.assertEqual(len(toolbar), 1)
+        menu = [m for m in self.mw.findChildren(QtWidgets.QMenu) if m.title().replace("&", "") == "Mould"]
+        self.assertEqual(len(menu), 1)
+        for name, text in COMMAND_TEXT.items():
+            acts = [a for a in self.mw.findChildren(QtGui.QAction) if a.objectName() == name]
+            self.assertTrue(acts, name)
+            a = acts[0]
+            self.assertEqual(a.text().replace("&", ""), text)
+            self.assertTrue(a.toolTip().strip() and a.statusTip().strip(), name)
+            self.assertFalse(a.icon().isNull(), name)
+            self.assertEqual(a.shortcut().toString(), "")
+            self.assertIn(a, toolbar[0].actions())
+            self.assertIn(a, menu[0].actions())
+
+    def test_active_rules_in_five_contexts(self):
+        names = list(COMMAND_TEXT)
+        FreeCADGui.Selection.clearSelection()
+        _pump()
+        self.assertEqual([self._active(n) for n in names], [False] * 4)  # empty selection
+        a = self.obj(_icup(), "A")
+        b = self.obj(_holed([(3, 15, 15)]), "B")
+        self._select([(a, "")])
+        self.assertEqual([self._active(n) for n in names], [True] * 4)
+        self._select([(a, ""), (b, "")])
+        self.assertEqual([self._active(n) for n in names], [True, False, False, False])
+        self._select([(self.doc.getObject("Anchor"), "")])  # a box is a solid too
+        self.assertTrue(self._active(names[0]))
+        self._select([(a, "")])
+        FreeCADGui.runCommand("Surface_MoldAnalysis")
+        _pump()
+        self.assertTrue(FreeCADGui.Control.activeDialog())
+        self.assertEqual([self._active(n) for n in names], [False] * 4)  # a task dialog is open
+
+    def test_not_active_without_a_solid(self):
+        face = self.obj(Part.makePlane(5, 5), "Plane")
+        self._select([(face, "")])
+        self.assertFalse(self._active("Surface_MoldAnalysis"))
+        self.assertFalse(self._active("Surface_CoreCavity"))
+
+    # ---- analysis panel
+    def test_analysis_panel_follows_every_change(self):
+        o = self.obj(_side_bore())
+        self._select([(o, "")])
+        FreeCADGui.runCommand("Surface_MoldAnalysis")
+        _pump()
+        before = (list(self.doc.UndoNames), self._names(), self.doc.Modified if hasattr(self.doc, "Modified") else None)
+        for pull, draft in (("+Z", 1.0), ("+X", 3.0), ("-Z", 10.0), ("+Y", 0.5)):
+            self._set_pull("G17_MoldPull", pull)
+            self._spin("G17_MoldMinDraft", draft)
+            vec = {"+Z": Z, "+X": V(1, 0, 0), "-Z": V(0, 0, -1), "+Y": V(0, 1, 0)}[pull]
+            self.assertEqual(len(self._overlays("mold")), 1)
+            self.assertEqual(len(self._overlays("partingline")), 1 if MA.parting_edges(o.Shape, vec, draft) else 0)
+            want = MoldGui.show_mold(o, vec, draft, view=self.view)
+            n_under = sum(1 for c in want.classes.values() if c == "undercut")
+            SG.remove(want)
+            self.assertEqual(self._w("G17_MoldUndercutStatus").text(), "Undercut faces: %d" % n_under)
+        self._w("G17_MoldUndercuts").setChecked(False)
+        _pump()
+        self.assertEqual(self._w("G17_MoldUndercutStatus").text(), "Undercut faces: not checked")
+        self._w("G17_MoldColourFaces").setChecked(False)
+        _pump()
+        self.assertEqual(self._overlays("mold"), [])
+        self._w("G17_MoldPartingLine").setChecked(False)
+        _pump()
+        self.assertEqual(self._overlays("partingline"), [])
+        self.assertEqual(self._w("G17_MoldLineStatus").text(), "Parting line: none")
+        self.assertEqual(before[:2], (list(self.doc.UndoNames), self._names()))
+
+    def test_analysis_panel_status_text_and_cancel_ok(self):
+        o = self.obj(_icup())
+        self._select([(o, "")])
+        FreeCADGui.runCommand("Surface_MoldAnalysis")
+        _pump()
+        res = MA.parting_line(o.Shape, Z, 1.0)
+        self.assertEqual(
+            self._w("G17_MoldLineStatus").text(),
+            "Parting line: %d wires, length %.3f mm" % (len(res["wires"]), sum(res["length"])),
+        )
+        self.assertEqual(self._w("G17_MoldUndercutStatus").text(), "Undercut faces: 0")
+        self.assertEqual(self.ufs.getNumChildren(), self.base_children + 3)
+        proxies = (o.ViewObject.Transparency, o.ViewObject.Visibility)
+        self._button("Cancel").click()
+        _pump()
+        self.assertClean()
+        self._select([(o, "")])
+        FreeCADGui.runCommand("Surface_MoldAnalysis")
+        _pump()
+        self._ok()
+        self.assertFalse(FreeCADGui.Control.activeDialog())
+        self.assertEqual(self.ufs.getNumChildren(), self.base_children + 3)  # OK keeps the overlays
+        self.assertEqual(proxies, (o.ViewObject.Transparency, o.ViewObject.Visibility))
+        self.assertEqual(list(self.doc.UndoNames), [])
+
+    def test_analysis_panel_on_a_nested_part_uses_the_placed_shape(self):
+        part, cup = self.nested(_icup())
+        self._select([(part, "Cup.")])
+        FreeCADGui.runCommand("Surface_MoldAnalysis")
+        _pump()
+        self._set_pull("G17_MoldPull", "+X")
+        node = self._overlays("mold")[0]
+        self.assertEqual(len(self._overlays("mold")), 1)
+        direct = MoldGui.show_mold(cup, V(1, 0, 0), view=self.view)
+        self.assertEqual(_colors(node), _colors(direct.node))
+        self.assertEqual(_points(node), _points(direct.node))
+        self.assertGreater(min(p[0] for p in _points(node)), 60.0)  # drawn where the part is shown (x 70 to 100)
+
+    # ---- tooling panels
+    def test_tooling_ok_creates_one_feature_in_one_transaction(self):
+        o = self.obj(_holed([(3, 9, 9), (2, 21, 9), (1.5, 15, 21)]))
+        for command, make in (
+            ("Surface_PartingSurface", MT.parting_surface),
+            ("Surface_Shutoffs", None),
+            ("Surface_CoreCavity", None),
+        ):
+            for margin in (10.0, 15.0):
+                names = self._names()
+                undo = list(self.doc.UndoNames)
+                self._open_tool(command, [(o, "")], margin=margin)
+                self._ok()
+                self.assertFalse(FreeCADGui.Control.activeDialog())
+                new = [n for n in self._names() if n not in names]
+                self.assertEqual(len(new), 1, command)
+                f = self.doc.getObject(new[0])
+                self.assertEqual(len(self.doc.UndoNames), len(undo) + 1)
+                self.assertEqual(self.doc.UndoNames[0], TRANSACTION[command])
+                self.assertAlmostEqual(f.Margin.Value, margin)
+                self.assertIsNotNone(f.ViewObject.Proxy)
+                self.assertTrue(f.ViewObject.Visibility)
+                self.assertTrue(f.isValid())
+                if command == "Surface_CoreCavity":
+                    ref = MT.split_block(o.Shape, Z, margin=margin)
+                    self.assertEqual(f.ViewObject.Transparency, 50)
+                    vols = [s.Volume for s in f.Shape.Solids]
+                    self.assertLess(_rel(vols[0], ref["core"].Volume), 1e-12)
+                    self.assertLess(_rel(vols[1], ref["cavity"].Volume), 1e-12)
+                elif command == "Surface_Shutoffs":
+                    self.assertEqual(len(f.Shape.Faces), 3)
+                else:
+                    ref = MT.parting_surface(o.Shape, Z, margin=margin)
+                    self.assertLess(_rel(f.Shape.Area, ref.Area), 1e-12)
+                self.assertTrue(o.ViewObject.Visibility)  # the source stays visible
+
+    def test_tooling_cancel_creates_nothing(self):
+        o = self.obj(_icup())
+        names, undo = self._names(), list(self.doc.UndoNames)
+        self._open_tool("Surface_CoreCavity", [(o, "")], margin=12.0)
+        self._button("Cancel").click()
+        _pump()
+        self.assertFalse(FreeCADGui.Control.activeDialog())
+        self.assertEqual((names, undo), (self._names(), list(self.doc.UndoNames)))
+
+    def test_nested_core_and_cavity_is_placed_with_its_source(self):
+        # the cup opens to -Z in its own frame: a Z turn keeps global +Z, a Y turn of 90 degrees makes global +X its pull
+        for rotation, pull, vec in ((FreeCAD.Rotation(Z, 90), "+Z", Z), (FreeCAD.Rotation(V(0, 1, 0), 90), "+X", V(1, 0, 0))):
+            part, cup = self.nested(_icup(), "Cup", rotation)
+            names = self._names()
+            self._open_tool("Surface_CoreCavity", [(part, "Cup.")], pull=pull)
+            self._ok()
+            self.assertFalse(FreeCADGui.Control.activeDialog(), self._w("G17_ToolStatus").text()
+                             if FreeCADGui.Control.activeDialog() else "")
+            new = [self.doc.getObject(n) for n in self._names() if n not in names]
+            self.assertEqual(len(new), 1)
+            f = new[0]
+            self.assertIn(f, part.Group)
+            local = rotation.inverted().multVec(vec)
+            self.assertLess((f.Pull - local).Length, 1e-9)
+            self.assertTrue(f.isValid())
+            ref = MT.split_block(SG.placed_shape(cup), vec)
+            placed = SG.placed_shape(f)
+            core, cavity = placed.Solids
+            self.assertLess(_rel(core.Volume, ref["core"].Volume), 1e-9)
+            self.assertLess(_rel(cavity.Volume, ref["cavity"].Volume), 1e-9)
+            for a, b in ((core.BoundBox, ref["core"].BoundBox), (cavity.BoundBox, ref["cavity"].BoundBox)):
+                for attr in ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"):
+                    self.assertAlmostEqual(getattr(a, attr), getattr(b, attr), delta=1e-6)
+            self.doc.removeObject(f.Name)
+            self.doc.removeObject(cup.Name)
+            self.doc.removeObject(part.Name)
+
+    def test_failing_ok_leaves_nothing_and_allow_undercuts_succeeds(self):
+        o = self.obj(_side_bore())
+        names, undo = self._names(), list(self.doc.UndoNames)
+        self._open_tool("Surface_CoreCavity", [(o, "")])
+        self._ok()
+        self.assertTrue(FreeCADGui.Control.activeDialog())  # the panel stays open
+        self.assertEqual((names, undo), (self._names(), list(self.doc.UndoNames)))
+        self.assertIn("undercut", self._w("G17_ToolStatus").text())
+        self._w("G17_ToolAllowUndercuts").setChecked(True)
+        _pump()
+        self._ok()
+        self.assertFalse(FreeCADGui.Control.activeDialog())
+        self.assertEqual(len(self._names()), len(names) + 1)
+        self.assertEqual(self.doc.UndoNames[0], "Core and cavity")
+
+    def test_margin_must_be_above_zero(self):
+        o = self.obj(_icup())
+        names, undo = self._names(), list(self.doc.UndoNames)
+        self._open_tool("Surface_PartingSurface", [(o, "")], margin=0.0)
+        self._ok()
+        self.assertTrue(FreeCADGui.Control.activeDialog())
+        self.assertIn("Margin", self._w("G17_ToolStatus").text())
+        self.assertEqual((names, undo), (self._names(), list(self.doc.UndoNames)))
+
+    def test_panels_label_every_input(self):
+        o = self.obj(_icup())
+        for command, ids in (
+            ("Surface_MoldAnalysis", ("G17_MoldPull", "G17_MoldMinDraft")),
+            ("Surface_CoreCavity", ("G17_ToolPull", "G17_ToolMargin")),
+        ):
+            self._select([(o, "")])
+            FreeCADGui.runCommand(command)
+            _pump()
+            for name in ids:
+                label = self._w(name + "_Label")
+                self.assertTrue(label.text().strip())
+                self.assertIs(label.buddy(), self._w(name))
+            self._close()
+        self._select([(o, "")])
+        FreeCADGui.runCommand("Surface_CoreCavity")
+        _pump()
+        self.assertEqual(self._w("G17_ToolAllowUndercuts").text(), "Allow undercuts")
+        self.assertEqual([self._w("G17_ToolPull").itemText(i) for i in range(6)], ["+X", "-X", "+Y", "-Y", "+Z", "-Z"])
+
+    def test_features_persist_through_save_and_reopen(self):
+        o = self.obj(_holed([(3, 15, 15)]))
+        part, cup = self.nested(_icup(), "Cup2")
+        for command, items in (
+            ("Surface_PartingSurface", [(o, "")]),
+            ("Surface_Shutoffs", [(o, "")]),
+            ("Surface_CoreCavity", [(part, "Cup2.")]),
+        ):
+            self._open_tool(command, items)
+            self._ok()
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "g17.FCStd")
+        self.doc.saveAs(path)
+        features = {n: self.doc.getObject(n).Shape.Volume for n in ("PartingSurface", "Shutoffs", "CoreCavity")}
+        FreeCADGui.Selection.clearSelection()
+        SG.clear(self.view)
+        FreeCAD.closeDocument(self.doc.Name)
+        self.doc = FreeCAD.openDocument(path)
+        FreeCADGui.ActiveDocument = FreeCADGui.getDocument(self.doc.Name)
+        _pump()
+        self.view = FreeCADGui.ActiveDocument.ActiveView
+        self.ufs = SG._find_selection_node(self.view)
+        self.base_children = self.ufs.getNumChildren()
+        for n in features:
+            f = self.doc.getObject(n)
+            self.assertIsNotNone(f.ViewObject.Proxy, n)
+            self.assertTrue(f.ViewObject.Visibility)
+        self.doc.recompute()
+        self.assertFalse([x.Name for x in self.doc.Objects if not x.isValid()])
+        for n, vol in features.items():
+            self.assertLess(abs(self.doc.getObject(n).Shape.Volume - vol), 1e-9 * max(1.0, abs(vol)))
