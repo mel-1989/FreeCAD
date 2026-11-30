@@ -74,7 +74,9 @@ Gui::MenuItem* Workbench::setupMenuBar() const
     *mould << "Surface_MoldAnalysis"
            << "Surface_PartingSurface"
            << "Surface_Shutoffs"
-           << "Surface_CoreCavity";
+           << "Surface_CoreCavity"
+           << "Surface_SideActions"
+           << "Surface_MouldBase";
     *surface << mould;
     /*
      *surface << "Surface_Cut";
@@ -118,7 +120,9 @@ Gui::ToolBarItem* Workbench::setupToolBars() const
     *mould << "Surface_MoldAnalysis"
            << "Surface_PartingSurface"
            << "Surface_Shutoffs"
-           << "Surface_CoreCavity";
+           << "Surface_CoreCavity"
+           << "Surface_SideActions"
+           << "Surface_MouldBase";
 
     return root;
 }

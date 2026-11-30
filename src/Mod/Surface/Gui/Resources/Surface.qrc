@@ -27,5 +27,7 @@
         <file>icons/Surface_PartingSurface.svg</file>
         <file>icons/Surface_Shutoffs.svg</file>
         <file>icons/Surface_CoreCavity.svg</file>
+        <file>icons/Surface_SideActions.svg</file>
+        <file>icons/Surface_MouldBase.svg</file>
     </qresource>
 </RCC>

@@ -810,6 +810,13 @@ def makeMouldBase(source, pull=None, doc=None, **params):
     container = source.getParentGeoFeatureGroup() if hasattr(source, "getParentGeoFeatureGroup") else None
     if container is not None:
         container.addObject(obj)
+    if FreeCAD.GuiUp:
+        try:
+            import MoldGui
+
+            MoldGui.ViewProviderMouldBase(obj.ViewObject)
+        except Exception as exc:
+            FreeCAD.Console.PrintWarning(f"MoldBase: no view provider attached to {obj.Name}: {exc}\n")
     return obj
 
 

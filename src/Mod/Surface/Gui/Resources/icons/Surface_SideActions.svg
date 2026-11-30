@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="64px" height="64px" viewBox="0 0 64 64">
+  <title>Surface_SideActions</title>
+  <path d="M 6,10 L 40,10 L 40,24 L 34,24 L 34,40 L 40,40 L 40,54 L 6,54 Z" style="fill:#e8eaee;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 44,24 L 58,24 L 58,40 L 44,40 Z" style="fill:#aab0bd;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 58,32 L 46,32 M 50,28 L 46,32 L 50,36" style="fill:none;stroke:#0066ff;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 20,60 L 20,56 M 18,58 L 20,60 L 22,58" style="fill:none;stroke:#1f2430;stroke-width:1.5" />
+</svg>

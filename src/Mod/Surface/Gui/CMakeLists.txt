@@ -58,6 +58,8 @@ SET(SurfaceGuiIcon_SVG
     Resources/icons/Surface_PartingSurface.svg
     Resources/icons/Surface_Shutoffs.svg
     Resources/icons/Surface_CoreCavity.svg
+    Resources/icons/Surface_SideActions.svg
+    Resources/icons/Surface_MouldBase.svg
 )
 
 add_library(SurfaceGui SHARED
