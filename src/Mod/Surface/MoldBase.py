@@ -133,7 +133,7 @@ _EJECTOR_SLIDE = 0.05  # radial clearance of an ejector pin hole
 _RETURN_SLIDE = 0.5  # radial clearance of a return pin hole
 _WALL = 2.0  # least wall between holes, pockets and edges
 _FOOT_TOL = 1e-6
-_RETURN_INSET = 1.0  # return pins sit this much inside the head-tangent position (a tangent counterbore breaks the kernel's common)
+_RETURN_INSET = 2.0  # return pins sit this much inside the retainer-tangent position, so the counterbore keeps a 2 mm wall
 _HEAD_GAP = 0.2  # least wall between two pin head counterbores
 _COS_1DEG = math.cos(math.radians(1.0))
 # keys of WeldBOM.KEYS, copied so that no Weldment import is needed (a test compares them)
@@ -307,6 +307,51 @@ def _frame_matrix(pull, origin):
     return out
 
 
+class _Ext:
+    """Exact extents of a shape along the axes (a plain record)."""
+
+    def __init__(self, lo, hi):
+        self.XMin, self.YMin, self.ZMin = lo
+        self.XMax, self.YMax, self.ZMax = hi
+
+
+def _exact_extent(shape):
+    """Exact extremes of ``shape`` along X, Y and Z.
+
+    The vertices' extremes, refined for non-planar faces: the distance from the shape to a plane
+    placed beyond its bounding box gives the true extreme (a domed top is not underestimated).
+    ``BoundBox`` is not used: OCCT pads it by about 1e-7 mm."""
+    pts = [v.Point for v in shape.Vertexes]
+    if not pts:
+        raise MoldBaseError("insert: the shape has no vertices")
+    lo = [min(p[i] for p in pts) for i in range(3)]
+    hi = [max(p[i] for p in pts) for i in range(3)]
+    if any(f.Surface.TypeId != "Part::GeomPlane" for f in shape.Faces):
+        bb = shape.BoundBox
+        span = 4.0 * (bb.DiagonalLength + 1.0)
+        c = bb.Center
+        for i in range(3):
+            for sign in (1.0, -1.0):
+                bound = (bb.XMax, bb.YMax, bb.ZMax)[i] if sign > 0 else (bb.XMin, bb.YMin, bb.ZMin)[i]
+                at = bound + sign * 1.0
+                j, k = [n for n in range(3) if n != i]
+                corners = []
+                for sj, sk in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)):
+                    pt = [c.x, c.y, c.z]
+                    pt[i] = at
+                    pt[j] += sj * span
+                    pt[k] += sk * span
+                    corners.append(V(*pt))
+                plane = Part.Face(Part.makePolygon(corners))
+                d = shape.distToShape(plane)[0]
+                ext = at - sign * d
+                if sign > 0 and ext > hi[i] + 1e-7:
+                    hi[i] = ext
+                elif sign < 0 and ext < lo[i] - 1e-7:
+                    lo[i] = ext
+    return _Ext(lo, hi)
+
+
 def _insert_box(shape, what):
     one = shape.Solids if hasattr(shape, "Solids") else []
     if not isinstance(shape, Part.Shape) or shape.isNull() or len(one) != 1:
@@ -393,8 +438,8 @@ def mould_base(core, cavity, pull, plate_size=None, a_thickness=46, b_thickness=
     cav_g = _insert_box(cavity, "cavity")
     m0 = MT._frame(pv)
     inv0 = m0.inverse()
-    cb = core_g.transformed(inv0).optimalBoundingBox(False, False)
-    vb = cav_g.transformed(inv0).optimalBoundingBox(False, False)
+    cb = _exact_extent(core_g.transformed(inv0))
+    vb = _exact_extent(cav_g.transformed(inv0))
     if (abs(cb.XMin - vb.XMin) > _FOOT_TOL or abs(cb.XMax - vb.XMax) > _FOOT_TOL
             or abs(cb.YMin - vb.YMin) > _FOOT_TOL or abs(cb.YMax - vb.YMax) > _FOOT_TOL):
         raise MoldBaseError("core and cavity: the footprints differ in the pull frame")
@@ -766,8 +811,8 @@ def _feature_parts(obj):
         out.append((s, "plate", fam, fam, " x ".join(_fmt(v) for v in (d1, d2, d3)), max(d1, d2, d3)))
     inv = _matrix(rep["frame"]["matrix"]).inverse()
     for fam, s in (("core", solids[9]), ("cavity", solids[10])):
-        bb = s.transformed(inv).optimalBoundingBox(False, False)
-        ext = (bb.XLength, bb.YLength, bb.ZLength)
+        bb = _exact_extent(s.transformed(inv))
+        ext = (bb.XMax - bb.XMin, bb.YMax - bb.YMin, bb.ZMax - bb.ZMin)
         out.append((s, "insert", fam, fam, " x ".join(_fmt(v) for v in ext), max(ext)))
     pd = float(obj.PillarD.Value)
     odd = ODD_PILLAR[pd]

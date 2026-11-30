@@ -170,6 +170,34 @@ class TestMoldBase(unittest.TestCase):
         for s in list(r["plates"].values()) + r["pillars"] + r["bushes"] + r["return_pins"] + r["ejector_pins"]:
             self.assertTrue(s.isValid())
 
+    def test_exact_extents_stroke(self):
+        r = self.base
+        self.assertAlmostEqual(r["stroke"], 23.0, delta=1e-12)
+        self.assertAlmostEqual(r["rail_height"], 55.0, delta=1e-12)
+        self.assertAlmostEqual(r["return_length"], 101.0, delta=1e-12)
+        # the boundary stroke (the core's exact height above the plane) builds
+        r18 = self.build(stroke=18)
+        self.assertAlmostEqual(r18["rail_height"], 50.0, delta=1e-12)
+        with self.assertRaises(MB.MoldBaseError):
+            self.build(stroke=17.999)
+
+    def test_domed_core_height_is_analytic(self):
+        dome = Part.makeSphere(40, V(15, 15, -30))
+        top = dome.common(Part.makeBox(50, 50, 10, V(-10, -10, 0)))
+        core = Part.makeBox(50, 50, 10, V(-10, -10, -10)).fuse(top).removeSplitter()
+        cav = Part.makeBox(50, 50, 30, V(-10, -10, 0))
+        ext = MB._exact_extent(core)
+        self.assertAlmostEqual(ext.ZMax, 10.0, delta=1e-7)  # the analytic top, -30 + 40
+        self.assertAlmostEqual(ext.ZMin, -10.0, delta=1e-12)
+        r = MB.mould_base(core, cav, Z)
+        self.assertAlmostEqual(r["stroke"], 15.0, delta=1e-7)
+
+    def test_return_pins_keep_a_two_mm_wall(self):
+        for pin in self.base["return_pins"]:
+            c = pin.CenterOfMass
+            self.assertAlmostEqual(abs(c.x - 15), 38.0, delta=1e-5)
+            self.assertAlmostEqual(abs(c.y - 15), 38.0, delta=1e-5)
+
     def test_stroke_24_rail_and_pin_lengths(self):
         r = self.build(stroke=24, ejector_points=self.points)
         self.assertAlmostEqual(r["rail_height"], 56.0, delta=1e-9)
