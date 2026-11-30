@@ -193,6 +193,8 @@ _ICONS = {
     "PartingSurface": ":/icons/Surface_PartingSurface.svg",
     "Shutoffs": ":/icons/Surface_Shutoffs.svg",
     "CoreCavity": ":/icons/Surface_CoreCavity.svg",
+    "SideActions": ":/icons/Surface_SideActions.svg",
+    "MouldBase": ":/icons/Surface_MouldBase.svg",
 }
 
 
@@ -227,3 +229,21 @@ class ViewProviderMoldTooling:
 
     def loads(self, state):
         return None
+
+
+class ViewProviderMoldSideActions(ViewProviderMoldTooling):
+    """View provider proxy of the side actions feature: the slide volumes are drawn 50 % transparent, so the
+    part they leave shows through. ``MoldSideAction.makeSideActions`` attaches it in the GUI."""
+
+    def __init__(self, vobj):
+        super().__init__(vobj)
+        vobj.Transparency = 50
+
+
+class ViewProviderMouldBase(ViewProviderMoldTooling):
+    """View provider proxy of the mould base feature, drawn opaque (the source stays visible beside it).
+    ``MoldBase.makeMouldBase`` attaches it in the GUI."""
+
+    def __init__(self, vobj):
+        super().__init__(vobj)
+        vobj.Transparency = 0

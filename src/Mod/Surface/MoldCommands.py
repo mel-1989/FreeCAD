@@ -19,6 +19,12 @@ imports it when it initialises):
     the feature is added to the same ``App::Part``, so it is shown where its source is shown. A failing
     OK aborts its transaction, leaves nothing behind, keeps the panel open and shows the guard's message.
 
+``Surface_SideActions``, ``Surface_MouldBase`` (G17 slice 4c)
+    open the side actions panel (:func:`MoldSideAction.makeSideActions`) on one solid and the mould base panel
+    (:func:`MoldBase.makeMouldBase`) on one core and cavity feature. Both resolve the source as the tooling
+    commands do, turn the pull into the source's container frame, add the feature to that container in one
+    undo transaction, and on a failing recompute abort, keep the panel open and show the guard's message.
+
 Sources (clean room): generic mould-design practice; FreeCAD's own Python task panels and commands
 (``Gui.Control.showDialog``, the ``GetResources`` / ``IsActive`` / ``Activated`` protocol); the Qt
 documentation.
@@ -30,15 +36,26 @@ import Part
 from PySide import QtCore, QtWidgets
 
 import MoldAnalysis as MA
+import MoldBase as MB
 import MoldGui
+import MoldSideAction as MS
 import MoldTooling as MT
 import SurfaceAnalysisGui as SG
 from SurfaceAnalysisCommands import _PULLS, _Relay, _quantity_spin_box, _sub_type
 
-__all__ = ["MoldAnalysisPanel", "MoldToolingPanel", "selected_solid_objects", "selected_tooling_sources"]
+__all__ = [
+    "MoldAnalysisPanel",
+    "MoldToolingPanel",
+    "SideActionsPanel",
+    "MouldBasePanel",
+    "selected_solid_objects",
+    "selected_tooling_sources",
+]
 
 DEFAULT_MIN_DRAFT = 1.0
 DEFAULT_MARGIN = 10.0
+DEFAULT_CLEARANCE = 1.0
+DEFAULT_STROKE = 30.0
 TRANSACTIONS = {
     "partingsurface": "Parting surface",
     "shutoffs": "Shut-off surfaces",
@@ -469,6 +486,428 @@ class MoldToolingPanel(_PanelBase):
         return True
 
 
+def _container_chain(source):
+    """The placement of the containers that hold ``source`` (identity when there is none)."""
+    chain = SG.parent_placement(source)
+    return App.Placement() if chain is None else chain
+
+
+def _global_axis_pull(box):
+    return App.Vector(*box.currentData())
+
+
+class SideActionsPanel(_PanelBase):
+    """Task panel of the side actions feature on one solid (pull, clearance, status line)."""
+
+    TRANSACTION = "Side actions"
+
+    def __init__(self, source=None):
+        if source is None:
+            found = selected_tooling_sources()
+            source = found[0] if len(found) == 1 and _holds_solid(found[0]) else None
+        self.source = source
+        self.feature = None
+        self._spins = []
+
+        form = QtWidgets.QWidget()
+        form.setObjectName("G17_SideActionsPanel")
+        form.setWindowTitle(_tr(self.TRANSACTION))
+        self.form = form
+        layout = QtWidgets.QVBoxLayout(form)
+        top = QtWidgets.QFormLayout()
+        layout.addLayout(top)
+        self.source_label = QtWidgets.QLabel(source.Label if source is not None else "", form)
+        self.source_label.setObjectName("G17_SideSource")
+        self._row(top, "Source", self.source_label)
+        self.pull_box = self._combo("G17_SidePull", list(_PULLS))
+        self.pull_box.setCurrentIndex(4)  # +Z
+        self._row(top, "Pull direction", self.pull_box)
+        self.clearance_spin = self._quantity("G17_SideClearance", "mm", DEFAULT_CLEARANCE, 0.0, 1e6)
+        self.clearance_spin.setToolTip(_tr("Extra travel added to each slide"))
+        self._spins.append(self.clearance_spin)
+        self._row(top, "Clearance", self.clearance_spin)
+        self.status = QtWidgets.QLabel(form)
+        self.status.setObjectName("G17_SideStatus")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        layout.addStretch()
+        self._relay = _Relay(lambda: None, form)  # the spin box signal needs a receiver; nothing to preview
+        self._wire_destroyed()
+        if source is None:
+            self.say(_tr("Select exactly one solid first."))
+
+    def say(self, text):
+        self.status.setText(text)
+
+    def global_pull(self):
+        return _global_axis_pull(self.pull_box)
+
+    def clearance(self):
+        return float(self.clearance_spin.property("rawValue"))
+
+    def local_pull(self):
+        """The global pull turned into the source's container frame (the rotation of the containers, inverted)."""
+        return _container_chain(self.source).Rotation.inverted().multVec(self.global_pull())
+
+    def accept(self):
+        try:
+            return self._accept()
+        except ReferenceError:
+            self.say(_tr("The source was deleted."))
+            return False
+
+    def _accept(self):
+        src = self.source
+        if src is None:
+            self.say(_tr("Select exactly one solid first."))
+            return False
+        clearance = self.clearance()
+        if not clearance >= 0.0:
+            self.say(_tr("Clearance must not be negative"))
+            return False
+        doc = src.Document
+        pull = self.local_pull()
+        doc.openTransaction(self.TRANSACTION)
+        feature = None
+        try:
+            feature = MS.makeSideActions(src, pull, clearance, doc=doc)
+            doc.recompute()
+            ok = feature.isValid()
+            message = "" if ok else feature.getStatusString()
+        except Exception as e:
+            ok, message = False, str(e) or e.__class__.__name__
+        if not ok:
+            doc.abortTransaction()
+            try:
+                MS.side_actions(src.Shape.copy(), pull, clearance=clearance)
+            except Exception as e:  # the analysis's own message
+                message = str(e) or message
+            self.say(message or _tr("The feature did not recompute"))
+            return False
+        doc.commitTransaction()
+        self.feature = feature
+        return True
+
+    def reject(self):
+        return True
+
+
+class MouldBasePanel(_PanelBase):
+    """Task panel of the mould base feature on one core and cavity feature."""
+
+    TRANSACTION = "Mould base"
+
+    def __init__(self, source=None):
+        if source is None:
+            found = selected_tooling_sources()
+            source = found[0] if len(found) == 1 and len(getattr(found[0], "Shape", Part.Shape()).Solids) == 2 else None
+        self.source = source
+        self.feature = None
+        self.points = []  # global coordinates, parallel to the rows of the list
+        self._spins = []
+        self._busy = True
+
+        form = QtWidgets.QWidget()
+        form.setObjectName("G17_MouldBasePanel")
+        form.setWindowTitle(_tr(self.TRANSACTION))
+        self.form = form
+        layout = QtWidgets.QVBoxLayout(form)
+        top = QtWidgets.QFormLayout()
+        layout.addLayout(top)
+        self.source_label = QtWidgets.QLabel(source.Label if source is not None else "", form)
+        self.source_label.setObjectName("G17_BaseSource")
+        self._row(top, "Source", self.source_label)
+        self.has_pull = source is not None and hasattr(source, "Pull")
+        self.pull_box = None
+        self.pull_label = None
+        if self.has_pull:
+            g = _container_chain(source).Rotation.multVec(App.Vector(source.Pull))
+            self.pull_label = QtWidgets.QLabel("%.3f, %.3f, %.3f" % (g.x, g.y, g.z), form)
+            self.pull_label.setObjectName("G17_BasePullValue")
+            self._row(top, "Pull direction", self.pull_label)
+        else:
+            self.pull_box = self._combo("G17_BasePull", list(_PULLS))
+            self.pull_box.setCurrentIndex(4)  # +Z
+            self._row(top, "Pull direction", self.pull_box)
+        plates = [(_tr("Automatic"), None)] + [("%d" % n, float(n)) for n in MB.PLATE_SIZES]
+        self.plate_box = self._combo("G17_BasePlate", plates)
+        self._row(top, "Plate size", self.plate_box)
+        self.auto_stroke = self._check("G17_BaseAutoStroke", "Automatic stroke", True)
+        top.addRow(self.auto_stroke)
+        self.stroke_spin = self._quantity("G17_BaseStroke", "mm", DEFAULT_STROKE, 0.1, 1e6)
+        self.stroke_spin.setEnabled(False)
+        self._spins.append(self.stroke_spin)
+        self._row(top, "Stroke", self.stroke_spin)
+        pins = [("%g" % d, float(d)) for d in sorted(MB.EJECTOR_PIN)]
+        self.return_box = self._combo("G17_BaseReturnD", pins)
+        self.return_box.setCurrentIndex(self.return_box.findData(10.0))
+        self._row(top, "Return pin diameter", self.return_box)
+        self.ejector_box = self._combo("G17_BaseEjectorD", pins)
+        self.ejector_box.setCurrentIndex(self.ejector_box.findData(4.0))
+        self._row(top, "Ejector pin diameter", self.ejector_box)
+        self.pillar_box = self._combo("G17_BasePillar", [])
+        self._row(top, "Guide pillar diameter", self.pillar_box)
+
+        self.point_list = QtWidgets.QListWidget(form)
+        self.point_list.setObjectName("G17_BasePoints")
+        self.point_list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self._row(top, "Ejector points", self.point_list)
+        buttons = QtWidgets.QHBoxLayout()
+        self.add_button = QtWidgets.QPushButton(_tr("Add picked points"), form)
+        self.add_button.setObjectName("G17_BaseAddPicked")
+        self.remove_button = QtWidgets.QPushButton(_tr("Remove"), form)
+        self.remove_button.setObjectName("G17_BaseRemove")
+        self.clear_button = QtWidgets.QPushButton(_tr("Clear"), form)
+        self.clear_button.setObjectName("G17_BaseClear")
+        for b in (self.add_button, self.remove_button, self.clear_button):
+            buttons.addWidget(b)
+        layout.addLayout(buttons)
+        self.status = QtWidgets.QLabel(form)
+        self.status.setObjectName("G17_BaseStatus")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        layout.addStretch()
+
+        self._relay_pillars = _Relay(self._inputs_changed, form)
+        self._relay_status = _Relay(self._pillar_changed, form)
+        self._relay_stroke = _Relay(self._stroke_toggled, form)
+        self._wire_destroyed()
+        for box in (self.plate_box, self.return_box, self.ejector_box):
+            box.currentIndexChanged.connect(self._relay_pillars.changed)
+        if self.pull_box is not None:
+            self.pull_box.currentIndexChanged.connect(self._relay_pillars.changed)
+        self.auto_stroke.toggled.connect(self._relay_stroke.toggled)
+        self._connect_spin_to(self.stroke_spin, self._relay_pillars)
+        self.pillar_box.currentIndexChanged.connect(self._relay_status.changed)
+        self.add_button.clicked.connect(self._add_picked)
+        self.remove_button.clicked.connect(self._remove_selected)
+        self.clear_button.clicked.connect(self._clear_points)
+
+        self._busy = False
+        if source is None:
+            self.say(_tr("Select exactly one core and cavity feature first."))
+        else:
+            self._refresh_pillars()
+
+    def _connect_spin_to(self, spin, relay):
+        QtCore.QObject.connect(spin, QtCore.SIGNAL("valueChanged(double)"), relay, QtCore.SLOT("changed()"))
+
+    def say(self, text):
+        self.status.setText(text)
+
+    # ---- inputs
+    def _chain(self):
+        return _container_chain(self.source)
+
+    def local_pull(self):
+        """The pull in the source's container frame: the source's own ``Pull``, or the selected global axis
+        turned by the inverse of the rotation of the containers."""
+        if self.has_pull:
+            return App.Vector(self.source.Pull)
+        return self._chain().Rotation.inverted().multVec(_global_axis_pull(self.pull_box))
+
+    def parameters(self):
+        """The keyword parameters of ``mould_base`` set by the panel, without the pillar and the points."""
+        plate = self.plate_box.currentData()
+        return {
+            "plate_size": plate,
+            "stroke": None if self.auto_stroke.isChecked() else float(self.stroke_spin.property("rawValue")),
+            "ejector_d": float(self.ejector_box.currentData()),
+            "return_d": float(self.return_box.currentData()),
+        }
+
+    def local_points(self):
+        inv = self._chain().inverse()
+        return [inv.multVec(p) for p in self.points]
+
+    def _solids(self):
+        solids = self.source.Shape.Solids
+        return solids[0], solids[1]
+
+    def pillar_d(self):
+        data = self.pillar_box.currentData()
+        return None if data is None else float(data)
+
+    # ---- change handling
+    def _stroke_toggled(self, on=None):
+        self.stroke_spin.setEnabled(not self.auto_stroke.isChecked())
+        self._inputs_changed()
+
+    def _inputs_changed(self, *_a):
+        if not self._busy and self.source is not None:
+            self._refresh_pillars()
+
+    def _pillar_changed(self, *_a):
+        if not self._busy and self.source is not None:
+            self._refresh_status()
+
+    def _refresh_pillars(self):
+        """Offer exactly the pillar sizes that fit the current plate, stroke and pin diameters (no ejector points)."""
+        core, cavity = self._solids()
+        prm = self.parameters()
+        try:
+            sizes = MB.fitting_pillar_sizes(core, cavity, self.local_pull(), **prm)
+            failure = None
+        except (MB.MoldBaseError, ValueError, RuntimeError, ReferenceError) as e:
+            sizes, failure = [], str(e) or e.__class__.__name__
+        previous = self.pillar_d()
+        if previous in sizes:
+            choice = previous
+        elif 20.0 in sizes:
+            choice = 20.0
+        else:
+            below = [d for d in sizes if d < 20]
+            choice = max(below) if below else (min(sizes) if sizes else None)
+        self._busy = True
+        try:
+            self.pillar_box.clear()
+            for d in sizes:
+                self.pillar_box.addItem("%g" % d, float(d))
+            if choice is not None:
+                self.pillar_box.setCurrentIndex(self.pillar_box.findData(float(choice)))
+        finally:
+            self._busy = False
+        if not sizes:
+            if failure is None:
+                try:
+                    MB.mould_base(core, cavity, self.local_pull(), pillar_d=20, **prm)
+                    failure = ""
+                except (MB.MoldBaseError, ValueError, RuntimeError) as e:
+                    failure = str(e) or e.__class__.__name__
+            self.say(_tr("No guide pillar size fits: ") + failure)
+            return
+        self._refresh_status()
+
+    def _build(self):
+        core, cavity = self._solids()
+        return MB.mould_base(
+            core,
+            cavity,
+            self.local_pull(),
+            pillar_d=self.pillar_d(),
+            ejector_points=self.local_points(),
+            **self.parameters(),
+        )
+
+    def _refresh_status(self):
+        if self.pillar_d() is None:
+            return
+        try:
+            res = self._build()
+        except (MB.MoldBaseError, ValueError, RuntimeError) as e:
+            self.say(str(e) or e.__class__.__name__)
+            return
+        n = len(self.points)
+        self.say(
+            _tr("Builds: plate %g mm, stroke %g mm, %d ejector %s")
+            % (res["plate_size"], res["stroke"], n, "pin" if n == 1 else "pins")
+        )
+
+    # ---- ejector points
+    def _list_points(self):
+        self.point_list.clear()
+        for p in self.points:
+            self.point_list.addItem("%.3f, %.3f, %.3f" % (p.x, p.y, p.z))
+
+    def _core_global(self):
+        core, _ = self._solids()
+        return core.transformed(self._chain().toMatrix())
+
+    def _global_pull(self):
+        return self._chain().Rotation.multVec(self.local_pull())
+
+    def _picked(self):
+        out = []
+        try:
+            selection = Gui.Selection.getSelectionEx("", 0)
+        except Exception:
+            return out
+        for sel in selection:
+            for p in sel.PickedPoints:
+                out.append(App.Vector(p))
+        return out
+
+    def _add_picked(self, *_a):
+        if self.source is None:
+            return
+        try:
+            core, pull = self._core_global(), self._global_pull()
+        except ReferenceError:
+            self.say(_tr("The source was deleted."))
+            return
+        missed = False
+        for p in self._picked():
+            try:
+                self.points.append(MB.project_to_core(core, pull, p))
+            except MB.MoldBaseError:
+                missed = True
+        self._list_points()
+        if self.pillar_d() is not None:
+            self._refresh_status()
+        if missed:
+            self.say(_tr("A picked point misses the core"))
+
+    def _remove_selected(self, *_a):
+        rows = sorted({self.point_list.row(i) for i in self.point_list.selectedItems()}, reverse=True)
+        for r in rows:
+            del self.points[r]
+        self._list_points()
+        self._refresh_after_points()
+
+    def _clear_points(self, *_a):
+        self.points = []
+        self._list_points()
+        self._refresh_after_points()
+
+    def _refresh_after_points(self):
+        if self.source is not None and self.pillar_d() is not None:
+            self._refresh_status()
+
+    # ---- task dialog protocol
+    def accept(self):
+        try:
+            return self._accept()
+        except ReferenceError:
+            self.say(_tr("The source was deleted."))
+            return False
+
+    def _accept(self):
+        src = self.source
+        if src is None:
+            self.say(_tr("Select exactly one core and cavity feature first."))
+            return False
+        if self.pillar_d() is None:
+            return False  # the status line already says why no guide pillar fits
+        doc = src.Document
+        params = dict(self.parameters())
+        params["pillar_d"] = self.pillar_d()
+        params["ejector_points"] = self.local_points()
+        pull = None if self.has_pull else self.local_pull()
+        doc.openTransaction(self.TRANSACTION)
+        feature = None
+        try:
+            feature = MB.makeMouldBase(src, pull, doc=doc, **params)
+            doc.recompute()
+            ok = feature.isValid()
+            message = "" if ok else feature.getStatusString()
+        except Exception as e:
+            ok, message = False, str(e) or e.__class__.__name__
+        if not ok:
+            doc.abortTransaction()
+            try:
+                self._build()
+            except Exception as e:  # the guard's own message
+                message = str(e) or message
+            self.say(message or _tr("The feature did not recompute"))
+            return False
+        doc.commitTransaction()
+        self.feature = feature
+        return True
+
+    def reject(self):
+        return True
+
+
 # -------------------------------------------------------------------- commands
 
 
@@ -549,11 +988,41 @@ class _CoreCavityCommand(_ToolingCommand):
     status = "Create a core and cavity feature from the selected solid"
 
 
+class _SideActionsCommand(_MoldCommand):
+    pixmap = "Surface_SideActions"
+    menu = "Side actions"
+    tip = "Find the undercut faces of the selected solid and sweep each one along the direction its slide moves out"
+    status = "Create a side actions feature from the selected solid"
+
+    def _selection_ok(self):
+        found = selected_tooling_sources()
+        return len(found) == 1 and _holds_solid(found[0])
+
+    def _panel(self):
+        return SideActionsPanel()
+
+
+class _MouldBaseCommand(_MoldCommand):
+    pixmap = "Surface_MouldBase"
+    menu = "Mould base"
+    tip = "Build a mould base around the selected core and cavity: plates, guide pillars and bushes, return pins and ejector pins"
+    status = "Create a mould base feature from the selected core and cavity"
+
+    def _selection_ok(self):
+        found = selected_tooling_sources()
+        return len(found) == 1 and len(getattr(found[0], "Shape", Part.Shape()).Solids) == 2
+
+    def _panel(self):
+        return MouldBasePanel()
+
+
 COMMANDS = (
     ("Surface_MoldAnalysis", _AnalysisCommand),
     ("Surface_PartingSurface", _PartingSurfaceCommand),
     ("Surface_Shutoffs", _ShutoffsCommand),
     ("Surface_CoreCavity", _CoreCavityCommand),
+    ("Surface_SideActions", _SideActionsCommand),
+    ("Surface_MouldBase", _MouldBaseCommand),
 )
 
 

@@ -7,6 +7,7 @@ and ``MoldTooling`` calls on the shape as it is shown. Public sources: generic m
 draft, undercut and parting-line display; the Coin3D API documentation; FreeCAD's task dialog API.
 """
 
+import json
 import math
 import os
 import tempfile
@@ -18,9 +19,12 @@ import Part
 from PySide import QtGui, QtWidgets
 
 import MoldAnalysis as MA
+import MoldBase as MB
 import MoldGui
+import MoldSideAction as MS
 import MoldTooling as MT
 import SurfaceAnalysisGui as SG
+from SurfaceTests.TestMoldSideAction import _hook
 from SurfaceTests.TestMoldTooling import _bore_cup, _holed, _icup, _sideways_cylinder
 from SurfaceTests.TestSurfaceAnalysisGui import _child, _colors, _points, _pump
 
@@ -241,7 +245,7 @@ def _rel(a, b):
     return abs(a - b) / abs(b)
 
 
-class TestMoldGuiCommands(_MoldGuiBase):
+class _CommandBase(_MoldGuiBase):
     @classmethod
     def setUpClass(cls):
         FreeCADGui.activateWorkbench("SurfaceWorkbench")
@@ -339,6 +343,8 @@ class TestMoldGuiCommands(_MoldGuiBase):
     def _names(self):
         return [o.Name for o in self.doc.Objects]
 
+
+class TestMoldGuiCommands(_CommandBase):
     # ---- commands
     def test_commands_exist_with_text_icon_and_placement(self):
         toolbar = [t for t in self.mw.findChildren(QtWidgets.QToolBar) if t.windowTitle() == "Mould tools"]
@@ -707,4 +713,409 @@ class TestMoldGuiCommands(_MoldGuiBase):
         self.doc.recompute()
         self.assertFalse([x.Name for x in self.doc.Objects if not x.isValid()])
         for n, vol in features.items():
+            self.assertLess(abs(self.doc.getObject(n).Shape.Volume - vol), 1e-9 * max(1.0, abs(vol)))
+
+
+# --------------------------------------------------------------------------- slice 4c
+
+NEW_COMMAND_TEXT = {"Surface_SideActions": "Side actions", "Surface_MouldBase": "Mould base"}
+
+
+def _f32(v):
+    """A pick coordinate rounded to float32, as a pick in a 3D view gives it."""
+    import struct
+
+    return struct.unpack("f", struct.pack("f", v))[0]
+
+
+class TestMoldGuiSideActionsAndBase(_CommandBase):
+    def _open(self, command, items):
+        self._select(items)
+        FreeCADGui.runCommand(command)
+        _pump()
+        self.assertTrue(FreeCADGui.Control.activeDialog())
+
+    def corecavity(self, shape=None, nested=False):
+        """A core and cavity feature (recomputed) and its container (None at the root)."""
+        if nested:
+            part, src = self.nested(shape if shape is not None else _icup(), "CupN")
+        else:
+            part, src = None, self.obj(shape if shape is not None else _icup(), "CupR")
+        f = MT.makeCoreCavity(self.doc, src, Z, 10.0)
+        if part is not None:
+            part.addObject(f)
+        self.doc.recompute()
+        _pump()
+        self.assertTrue(f.isValid())
+        return f, part, src
+
+    def _combo_items(self, name):
+        box = self._w(name)
+        return [box.itemData(i) for i in range(box.count())]
+
+    def _expected_base(self, f, **kw):
+        core, cavity = f.Shape.Solids
+        return MB.mould_base(core, cavity, FreeCAD.Vector(f.Pull), **kw)
+
+    # ---- commands
+    def test_new_commands_exist_with_text_icon_and_placement_after_core_and_cavity(self):
+        toolbar = [t for t in self.mw.findChildren(QtWidgets.QToolBar) if t.windowTitle() == "Mould tools"][0]
+        menu = [m for m in self.mw.findChildren(QtWidgets.QMenu) if m.title().replace("&", "") == "Mould"][0]
+        for container in (toolbar, menu):
+            names = [a.objectName() for a in container.actions()]
+            self.assertEqual(names[names.index("Surface_CoreCavity") + 1:][:2], ["Surface_SideActions", "Surface_MouldBase"])
+        for name, text in NEW_COMMAND_TEXT.items():
+            a = [x for x in self.mw.findChildren(QtGui.QAction) if x.objectName() == name][0]
+            self.assertEqual(a.text().replace("&", ""), text)
+            self.assertTrue(a.toolTip().strip() and a.statusTip().strip(), name)
+            self.assertFalse(a.icon().isNull(), name)
+            self.assertEqual(a.shortcut().toString(), "")
+
+    def test_active_matrix_in_six_contexts(self):
+        names = list(NEW_COMMAND_TEXT)
+        FreeCADGui.Selection.clearSelection()
+        _pump()
+        self.assertEqual([self._active(n) for n in names], [False, False])  # empty selection
+        a = self.obj(_icup(), "A")
+        b = self.obj(_holed([(3, 15, 15)]), "B")
+        self._select([(a, "")])
+        self.assertEqual([self._active(n) for n in names], [True, False])  # one single-solid part
+        self._select([(a, ""), (b, "")])
+        self.assertEqual([self._active(n) for n in names], [False, False])  # two solid objects
+        f, _, _ = self.corecavity()
+        self._select([(f, "")])
+        self.assertEqual([self._active(n) for n in names], [True, True])  # a core and cavity feature
+        FreeCADGui.runCommand("Surface_MoldAnalysis")
+        _pump()
+        self.assertTrue(FreeCADGui.Control.activeDialog())
+        self.assertEqual([self._active(n) for n in names], [False, False])  # a task dialog is open
+
+    # ---- side actions panel
+    def test_side_actions_ok_at_the_root(self):
+        src = self.obj(_hook(), "Hook")
+        undo = list(self.doc.UndoNames)
+        self._open("Surface_SideActions", [(src, "")])
+        self.assertEqual(self._w("G17_SideSource").text(), "Hook")
+        self._set_pull("G17_SidePull", "+Z")
+        self._spin("G17_SideClearance", 2.5)
+        self._ok()
+        self.assertFalse(FreeCADGui.Control.activeDialog())
+        made = [o for o in self.doc.Objects if o.Name.startswith("SideActions")]
+        self.assertEqual(len(made), 1)
+        f = made[0]
+        self.assertIsNone(f.getParentGeoFeatureGroup())
+        self.assertEqual(self.doc.UndoNames[0], "Side actions")
+        self.assertEqual(len(self.doc.UndoNames), len(undo) + 1)
+        self.assertLess((FreeCAD.Vector(f.Pull) - Z).Length, 1e-9)
+        direct = json.loads(json.dumps(MS._jsonable(MS.side_actions(src.Shape, Z, clearance=2.5))))
+        self.assertEqual(json.loads(f.Report), direct)
+        self.assertGreater(len(f.Shape.childShapes()), 0)
+        self.assertIsNotNone(f.ViewObject.Proxy)
+        self.assertTrue(f.ViewObject.Visibility)
+        self.assertEqual(f.ViewObject.Transparency, 50)
+        self.assertTrue(src.ViewObject.Visibility)
+
+    def test_side_actions_nested_pull_is_turned_into_the_container_frame(self):
+        part, src = self.nested(_hook(), "HookN")
+        self._open("Surface_SideActions", [(part, "HookN.")])
+        self._set_pull("G17_SidePull", "-X")
+        self._ok()
+        f = self.doc.getObject("SideActions")
+        self.assertIsNotNone(f)
+        self.assertIs(f.getParentGeoFeatureGroup(), part)
+        local = FreeCAD.Rotation(Z, -90).multVec(V(-1, 0, 0))
+        self.assertLess((FreeCAD.Vector(f.Pull) - local).Length, 1e-9)
+        direct = json.loads(json.dumps(MS._jsonable(MS.side_actions(src.Shape, local, clearance=1.0))))
+        self.assertEqual(json.loads(f.Report), direct)
+
+    def test_side_actions_cancel_and_failing_ok_leave_nothing(self):
+        src = self.obj(_hook(), "Hook")
+        names, undo = self._names(), list(self.doc.UndoNames)
+        self._open("Surface_SideActions", [(src, "")])
+        self._button("Cancel").click()
+        _pump(8)
+        self.assertEqual((names, undo), (self._names(), list(self.doc.UndoNames)))
+        face = self.obj(Part.makePlane(5, 5), "Plane")
+        names, undo = self._names(), list(self.doc.UndoNames)
+        import MoldCommands as MC
+
+        FreeCADGui.Control.showDialog(MC.SideActionsPanel(face))
+        _pump()
+        self._ok()
+        self.assertTrue(FreeCADGui.Control.activeDialog())  # the panel stays open
+        self.assertTrue(self._w("G17_SideStatus").text().strip())
+        self.assertEqual((names, undo), (self._names(), list(self.doc.UndoNames)))
+
+    # ---- mould base panel
+    def test_mould_base_panel_defaults_and_pillar_combo(self):
+        f, _, _ = self.corecavity()
+        self._open("Surface_MouldBase", [(f, "")])
+        self.assertEqual(self._w("G17_BasePullValue").text(), "0.000, 0.000, 1.000")
+        core, cavity = f.Shape.Solids
+        plates = [self._w("G17_BasePlate").itemText(i) for i in range(self._w("G17_BasePlate").count())]
+        self.assertEqual(plates, ["Automatic"] + [str(n) for n in MB.PLATE_SIZES])
+        self.assertTrue(self._w("G17_BaseAutoStroke").isChecked())
+        self.assertFalse(self._w("G17_BaseStroke").isEnabled())
+        self.assertEqual(self._combo_items("G17_BaseReturnD").count(10.0), 1)
+        self.assertEqual(self._w("G17_BaseReturnD").currentData(), 10.0)
+        self.assertEqual(self._w("G17_BaseEjectorD").currentData(), 4.0)
+        want = MB.fitting_pillar_sizes(core, cavity, Z, plate_size=None, stroke=None, ejector_d=4.0, return_d=10.0)
+        self.assertEqual(self._combo_items("G17_BasePillar"), [float(d) for d in want])
+        self.assertEqual(self._w("G17_BasePillar").currentData(), 20.0)
+        res = MB.mould_base(core, cavity, Z, pillar_d=20)
+        self.assertEqual(self._w("G17_BaseStatus").text(), "Builds: plate %g mm, stroke %g mm, 0 ejector pins" % (res["plate_size"], res["stroke"]))
+
+    def test_mould_base_pillar_combo_follows_plate_and_stroke(self):
+        f, _, _ = self.corecavity()
+        core, cavity = f.Shape.Solids
+        self._open("Surface_MouldBase", [(f, "")])
+        for plate in MB.PLATE_SIZES:
+            box = self._w("G17_BasePlate")
+            box.setCurrentIndex(box.findData(float(plate)))
+            _pump()
+            want = MB.fitting_pillar_sizes(core, cavity, Z, plate_size=float(plate), stroke=None, ejector_d=4.0, return_d=10.0)
+            self.assertEqual(self._combo_items("G17_BasePillar"), [float(d) for d in want], plate)
+        self._w("G17_BaseAutoStroke").setChecked(False)
+        _pump()
+        self.assertTrue(self._w("G17_BaseStroke").isEnabled())
+        self._spin("G17_BaseStroke", 40.0)
+        self.assertIn("stroke 40 mm", self._w("G17_BaseStatus").text())
+        want = MB.fitting_pillar_sizes(core, cavity, Z, plate_size=float(MB.PLATE_SIZES[-1]), stroke=40.0, ejector_d=4.0, return_d=10.0)
+        self.assertEqual(self._combo_items("G17_BasePillar"), [float(d) for d in want])
+
+    def test_mould_base_ok_equals_direct_build_and_is_one_step(self):
+        f, _, _ = self.corecavity()
+        undo = list(self.doc.UndoNames)
+        self._open("Surface_MouldBase", [(f, "")])
+        self._w("G17_BaseAutoStroke").setChecked(False)
+        _pump()
+        self._spin("G17_BaseStroke", 40.0)
+        self._ok()
+        self.assertFalse(FreeCADGui.Control.activeDialog())
+        made = [o for o in self.doc.Objects if o.Name.startswith("MouldBase")]
+        self.assertEqual(len(made), 1)
+        base = made[0]
+        self.assertEqual(self.doc.UndoNames[0], "Mould base")
+        self.assertEqual(len(self.doc.UndoNames), len(undo) + 1)
+        core, cavity = f.Shape.Solids
+        res = MB.mould_base(core, cavity, Z, pillar_d=20, stroke=40.0)
+        want = Part.makeCompound(MB._flat(res))
+        self.assertEqual(len(base.Shape.Solids), len(want.Solids))
+        for a, b in zip(base.Shape.Solids, want.Solids):
+            self.assertLess(abs(a.Volume - b.Volume), 1e-12 * max(1.0, abs(b.Volume)))
+        self.assertAlmostEqual(json.loads(base.Report)["stroke"], 40.0, delta=1e-9)
+        self.assertIsNotNone(base.ViewObject.Proxy)
+        self.assertTrue(base.ViewObject.Visibility)
+        self.assertEqual(base.ViewObject.Transparency, 0)
+        self.assertTrue(f.ViewObject.Visibility)
+
+    def test_mould_base_picked_points_are_projected_and_listed(self):
+        f, _, src = self.corecavity()
+        core, _ = f.Shape.Solids
+        self._open("Surface_MouldBase", [(f, "")])
+        FreeCADGui.Selection.clearSelection()
+        picks = [(15 + 8, 15, 40.0), (15 - 8, 15, 30.0), (15, 15 + 8, 22.0), (15, 15 - 8, 45.0)]
+        for i, (x, y, z) in enumerate(picks):  # one face each: a pick is one point per sub-element
+            FreeCADGui.Selection.addSelection(self.doc.Name, "CupR", "Face%d" % (i + 1), _f32(x), _f32(y), _f32(z))
+        _pump()
+        self._w("G17_BaseAddPicked").click()
+        _pump()
+        panel_points = self._w("G17_BasePoints")
+        self.assertEqual(panel_points.count(), 4)
+        for i, (x, y, z) in enumerate(picks):
+            want = MB.project_to_core(core, Z, V(_f32(x), _f32(y), _f32(z)))
+            got = [float(t) for t in panel_points.item(i).text().split(",")]
+            for a, b in zip(got, (want.x, want.y, want.z)):
+                self.assertAlmostEqual(a, b, delta=6e-4)  # the list shows %.3f
+        self.assertEqual(self._w("G17_BaseStatus").text().split(",")[-1].strip(), "4 ejector pins")
+        # a pick beside the core is skipped and says so
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(self.doc.Name, "CupR", "Face5", 90.0, 90.0, 30.0)
+        _pump()
+        self._w("G17_BaseAddPicked").click()
+        _pump()
+        self.assertEqual(panel_points.count(), 4)
+        self.assertEqual(self._w("G17_BaseStatus").text(), "A picked point misses the core")
+        panel_points.item(0).setSelected(True)
+        self._w("G17_BaseRemove").click()
+        _pump()
+        self.assertEqual(panel_points.count(), 3)
+        self.assertTrue(self._w("G17_BaseStatus").text().endswith("3 ejector pins"))
+        self._w("G17_BaseClear").click()
+        _pump()
+        self.assertEqual(panel_points.count(), 0)
+        self.assertTrue(self._w("G17_BaseStatus").text().endswith("0 ejector pins"))
+
+    def test_mould_base_nested_ejector_tips_sit_at_the_global_points(self):
+        f, part, src = self.corecavity(nested=True)
+        core, _ = f.Shape.Solids
+        self._open("Surface_MouldBase", [(f, "")])
+        pl = part.Placement
+        local_picks = [V(15 + 8, 15, 40.0), V(15 - 8, 15, 30.0)]
+        FreeCADGui.Selection.clearSelection()
+        for i, q in enumerate(local_picks):
+            g = pl.multVec(q)
+            FreeCADGui.Selection.addSelection(self.doc.Name, "Holder", "CupN.Face%d" % (i + 1), _f32(g.x), _f32(g.y), _f32(g.z))
+        _pump()
+        self._w("G17_BaseAddPicked").click()
+        _pump()
+        self.assertEqual(self._w("G17_BasePoints").count(), 2)
+        self._ok()
+        base = self.doc.getObject("MouldBase")
+        self.assertIsNotNone(base)
+        self.assertIs(base.getParentGeoFeatureGroup(), part)
+        self.assertEqual(len(base.EjectorPoints), 2)
+        for q, got in zip(local_picks, base.EjectorPoints):
+            want = MB.project_to_core(core, Z, V(_f32(q.x), _f32(q.y), q.z))
+            self.assertLess((V(got) - want).Length, 1e-4)  # global float32 picks turned back into the frame
+
+    def test_mould_base_with_no_fitting_pillar_refuses_ok(self):
+        big = Part.makeBox(100, 100, 20)
+        f, _, _ = self.corecavity(big)
+        self._open("Surface_MouldBase", [(f, "")])
+        box = self._w("G17_BasePlate")
+        box.setCurrentIndex(box.findData(float(MB.PLATE_SIZES[1])))
+        _pump()
+        self.assertEqual(self._w("G17_BasePillar").count(), 0)
+        self.assertTrue(self._w("G17_BaseStatus").text().startswith("No guide pillar size fits: "))
+        names, undo = self._names(), list(self.doc.UndoNames)
+        self._ok()
+        self.assertTrue(FreeCADGui.Control.activeDialog())
+        self.assertEqual((names, undo), (self._names(), list(self.doc.UndoNames)))
+
+    def test_mould_base_failing_ok_with_a_sloped_point_leaves_nothing(self):
+        f, _, _ = self.corecavity()
+        self._open("Surface_MouldBase", [(f, "")])
+        FreeCADGui.Selection.clearSelection()
+        FreeCADGui.Selection.addSelection(self.doc.Name, "CupR", "Face1", _f32(15 + 12.3), 15.0, 40.0)  # over the core's sloped side
+        _pump()
+        self._w("G17_BaseAddPicked").click()
+        _pump()
+        self.assertEqual(self._w("G17_BasePoints").count(), 1)
+        message = self._w("G17_BaseStatus").text()
+        self.assertTrue(message.startswith("ejector_points:"), message)
+        names, undo = self._names(), list(self.doc.UndoNames)
+        self._ok()
+        self.assertTrue(FreeCADGui.Control.activeDialog())
+        self.assertEqual(self._w("G17_BaseStatus").text(), message)
+        self.assertEqual((names, undo), (self._names(), list(self.doc.UndoNames)))
+
+    def test_mould_base_cancel_creates_nothing(self):
+        f, _, _ = self.corecavity()
+        names, undo = self._names(), list(self.doc.UndoNames)
+        self._open("Surface_MouldBase", [(f, "")])
+        self._button("Cancel").click()
+        _pump(8)
+        self.assertEqual((names, undo), (self._names(), list(self.doc.UndoNames)))
+
+    def test_new_panels_label_every_input(self):
+        src = self.obj(_hook(), "Hook")
+        self._open("Surface_SideActions", [(src, "")])
+        for name in ("G17_SidePull", "G17_SideClearance"):
+            self.assertTrue(self._w(name + "_Label").text().strip())
+            self.assertIs(self._w(name + "_Label").buddy(), self._w(name))
+        self.assertEqual([self._w("G17_SidePull").itemText(i) for i in range(6)], ["+X", "-X", "+Y", "-Y", "+Z", "-Z"])
+        self._close()
+        f, _, _ = self.corecavity()
+        self._open("Surface_MouldBase", [(f, "")])
+        for name in ("G17_BasePullValue", "G17_BasePlate", "G17_BaseStroke", "G17_BaseReturnD", "G17_BaseEjectorD", "G17_BasePillar", "G17_BasePoints"):
+            self.assertTrue(self._w(name + "_Label").text().strip(), name)
+            self.assertIs(self._w(name + "_Label").buddy(), self._w(name), name)
+
+    # ---- R145: gaps shown by mutants
+    def _add_picks(self, picks):
+        FreeCADGui.Selection.clearSelection()
+        for i, (x, y, z) in enumerate(picks):
+            FreeCADGui.Selection.addSelection(self.doc.Name, "CupR", "Face%d" % (i + 1), _f32(x), _f32(y), _f32(z))
+        _pump()
+        self._w("G17_BaseAddPicked").click()
+        _pump()
+
+    def test_mould_base_selector_pull_is_turned_for_a_source_without_pull(self):
+        f, _, _ = self.corecavity()
+        part = self.doc.addObject("App::Part", "Tilted")
+        part.Placement = FreeCAD.Placement(V(0, 0, 0), FreeCAD.Rotation(V(1, 0, 0), 90))
+        src = self.doc.addObject("Part::Feature", "TwoSolids")  # no Pull property: the selector shows
+        src.Shape = f.Shape.copy()
+        part.addObject(src)
+        self.doc.recompute()
+        _pump()
+        self.assertFalse(hasattr(src, "Pull"))
+        self._open("Surface_MouldBase", [(part, "TwoSolids.")])
+        self.assertIsNotNone(self.mw.findChild(QtWidgets.QComboBox, "G17_BasePull"))
+        self._set_pull("G17_BasePull", "-Y")
+        self.assertGreater(self._w("G17_BasePillar").count(), 0)
+        self._ok()
+        base = self.doc.getObject("MouldBase")
+        self.assertIsNotNone(base)
+        self.assertIs(base.getParentGeoFeatureGroup(), part)
+        self.assertLess((FreeCAD.Vector(base.Pull) - Z).Length, 1e-9)
+
+    def test_mould_base_pillar_choice_is_kept_when_still_offered(self):
+        f, _, _ = self.corecavity()
+        core, cavity = f.Shape.Solids
+        base = dict(stroke=None, ejector_d=4.0, return_d=10.0)
+        auto = MB.fitting_pillar_sizes(core, cavity, Z, plate_size=None, **base)
+        other = MB.fitting_pillar_sizes(core, cavity, Z, plate_size=float(MB.PLATE_SIZES[4]), **base)
+        both = [d for d in auto if d in other and d != 20]
+        self.assertTrue(both, (auto, other))
+        keep = float(max(both))
+        self._open("Surface_MouldBase", [(f, "")])
+        box = self._w("G17_BasePillar")
+        box.setCurrentIndex(box.findData(keep))
+        _pump()
+        self.assertEqual(box.currentData(), keep)
+        plate = self._w("G17_BasePlate")
+        plate.setCurrentIndex(plate.findData(float(MB.PLATE_SIZES[4])))
+        _pump()
+        self.assertEqual(self._w("G17_BasePillar").currentData(), keep)
+
+    def test_mould_base_remove_takes_exactly_the_selected_rows(self):
+        f, _, _ = self.corecavity()
+        self._open("Surface_MouldBase", [(f, "")])
+        self._add_picks([(15 + 8, 15, 40.0), (15 - 8, 15, 30.0), (15, 15 + 8, 22.0), (15, 15 - 8, 45.0)])
+        lst = self._w("G17_BasePoints")
+        texts = [lst.item(i).text() for i in range(4)]
+        self.assertEqual(len(texts), 4)
+        lst.item(0).setSelected(True)
+        lst.item(2).setSelected(True)
+        self._w("G17_BaseRemove").click()
+        _pump()
+        self.assertEqual([lst.item(i).text() for i in range(lst.count())], [texts[1], texts[3]])
+        self.assertTrue(self._w("G17_BaseStatus").text().endswith("2 ejector pins"))
+
+    def test_mould_base_status_says_pin_for_one_ejector_point(self):
+        f, _, _ = self.corecavity()
+        self._open("Surface_MouldBase", [(f, "")])
+        self.assertTrue(self._w("G17_BaseStatus").text().endswith("0 ejector pins"))
+        self._add_picks([(15 + 8, 15, 40.0)])
+        self.assertEqual(self._w("G17_BasePoints").count(), 1)
+        self.assertTrue(self._w("G17_BaseStatus").text().endswith(", 1 ejector pin"), self._w("G17_BaseStatus").text())
+
+    def test_both_features_persist_through_save_and_reopen(self):
+        part, hook = self.nested(_hook(), "HookN")
+        f, part2, _ = self.corecavity(nested=False)
+        self._open("Surface_SideActions", [(part, "HookN.")])
+        self._ok()
+        self._open("Surface_MouldBase", [(f, "")])
+        self._ok()
+        path = os.path.join(tempfile.mkdtemp(), "g17c.FCStd")
+        self.doc.saveAs(path)
+        vols = {n: self.doc.getObject(n).Shape.Volume for n in ("SideActions", "MouldBase")}
+        FreeCADGui.Selection.clearSelection()
+        SG.clear(self.view)
+        FreeCAD.closeDocument(self.doc.Name)
+        self.doc = FreeCAD.openDocument(path)
+        FreeCADGui.ActiveDocument = FreeCADGui.getDocument(self.doc.Name)
+        _pump()
+        self.view = FreeCADGui.ActiveDocument.ActiveView
+        self.ufs = SG._find_selection_node(self.view)
+        self.base_children = self.ufs.getNumChildren()
+        for n, vol in vols.items():
+            o = self.doc.getObject(n)
+            self.assertIsNotNone(o.ViewObject.Proxy, n)
+            self.assertTrue(o.ViewObject.Visibility)
+        self.doc.recompute()
+        self.assertFalse([x.Name for x in self.doc.Objects if not x.isValid()])
+        for n, vol in vols.items():
             self.assertLess(abs(self.doc.getObject(n).Shape.Volume - vol), 1e-9 * max(1.0, abs(vol)))

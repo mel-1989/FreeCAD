@@ -433,7 +433,9 @@ def makeSideActions(source, pull, clearance=1.0, doc=None):
     """Add a side-action feature for the object ``source`` and return it (not yet recomputed).
 
     The shape is a compound of the group faces of every ``external`` and
-    ``external_split`` group swept along each of its directions by ``travel``.
+    ``external_split`` group swept along each of its directions by ``travel``. The feature goes into the
+    source's container (the document root when there is none) and is built from ``source.Shape`` in that
+    container's frame, so ``pull`` is read in that frame.
     """
     p = _unit(pull)
     _check_clearance(clearance)
@@ -444,4 +446,14 @@ def makeSideActions(source, pull, clearance=1.0, doc=None):
     obj.Source = source
     obj.Pull = p
     obj.Clearance = float(clearance)
+    container = source.getParentGeoFeatureGroup() if hasattr(source, "getParentGeoFeatureGroup") else None
+    if container is not None:
+        container.addObject(obj)
+    if FreeCAD.GuiUp:
+        try:
+            import MoldGui
+
+            MoldGui.ViewProviderMoldSideActions(obj.ViewObject)
+        except Exception as exc:
+            FreeCAD.Console.PrintWarning(f"MoldSideAction: no view provider attached to {obj.Name}: {exc}\n")
     return obj

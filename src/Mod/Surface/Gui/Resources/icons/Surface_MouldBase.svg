@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="64px" height="64px" viewBox="0 0 64 64">
+  <title>Surface_MouldBase</title>
+  <path d="M 6,6 L 58,6 L 58,14 L 6,14 Z" style="fill:#aab0bd;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 6,16 L 58,16 L 58,28 L 6,28 Z" style="fill:#e8eaee;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 6,30 L 58,30 L 58,42 L 6,42 Z" style="fill:#e8eaee;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 6,44 L 14,44 L 14,58 L 6,58 Z M 50,44 L 58,44 L 58,58 L 50,58 Z" style="fill:#aab0bd;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 4,60 L 60,60" style="fill:none;stroke:#1f2430;stroke-width:2" />
+  <path d="M 20,22 L 20,48 M 44,22 L 44,48" style="fill:none;stroke:#0066ff;stroke-width:2" />
+</svg>

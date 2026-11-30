@@ -390,6 +390,47 @@ class TestMoldSideAction(unittest.TestCase):
         finally:
             FreeCAD.closeDocument(doc.Name)
 
+    def test_feature_goes_into_the_source_container(self):
+        doc = FreeCAD.newDocument("SideActionNested")
+        try:
+            part = doc.addObject("App::Part", "Holder")
+            part.Placement = FreeCAD.Placement(V(100, 0, 0), FreeCAD.Rotation(Z, 90))
+            src = doc.addObject("Part::Feature", "Src")
+            src.Shape = _hook()
+            part.addObject(src)
+            f = MS.makeSideActions(src, Z, clearance=2.0)
+            self.assertIs(f.getParentGeoFeatureGroup(), part)
+            doc.recompute()
+            self.assertTrue(f.isValid())
+            expect = MS.side_actions(src.Shape, Z, clearance=2.0)
+            self.assertEqual(json.loads(f.Report)["count"], expect["count"])
+            self.assertGreater(len(f.Shape.childShapes()), 0)
+            root = doc.addObject("Part::Feature", "RootSrc")
+            root.Shape = _hook()
+            g = MS.makeSideActions(root, Z)
+            self.assertIsNone(g.getParentGeoFeatureGroup())
+        finally:
+            FreeCAD.closeDocument(doc.Name)
+
+    def test_feature_in_a_body_source_goes_to_the_body_container(self):
+        doc = FreeCAD.newDocument("SideActionBody")
+        try:
+            part = doc.addObject("App::Part", "Holder")
+            body = doc.addObject("PartDesign::Body", "Body")
+            part.addObject(body)
+            sk = body.newObject("Sketcher::SketchObject", "Sketch")
+            for a, b in ((V(0, 0, 0), V(10, 0, 0)), (V(10, 0, 0), V(10, 10, 0)), (V(10, 10, 0), V(0, 10, 0)), (V(0, 10, 0), V(0, 0, 0))):
+                sk.addGeometry(Part.LineSegment(a, b))
+            pad = body.newObject("PartDesign::Pad", "Pad")
+            pad.Profile = sk
+            pad.Length = 5
+            doc.recompute()
+            f = MS.makeSideActions(body, Z)
+            self.assertIs(f.getParentGeoFeatureGroup(), part)
+            self.assertNotIn(f, body.Group)
+        finally:
+            FreeCAD.closeDocument(doc.Name)
+
     def test_feature_survives_save_and_reopen(self):
         doc = FreeCAD.newDocument("SideActionSave")
         tmp = tempfile.mkdtemp()
