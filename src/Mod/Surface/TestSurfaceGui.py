@@ -10,3 +10,4 @@ from SurfaceTests.TestBlendSurfaceGui import TestBlendSurfaceGui  # noqa: F401
 from SurfaceTests.TestPoleEditGui import TestPoleEditGui  # noqa: F401
 from SurfaceTests.TestPoleEditDragGui import TestPoleEditDragGui, TestPoleEditDragTallViewGui, TestPoleEditTwoViewsGui  # noqa: F401
 from SurfaceTests.TestMatchSurfaceGui import TestMatchSurfaceGui  # noqa: F401
+from SurfaceTests.TestMoldGui import TestMoldGuiOverlays  # noqa: F401
