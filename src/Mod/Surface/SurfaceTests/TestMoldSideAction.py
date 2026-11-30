@@ -191,6 +191,43 @@ class TestMoldSideAction(unittest.TestCase):
         self.assertLess((g["directions"][0] - V(1, 0, 0)).Length, 1e-6)
         self.assertAlmostEqual(g["extent"], 4.0, delta=0.01)
 
+    # -- lifter and tie-break corners (R143: each pins one product mutant) ----
+
+    def test_groove_cup_upside_down_is_still_internal(self):
+        part = _groove_cup().rotated(V(0, 0, 10), V(1, 0, 0), 180)
+        g = self._only(part)
+        self.assertEqual(g["kind"], "internal")
+        self.assertAlmostEqual(g["extent"], 1.0, delta=0.01)
+        self.assertGreater(len(g["directions"]), 0)
+
+    def test_groove_with_thin_wall_left_needs_the_longer_lift(self):
+        part = _cup().cut(Part.makeBox(28, 28, 3, V(0.2, 0.2, 10)))
+        g = self._only(part)
+        self.assertEqual(g["kind"], "internal")
+        self.assertAlmostEqual(g["extent"], 2.0, delta=0.01)
+
+    def test_corner_notch_picks_the_smaller_extent_not_the_first_free(self):
+        g = self._only(_cup().cut(Part.makeBox(11, 5, 6, V(-1, -1, 8))))
+        self.assertEqual(g["kind"], "external")
+        self.assertLess((g["directions"][0] - V(0, -1, 0)).Length, 1e-6)
+        self.assertAlmostEqual(g["extent"], 4.0, delta=0.01)
+        self.assertTrue(any((d - V(-1, 0, 0)).Length < 1e-6 for d in g["free"]))
+
+    def test_sample_stride_keeps_every_group_sampled(self):
+        g = self._only(_groove_cup(), nu=7)
+        self.assertEqual(g["kind"], "internal")
+        self.assertAlmostEqual(g["extent"], 1.0, delta=0.01)
+        self.assertGreater(g["samples"], 100)
+
+    def test_n_dirs_sets_the_candidate_fan(self):
+        for n in (10, 24):
+            g = self._only(_shaft_groove(), n_dirs=n)
+            self.assertEqual(g["kind"], "external_split")
+            step = 360.0 / n
+            for d in g["directions"]:
+                k = _angle(d) / step
+                self.assertAlmostEqual(k, round(k), delta=1e-6, msg="n_dirs=%d angle %g" % (n, _angle(d)))
+
     # -- derived candidates -------------------------------------------------
 
     def test_turned_bore_needs_the_derived_direction(self):
