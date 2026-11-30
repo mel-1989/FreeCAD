@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="64px" height="64px" viewBox="0 0 64 64">
+  <title>Surface_MoldAnalysis</title>
+  <path d="M 10,56 L 54,56 L 46,10 L 18,10 Z" style="fill:#e8eaee;stroke:#1f2430;stroke-width:2;stroke-linejoin:round" />
+  <path d="M 18,10 L 46,10 L 47.5,19 L 16.5,19 Z" style="fill:#00aa00;stroke:#1f2430;stroke-width:1.5;stroke-linejoin:round" />
+  <path d="M 13,38 L 51,38 L 54,56 L 10,56 Z" style="fill:#9900cc;stroke:#1f2430;stroke-width:1.5;stroke-linejoin:round" />
+  <path d="M 14.5,28 L 49.5,28" style="fill:none;stroke:#0066ff;stroke-width:3;stroke-linecap:round" />
+  <path d="M 32,62 L 32,44" style="fill:none;stroke:#1f2430;stroke-width:2;stroke-dasharray:4,3" />
+</svg>

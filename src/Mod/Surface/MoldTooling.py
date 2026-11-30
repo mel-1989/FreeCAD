@@ -686,6 +686,13 @@ def _make(doc, cls, part, pull, margin, name):
     obj.Source = part
     obj.Pull = FreeCAD.Vector(pull)
     obj.Margin = margin
+    if FreeCAD.GuiUp:
+        try:
+            import MoldGui
+
+            MoldGui.ViewProviderMoldTooling(obj.ViewObject)
+        except Exception:
+            pass
     return obj
 
 

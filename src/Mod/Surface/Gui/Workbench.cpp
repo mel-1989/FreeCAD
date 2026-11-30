@@ -68,6 +68,14 @@ Gui::MenuItem* Workbench::setupMenuBar() const
               << "Surface_CurvatureComb"
               << "Surface_ClearAnalysis";
     *surface << analysis;
+
+    Gui::MenuItem* mould = new Gui::MenuItem;
+    mould->setCommand("Mould");
+    *mould << "Surface_MoldAnalysis"
+           << "Surface_PartingSurface"
+           << "Surface_Shutoffs"
+           << "Surface_CoreCavity";
+    *surface << mould;
     /*
      *surface << "Surface_Cut";
      */
@@ -104,6 +112,13 @@ Gui::ToolBarItem* Workbench::setupToolBars() const
               << "Surface_IsophoteAnalysis"
               << "Surface_CurvatureComb"
               << "Surface_ClearAnalysis";
+
+    Gui::ToolBarItem* mould = new Gui::ToolBarItem(root);
+    mould->setCommand("Mould tools");
+    *mould << "Surface_MoldAnalysis"
+           << "Surface_PartingSurface"
+           << "Surface_Shutoffs"
+           << "Surface_CoreCavity";
 
     return root;
 }

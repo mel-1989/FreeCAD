@@ -45,7 +45,7 @@ set(Surface_TestScripts
 )
 
 if(BUILD_GUI)
-    list (APPEND Surface_Scripts InitGui.py SurfaceAnalysisGui.py MoldGui.py SurfaceAnalysisCommands.py SurfaceGordonCommands.py SurfaceTwoRailCommands.py SurfaceBlendSurfaceCommands.py SurfacePoleEditCommands.py SurfaceMatchCommands.py TestSurfaceGui.py)
+    list (APPEND Surface_Scripts InitGui.py SurfaceAnalysisGui.py MoldGui.py MoldCommands.py SurfaceAnalysisCommands.py SurfaceGordonCommands.py SurfaceTwoRailCommands.py SurfaceBlendSurfaceCommands.py SurfacePoleEditCommands.py SurfaceMatchCommands.py TestSurfaceGui.py)
 endif(BUILD_GUI)
 
 add_custom_target(SurfaceScripts ALL
