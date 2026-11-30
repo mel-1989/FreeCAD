@@ -449,6 +449,118 @@ class TestMoldGuiCommands(_MoldGuiBase):
         self.assertGreater(min(p[0] for p in _points(node)), 60.0)  # drawn where the part is shown (x 70 to 100)
 
     # ---- tooling panels
+    # ---- picks inside a PartDesign Body (R142)
+    def _body(self, in_part):
+        """A Body of a 20 x 20 x 10 Pad and then a 6 x 6 through Pocket (the Tip), with a non-identity Placement,
+        at the document root or inside an App::Part at (100, 0, 0) turned 90 degrees about Z."""
+        import Sketcher
+
+        part = None
+        if in_part:
+            part = self.doc.addObject("App::Part", "Holder")
+            part.Placement = FreeCAD.Placement(V(100, 0, 0), FreeCAD.Rotation(Z, 90))
+        body = self.doc.addObject("PartDesign::Body", "Body")
+        if part is not None:
+            part.addObject(body)
+        body.Placement = FreeCAD.Placement(V(7, -3, 2), FreeCAD.Rotation(Z, 30))
+        xy = [o for o in body.Origin.OriginFeatures if o.Role == "XY_Plane"][0]
+
+        def sketch(name, lo, hi, z):
+            sk = body.newObject("Sketcher::SketchObject", name)
+            sk.AttachmentSupport = (xy, [""])
+            sk.MapMode = "FlatFace"
+            sk.AttachmentOffset = FreeCAD.Placement(V(0, 0, z), FreeCAD.Rotation())
+            pts = [V(lo, lo, 0), V(hi, lo, 0), V(hi, hi, 0), V(lo, hi, 0)]
+            for i in range(4):
+                sk.addGeometry(Part.LineSegment(pts[i], pts[(i + 1) % 4]))
+            for i in range(4):
+                sk.addConstraint(Sketcher.Constraint("Coincident", i, 2, (i + 1) % 4, 1))
+            return sk
+
+        pad = body.newObject("PartDesign::Pad", "Pad")
+        pad.Profile = sketch("PadSketch", -10, 10, 0)
+        pad.Length = 10
+        self.doc.recompute()
+        pocket = body.newObject("PartDesign::Pocket", "Pocket")
+        pocket.Profile = sketch("PocketSketch", -3, 3, 10)
+        pocket.Type = 1  # ThroughAll
+        self.doc.recompute()
+        _pump()
+        self.assertTrue(body.Shape.isValid() and body.Tip is pocket)
+        return part, body, pad, pocket
+
+    def _tool_feature(self, command, items):
+        """Run one tooling command on a selection with pull +Z and margin 10; return the one feature it made."""
+        self.doc.clearUndos()  # the undo stack is capped, so count the steps of this one command from empty
+        names = self._names()
+        self._open_tool(command, items, margin=10.0, pull="+Z")
+        self._ok()
+        self.assertFalse(FreeCADGui.Control.activeDialog(), self._w("G17_ToolStatus").text()
+                         if FreeCADGui.Control.activeDialog() else "")
+        new = [self.doc.getObject(n) for n in self._names() if n not in names]
+        self.assertEqual(len(new), 1, command)
+        self.assertEqual(list(self.doc.UndoNames), [TRANSACTION[command]], command)
+        return new[0]
+
+    def _assert_body_picks_agree(self, part, body, picks):
+        container = part
+        for command in ("Surface_PartingSurface", "Surface_Shutoffs", "Surface_CoreCavity"):
+            self.assertTrue(self._select_and_active(command, picks["body"]), command)
+            for label, items in picks.items():
+                self.assertTrue(self._select_and_active(command, items), (command, label))
+            group = list(body.Group)
+            made = {}
+            for label, items in picks.items():
+                f = self._tool_feature(command, items)
+                made[label] = f
+                self.assertEqual(f.Source, body, (command, label))
+                self.assertEqual(list(body.Group), group, (command, label))
+                self.assertNotIn(f, body.Group)
+                self.assertIs(f.getParentGeoFeatureGroup(), container, (command, label))
+                if container is None:
+                    self.assertIn(f, self.doc.RootObjects)
+            ref = SG.placed_shape(made["body"])
+            self.assertGreater(ref.Area, 0.0)
+            for label, f in made.items():
+                shape = SG.placed_shape(f)
+                self.assertLess(_rel(sum(x.Volume for x in shape.Solids) or 1.0, sum(x.Volume for x in ref.Solids) or 1.0), 1e-12)
+                self.assertLess(_rel(shape.Area, ref.Area), 1e-12, (command, label))
+                for attr in ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"):
+                    self.assertAlmostEqual(getattr(shape.BoundBox, attr), getattr(ref.BoundBox, attr), delta=1e-6)
+            if command == "Surface_CoreCavity":
+                self.assertEqual(len(ref.Solids), 2)
+            for f in made.values():
+                self.doc.removeObject(f.Name)
+            self.doc.recompute()
+
+    def _select_and_active(self, command, items):
+        self._select(items)
+        return self._active(command)
+
+    def test_face_pick_in_a_placed_body_in_a_placed_part(self):
+        part, body, pad, pocket = self._body(True)
+        self._assert_body_picks_agree(part, body, {
+            "body": [(part, "Body.")],
+            "tree": [(pad, "")],
+            "face": [(part, "Body.Pad.Face1")],
+            "two picks": [(part, "Body.Pad.Face1"), (part, "Body.Pocket.Face2")],
+        })
+
+    def test_non_tip_pick_in_a_placed_body_at_the_root(self):
+        part, body, pad, pocket = self._body(False)
+        self.assertIsNone(body.getParentGeoFeatureGroup())
+        self._assert_body_picks_agree(None, body, {
+            "body": [(body, "")],
+            "non-Tip": [(body, "Pad.")],
+            "face": [(body, "Pad.Face1")],
+            "tip tree": [(pocket, "")],
+        })
+        # an empty Body is refused: no solid, no command
+        empty = self.doc.addObject("PartDesign::Body", "Empty")
+        self.doc.recompute()
+        for command in ("Surface_PartingSurface", "Surface_Shutoffs", "Surface_CoreCavity"):
+            self.assertFalse(self._select_and_active(command, [(empty, "")]), command)
+
     def test_tooling_ok_creates_one_feature_in_one_transaction(self):
         o = self.obj(_holed([(3, 9, 9), (2, 21, 9), (1.5, 15, 21)]))
         for command, make in (
