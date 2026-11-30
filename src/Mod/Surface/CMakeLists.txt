@@ -13,6 +13,7 @@ set(Surface_Scripts
     MoldAnalysis.py
     MoldTooling.py
     MoldSideAction.py
+    MoldBase.py
     SurfaceGordon.py
     SurfaceTwoRail.py
     SurfaceBlendSurface.py
@@ -40,6 +41,7 @@ set(Surface_TestScripts
     SurfaceTests/TestMoldAnalysis.py
     SurfaceTests/TestMoldTooling.py
     SurfaceTests/TestMoldSideAction.py
+    SurfaceTests/TestMoldBase.py
     SurfaceTests/TestMoldGui.py
     SurfaceTests/TestSurfaceAnalysis.py
     SurfaceTests/TestSurfaceAnalysisCommands.py

@@ -27,6 +27,7 @@ from SurfaceTests.TestGordon import TestGordonApi, TestGordonUsable, TestGordonF
 from SurfaceTests.TestMoldAnalysis import TestMoldAnalysis
 from SurfaceTests.TestMoldTooling import TestMoldTooling
 from SurfaceTests.TestMoldSideAction import TestMoldSideAction
+from SurfaceTests.TestMoldBase import TestMoldBase
 from SurfaceTests.TestSurfaceAnalysis import TestSurfaceAnalysis
 from SurfaceTests.TestTwoRail import (
     TestTwoRailApi,
