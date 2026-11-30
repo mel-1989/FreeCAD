@@ -102,6 +102,13 @@ def _undrafted_cup():
     return Part.makeBox(30, 30, 20).cut(Part.makeBox(26, 26, 18, V(2, 2, 2)))
 
 
+def _drafted_ring():
+    """Outer cone R20 and an inner drafted hole R8, both narrowing up: two closed parting wires."""
+    outer = Part.makeCone(20, 20 - 20 * T3, 20)
+    hole = Part.makeCone(8 + T3, 8 - 21 * T3, 22, V(0, 0, -1))
+    return outer.cut(hole)
+
+
 def _sideways_cylinder():
     return Part.makeCylinder(5, 20, V(0, 0, 0), V(1, 0, 0))
 
@@ -134,8 +141,7 @@ def _identity(res, part, tol=1e-7):
 def _a_ruled_plain_cup_surface(shape, pull, loop=None, margin=10.0):
     """The probe's bad tool: a ruled surface between the plain 4-edge loop and a 4x scaled copy (not valid)."""
     loop = MT.parting_loop(shape, pull) if loop is None else loop
-    m = FreeCAD.Matrix(4, 0, 0, 15 * (1 - 4), 0, 4, 0, 15 * (1 - 4), 0, 0, 1, 0, 0, 0, 0, 1)
-    outer = Part.Wire([e.transformGeometry(m) for e in loop.Edges])
+    outer = MT._scaled_wire(loop, 4.0, 15.0, 15.0)
     return Part.makeRuledSurface(loop, outer)
 
 
@@ -513,3 +519,83 @@ class TestMoldTooling(unittest.TestCase):
         got = eval(line[5:])
         for a, b in zip(got, vols):
             self.assertLess(_rel(a, b), 1e-12)
+
+    # -- repair round R141 --------------------------------------------------
+
+    def test_loop_is_the_outer_of_two_closed_wires(self):
+        ring = _drafted_ring()
+        info = MA.parting_line(ring, Z)
+        self.assertGreaterEqual(sum(info["closed"]), 2)
+        w = MT.parting_loop(ring, Z)
+        self.assertAlmostEqual(w.Length, 2 * math.pi * 20, places=6)
+
+    def test_bad_inputs_raise_the_documented_errors(self):
+        part = _icup()
+        for bad in (V(float("nan"), 0, 1), V(float("inf"), 0, 1)):
+            for fn in (MT.parting_loop, MT.parting_surface, MT.shutoff_faces, MT.split_block):
+                with self.assertRaises(ValueError):
+                    fn(part, bad)
+        for fn in (MT.parting_loop, MT.parting_surface, MT.shutoff_faces, MT.split_block):
+            with self.assertRaises(MT.MoldToolingError):
+                fn(Part.Shape(), Z)
+        for margin in (-1.0, float("nan"), float("inf")):
+            with self.assertRaises(MT.MoldToolingError):
+                MT.split_block(part, Z, margin=margin)
+            with self.assertRaises(MT.MoldToolingError):
+                MT.parting_surface(part, Z, margin=margin)
+        for blk in (Part.Shape(), Part.makeCompound([]), Part.makePlane(10, 10)):
+            with self.assertRaises(MT.MoldToolingError):
+                MT.split_block(part, Z, block=blk)
+
+    def test_loose_faces_and_wires_are_ignored(self):
+        part = _icup()
+        mixed = Part.makeCompound([part, Part.makePlane(5, 5, V(100, 0, 0)), Part.makePolygon([V(0, 0, 50), V(1, 0, 50)])])
+        res = MT.split_block(mixed, Z)
+        ref = MT.split_block(part, Z)
+        self.assertLess(_rel(res["core"].Volume, ref["core"].Volume), 1e-12)
+        with self.assertRaises(MT.MoldToolingError):
+            MT.split_block(Part.makeCompound([Part.makePlane(5, 5)]), Z)
+
+    def test_kernel_errors_are_wrapped(self):
+        with mock.patch.object(MT, "_slice", side_effect=Part.OCCError("boom")):
+            with self.assertRaises(MT.MoldToolingError):
+                MT.split_block(_icup(), Z)
+        with mock.patch.object(MA, "parting_line", side_effect=Part.OCCError("boom")):
+            with self.assertRaises(MT.MoldToolingError) as cm:
+                MT.parting_loop(_icup(), Z)
+        self.assertIn("boom", str(cm.exception))
+
+    def test_caller_block_larger_than_default(self):
+        for part in (_icup(), _rim_a()):
+            base = MT.split_block(part, Z)
+            big = _box(-40, -40, -40, 110, 110, 110)
+            res = MT.split_block(part, Z, block=big)
+            self.assertTrue(_identity(res, part, 1e-9))
+            self.assertLess(_rel(res["block"].Volume, 110.0**3), 1e-12)
+            self.assertGreater(res["cavity"].Volume, base["cavity"].Volume)
+
+    def test_guard_invalid_split_solid(self):
+        real = MT._slice
+
+        class Bad:
+            Volume = 1.0
+
+            def isValid(self):
+                return False
+
+        def fake(mold, tools):
+            return [real(mold, tools)[0], Bad()]
+
+        with mock.patch.object(MT, "_slice", fake):
+            with self.assertRaises(MT.MoldToolingError) as cm:
+                MT.split_block(_icup(), Z)
+        self.assertIn("validity", str(cm.exception))
+
+    def test_guard_cavity_face_not_held(self):
+        with mock.patch.object(MT, "_holds", return_value=False):
+            with self.assertRaises(MT.MoldToolingError) as cm:
+                MT.split_block(_icup(), Z)
+        self.assertIn("cavity face", str(cm.exception))
+        # a block whose pull-normal faces are not planar boxes' faces cannot be used
+        with self.assertRaises(MT.MoldToolingError):
+            MT.split_block(_icup(), Z, block=Part.makeSphere(60, V(15, 15, 10)))

@@ -38,6 +38,7 @@ by ``margin`` on every side. The block's ``+pull`` face is the cavity face and
 its ``-pull`` face the core face.
 """
 
+import functools
 import math
 
 import FreeCAD
@@ -75,7 +76,40 @@ class MoldToolingError(ValueError):
 
 
 def _unit(pull):
-    return SA._unit(pull)
+    """Normalised pull; zero, NaN or infinite pull raises ``ValueError``."""
+    v = FreeCAD.Vector(pull)
+    if not all(math.isfinite(c) for c in (v.x, v.y, v.z)):
+        raise ValueError("pull direction must be finite")
+    return SA._unit(v)
+
+
+def _boundary(fn):
+    """Wrap kernel failures of a public function in ``MoldToolingError`` (keeping the original message)."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise MoldToolingError(f"{fn.__name__}: {type(exc).__name__}: {exc}") from exc
+
+    return wrapper
+
+
+def _check_margin(margin):
+    try:
+        ok = math.isfinite(margin) and margin >= 0.0
+    except TypeError:
+        ok = False
+    if not ok:
+        raise MoldToolingError(f"margin: must be a finite number of at least 0, got {margin!r}")
+
+
+def _check_block(block):
+    if not isinstance(block, Part.Shape) or block.isNull() or len(block.Solids) != 1:
+        raise MoldToolingError("block: must be one solid")
 
 
 def _frame(pull):
@@ -123,8 +157,12 @@ def _default_block(shape, pull, margin):
 
 
 def _require_solid(shape):
-    if not isinstance(shape, Part.Shape) or not shape.Solids:
+    """A copy of ``shape`` holding only its solids (loose faces, wires and edges are ignored)."""
+    if not isinstance(shape, Part.Shape) or shape.isNull() or not shape.Solids:
         raise MoldToolingError("no solid: shape must hold at least one solid")
+    if shape.ShapeType == "Solid":
+        return shape.copy()
+    return Part.makeCompound([sol.copy() for sol in shape.Solids])
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +210,7 @@ def _lenient_edges(shape, p, min_draft):
     return out
 
 
+@_boundary
 def parting_loop(shape, pull, min_draft=1.0):
     """The closed outer parting wire of ``shape`` for ``pull``.
 
@@ -184,8 +223,7 @@ def parting_loop(shape, pull, min_draft=1.0):
     closed wire.
     """
     p = _unit(pull)
-    _require_solid(shape)
-    work = shape.copy()
+    work = _require_solid(shape)
     closed = []
     info = MA.parting_line(work, p, min_draft)
     closed = [w for w, c in zip(info["wires"], info["closed"]) if c]
@@ -264,6 +302,39 @@ def _centres(lloop, pts):
     return out
 
 
+def _scaled_wire(wire, k, cx, cy):
+    """Copy of ``wire`` scaled by ``k`` about (cx, cy) in x and y only (heights kept).
+
+    Each edge is converted to a NURBS curve whose poles are scaled (an exact
+    affine map of a rational B-spline); each joint is moved onto the scaled image of the loop's own vertex, so
+    the copy is closed and radial riser walls stay radial.
+    """
+    curves, revs = [], []
+    for e in wire.Edges:
+        c = e.toNurbs().Edges[0].Curve.copy()
+        for i in range(1, c.NbPoles + 1):
+            q = c.getPole(i)
+            c.setPole(i, FreeCAD.Vector(cx + k * (q.x - cx), cy + k * (q.y - cy), q.z))
+        curves.append(c)
+        revs.append(e.Orientation == "Reversed")
+    n = len(curves)
+    for i in range(n):
+        j = (i + 1) % n
+        end = 1 if revs[i] else curves[i].NbPoles
+        start = curves[j].NbPoles if revs[j] else 1
+        vtx = wire.Edges[i].Vertexes[0 if revs[i] else -1].Point
+        mid = FreeCAD.Vector(cx + k * (vtx.x - cx), cy + k * (vtx.y - cy), vtx.z)
+        curves[i].setPole(end, mid)
+        curves[j].setPole(start, mid)
+    edges = []
+    for c, r in zip(curves, revs):
+        edge = c.toShape()
+        if r:
+            edge.reverse()
+        edges.append(edge)
+    return Part.Wire(edges)
+
+
 def _slice(mold, tools):
     import BOPTools.SplitAPI as SplitAPI
 
@@ -273,9 +344,8 @@ def _slice(mold, tools):
         raise MoldToolingError(f"solid count: the split failed: {exc}")
 
 
-def _trial_split(shape, p, margin, surf):
-    """Raise unless ``surf`` splits the default block around ``shape`` into two valid solids."""
-    blk = _default_block(shape, p, margin)
+def _trial_split(shape, p, blk, surf):
+    """Raise unless ``surf`` splits the block ``blk`` around ``shape`` into two valid solids."""
     solids = _slice(blk.cut(shape), [surf])
     if len(solids) != 2 or not all(s.isValid() and s.Volume > 0.0 for s in solids):
         raise MoldToolingError(f"parting surface: the skirt gives {len(solids)} solids in a trial split of the block")
@@ -284,7 +354,8 @@ def _trial_split(shape, p, margin, surf):
         raise MoldToolingError("parting surface: the skirt fails the volume identity in a trial split of the block")
 
 
-def parting_surface(shape, pull, loop=None, margin=10.0):
+@_boundary
+def parting_surface(shape, pull, loop=None, margin=10.0, block=None):
     """A surface whose inner boundary is the parting loop and which reaches past the default block.
 
     Planar loop (all of it at one level normal to ``pull``): a plane face
@@ -292,21 +363,30 @@ def parting_surface(shape, pull, loop=None, margin=10.0):
     and pass ``check(True)``. Otherwise a skirt: a ruled surface from the loop
     to a copy of itself scaled about a centre in the pull plane (heights kept,
     large enough to lie outside the block on every side), a shell. A skirt must
-    be valid and is accepted only when a trial split of the default block gives
+    be valid and is accepted only when a trial split of the block used gives
     two valid solids that satisfy the volume identity; ``check(True)`` is not
     used on a skirt, because the zero-width radial faces that carry a riser (the
     step wall of a stepped rim) make it report self-intersections that are
     harmless, and it takes tens of seconds on a skew pull. A loop that folds back so that no centre works (a rim
     stepped on two opposite sides) raises ``MoldToolingError``.
+
+    ``block`` (optional) is the caller's block: the surface is sized, and the
+    trial split run, on it instead of the default block. A compound is analysed
+    through its solids only (loose faces, wires and edges are ignored).
     """
     p = _unit(pull)
-    _require_solid(shape)
-    work = shape.copy()
+    work = _require_solid(shape)
+    _check_margin(margin)
     if loop is None:
         loop = parting_loop(work, p)
     m = _frame(p)
     inv = m.inverse()
-    bb = _move(_default_block(work, p, margin), inv).BoundBox
+    if block is None:
+        blk = _default_block(work, p, margin)
+    else:
+        _check_block(block)
+        blk = block.copy()
+    bb = _move(blk, inv).BoundBox
     lloop = _move(loop.copy(), inv)
     pts = lloop.discretize(Number=_DISCRETIZE)
     zs = [q.z for q in pts]
@@ -334,19 +414,13 @@ def parting_surface(shape, pull, loop=None, margin=10.0):
                 last = MoldToolingError("parting surface: the loop passes through its own centre")
                 continue
             k = max(4.0, 1.25 * reach / r_min)
-            sm = FreeCAD.Matrix(
-                k, 0, 0, cx * (1 - k),
-                0, k, 0, cy * (1 - k),
-                0, 0, 1, 0,
-                0, 0, 0, 1,
-            )
-            outer = Part.Wire([e.transformGeometry(sm) for e in lloop.Edges])
+            outer = _scaled_wire(lloop, k, cx, cy)
             surf = _move(Part.makeRuledSurface(lloop, outer), m)
             if not surf.isValid():
                 last = MoldToolingError("parting surface is not valid")
                 continue
             try:
-                _trial_split(work, p, margin, surf)
+                _trial_split(work, p, blk, surf)
             except MoldToolingError as exc:
                 last = exc
                 continue
@@ -369,6 +443,7 @@ def _same_loop(wire, loop):
     return all(any(e.isSame(f) for f in loop.Edges) for e in wire.Edges)
 
 
+@_boundary
 def shutoff_faces(shape, pull, loop=None):
     """One face per through-opening of the part.
 
@@ -380,8 +455,7 @@ def shutoff_faces(shape, pull, loop=None):
     part has no through-opening.
     """
     p = _unit(pull)
-    _require_solid(shape)
-    work = shape.copy()
+    work = _require_solid(shape)
     if loop is None:
         loop = parting_loop(work, p)
     # inner wires with the face they bound
@@ -472,6 +546,7 @@ def _holds(solid, pull, offset):
     return False
 
 
+@_boundary
 def split_block(shape, pull, margin=10.0, block=None, allow_undercuts=False):
     """Split a mould block around ``shape`` into a core and a cavity.
 
@@ -485,14 +560,19 @@ def split_block(shape, pull, margin=10.0, block=None, allow_undercuts=False):
     holding its ``-pull`` face. Each raises ``MoldToolingError``.
     """
     p = _unit(pull)
-    _require_solid(shape)
-    work = shape.copy()
+    work = _require_solid(shape)
+    _check_margin(margin)
+    if block is not None:
+        _check_block(block)
     if not allow_undercuts:
         und = MA.undercut_faces(work, p)["undercut"]
         if und:
             raise MoldToolingError(f"undercut: faces {und} are blocked in both directions")
     loop = parting_loop(work, p)
-    surf = parting_surface(work, p, loop, margin)
+    if block is None:
+        surf = parting_surface(work, p, loop, margin)
+    else:
+        surf = parting_surface(work, p, loop, margin, block=block)
     shuts = shutoff_faces(work, p, loop)
     if not surf.isValid():
         raise MoldToolingError("tool: the parting surface is not valid")
