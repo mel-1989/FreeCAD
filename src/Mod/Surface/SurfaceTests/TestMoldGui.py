@@ -1022,6 +1022,76 @@ class TestMoldGuiSideActionsAndBase(_CommandBase):
             self.assertTrue(self._w(name + "_Label").text().strip(), name)
             self.assertIs(self._w(name + "_Label").buddy(), self._w(name), name)
 
+    # ---- R145: gaps shown by mutants
+    def _add_picks(self, picks):
+        FreeCADGui.Selection.clearSelection()
+        for i, (x, y, z) in enumerate(picks):
+            FreeCADGui.Selection.addSelection(self.doc.Name, "CupR", "Face%d" % (i + 1), _f32(x), _f32(y), _f32(z))
+        _pump()
+        self._w("G17_BaseAddPicked").click()
+        _pump()
+
+    def test_mould_base_selector_pull_is_turned_for_a_source_without_pull(self):
+        f, _, _ = self.corecavity()
+        part = self.doc.addObject("App::Part", "Tilted")
+        part.Placement = FreeCAD.Placement(V(0, 0, 0), FreeCAD.Rotation(V(1, 0, 0), 90))
+        src = self.doc.addObject("Part::Feature", "TwoSolids")  # no Pull property: the selector shows
+        src.Shape = f.Shape.copy()
+        part.addObject(src)
+        self.doc.recompute()
+        _pump()
+        self.assertFalse(hasattr(src, "Pull"))
+        self._open("Surface_MouldBase", [(part, "TwoSolids.")])
+        self.assertIsNotNone(self.mw.findChild(QtWidgets.QComboBox, "G17_BasePull"))
+        self._set_pull("G17_BasePull", "-Y")
+        self.assertGreater(self._w("G17_BasePillar").count(), 0)
+        self._ok()
+        base = self.doc.getObject("MouldBase")
+        self.assertIsNotNone(base)
+        self.assertIs(base.getParentGeoFeatureGroup(), part)
+        self.assertLess((FreeCAD.Vector(base.Pull) - Z).Length, 1e-9)
+
+    def test_mould_base_pillar_choice_is_kept_when_still_offered(self):
+        f, _, _ = self.corecavity()
+        core, cavity = f.Shape.Solids
+        base = dict(stroke=None, ejector_d=4.0, return_d=10.0)
+        auto = MB.fitting_pillar_sizes(core, cavity, Z, plate_size=None, **base)
+        other = MB.fitting_pillar_sizes(core, cavity, Z, plate_size=float(MB.PLATE_SIZES[4]), **base)
+        both = [d for d in auto if d in other and d != 20]
+        self.assertTrue(both, (auto, other))
+        keep = float(max(both))
+        self._open("Surface_MouldBase", [(f, "")])
+        box = self._w("G17_BasePillar")
+        box.setCurrentIndex(box.findData(keep))
+        _pump()
+        self.assertEqual(box.currentData(), keep)
+        plate = self._w("G17_BasePlate")
+        plate.setCurrentIndex(plate.findData(float(MB.PLATE_SIZES[4])))
+        _pump()
+        self.assertEqual(self._w("G17_BasePillar").currentData(), keep)
+
+    def test_mould_base_remove_takes_exactly_the_selected_rows(self):
+        f, _, _ = self.corecavity()
+        self._open("Surface_MouldBase", [(f, "")])
+        self._add_picks([(15 + 8, 15, 40.0), (15 - 8, 15, 30.0), (15, 15 + 8, 22.0), (15, 15 - 8, 45.0)])
+        lst = self._w("G17_BasePoints")
+        texts = [lst.item(i).text() for i in range(4)]
+        self.assertEqual(len(texts), 4)
+        lst.item(0).setSelected(True)
+        lst.item(2).setSelected(True)
+        self._w("G17_BaseRemove").click()
+        _pump()
+        self.assertEqual([lst.item(i).text() for i in range(lst.count())], [texts[1], texts[3]])
+        self.assertTrue(self._w("G17_BaseStatus").text().endswith("2 ejector pins"))
+
+    def test_mould_base_status_says_pin_for_one_ejector_point(self):
+        f, _, _ = self.corecavity()
+        self._open("Surface_MouldBase", [(f, "")])
+        self.assertTrue(self._w("G17_BaseStatus").text().endswith("0 ejector pins"))
+        self._add_picks([(15 + 8, 15, 40.0)])
+        self.assertEqual(self._w("G17_BasePoints").count(), 1)
+        self.assertTrue(self._w("G17_BaseStatus").text().endswith(", 1 ejector pin"), self._w("G17_BaseStatus").text())
+
     def test_both_features_persist_through_save_and_reopen(self):
         part, hook = self.nested(_hook(), "HookN")
         f, part2, _ = self.corecavity(nested=False)
