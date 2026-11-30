@@ -10,6 +10,7 @@ endif(BUILD_GUI)
 set(Surface_Scripts
     Init.py
     SurfaceAnalysis.py
+    MoldAnalysis.py
     SurfaceGordon.py
     SurfaceTwoRail.py
     SurfaceBlendSurface.py
@@ -34,6 +35,7 @@ set(Surface_TestScripts
     SurfaceTests/TestMatchSurfaceFeature.py
     SurfaceTests/TestMatchSurfaceGui.py
     SurfaceTests/TestReferenceErrors.py
+    SurfaceTests/TestMoldAnalysis.py
     SurfaceTests/TestSurfaceAnalysis.py
     SurfaceTests/TestSurfaceAnalysisCommands.py
     SurfaceTests/TestSurfaceAnalysisGui.py
