@@ -21,8 +21,8 @@ except Exception:  # the Assembly module is not built
 
 import PartsList as PL
 
-ISO_A3 = os.path.join("ISO", "A3_Landscape_ISO5457_advanced.svg")
-DEFAULT = "Default_Template_A4_Landscape.svg"
+ISO_A3 = os.path.join("ISO5457", "A3", "landscape", "A3_Landscape_ISO5457_advanced.svg")
+DEFAULT = os.path.join("Blank", "A4", "landscape", "A4_blank_landscape.svg")
 
 
 def cells(view):
@@ -215,10 +215,10 @@ class PartsListTest(unittest.TestCase):
 
     def test_r5_no_frame_templates_inset_the_page_by_10_mm(self):
         for tpl in (
-            os.path.join("ASME", "ANSIA_Landscape.svg"),
-            os.path.join("ISO", "A4_Landscape_TD.svg"),
-            "Default_Template_A4_Landscape.svg",
-            os.path.join("ISO", "A4_Landscape_blank.svg"),
+            os.path.join("ASME Y14.1", "A", "landscape", "ANSIA_Landscape.svg"),
+            os.path.join("Arch", "A", "landscape", "Arch_A_Landscape.svg"),  # was ISO/A4_Landscape_TD.svg (removed upstream): also no frame rectangle, title block fields
+            os.path.join("Blank", "A4", "landscape", "A4_blank_landscape.svg"),
+            os.path.join("Blank", "AINSIA", "landscape", "ANSIA_blank_landscape.svg"),  # was ISO/A4_Landscape_blank.svg (removed upstream, byte-identical to the A4 blank above); a second, US-letter-size frameless blank
         ):
             page = self.page(tpl)
             W, H = page.Template.Width.Value, page.Template.Height.Value
@@ -229,7 +229,7 @@ class PartsListTest(unittest.TestCase):
             else:  # edges are pulled in past template text near them (zone letters), never out
                 self.assertTrue(area[0] >= 10.0 and area[1] >= 10.0 and area[2] <= inset[2] and area[3] <= inset[3], (tpl, area))
             # R7: the two templates that carry title-block fields now report a title block (they named no rectangle for one)
-            self.assertEqual(title is not None, tpl in (os.path.join("ASME", "ANSIA_Landscape.svg"), os.path.join("ISO", "A4_Landscape_TD.svg")), tpl)
+            self.assertEqual(title is not None, tpl in (os.path.join("ASME Y14.1", "A", "landscape", "ANSIA_Landscape.svg"), os.path.join("Arch", "A", "landscape", "Arch_A_Landscape.svg")), tpl)
             self.doc.removeObject(page.Name)
 
     def test_r5_framed_template_is_unchanged_by_the_inset(self):
@@ -241,20 +241,21 @@ class PartsListTest(unittest.TestCase):
     # ---- R7: the title block rectangle covers the template's own text
 
     R7_TEMPLATES = (
-        os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"),
-        os.path.join("ISO", "A3_Landscape_ISO5457_minimal.svg"),
-        os.path.join("ISO", "A4_Landscape_ISO5457_advanced.svg"),
-        os.path.join("ASME", "ANSIA_Landscape.svg"),
-        os.path.join("ASME", "ANSIB_Landscape.svg"),
-        os.path.join("ISO", "localized", "de", "A4_Landscape_ISO7200_DE.svg"),
+        os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"),
+        os.path.join("ISO5457-minimal", "A3", "landscape", "A3_Landscape_ISO5457_minimal.svg"),
+        os.path.join("ISO5457", "A4", "landscape", "A4_Landscape_ISO5457_advanced.svg"),
+        os.path.join("ASME Y14.1", "A", "landscape", "ANSIA_Landscape.svg"),
+        os.path.join("ASME Y14.1", "B", "landscape", "ANSIB_Landscape.svg"),
+        # the de, ru and es-AR templates were removed upstream (run 147): the bundled localized ISO sheets that remain stand in for them
+        os.path.join("ISO", "localized", "pl", "A4_Landscape_ISO5457_minimal.svg"),  # was ISO/localized/de/A4_Landscape_ISO7200_DE.svg
         os.path.join("ISO", "localized", "fi", "A4_Landscape_SFS_ISO.svg"),
-        os.path.join("ISO", "localized", "zh-CN", "landscape", "A4_Landscape_CN_CLIP.svg"),
-        os.path.join("ISO", "localized", "ru", "Leading", "Landscape_A4_NotInGOST.svg"),
+        os.path.join("Chinese", "A4", "landscape", "A4_Landscape_CN_CLIP.svg"),
+        os.path.join("ISO", "localized", "pl", "A4_Landscape_ISO5457_advanced.svg"),  # was ISO/localized/ru/Leading/Landscape_A4_NotInGOST.svg
         # title blocks at the left or in the middle of the bottom band, and zone letters inside the frame (verifier 1, M2)
-        os.path.join("ISO", "localized", "es-AR", "A4.svg"),
-        os.path.join("ASME", "ANSIA_Portrait.svg"),
-        os.path.join("ASME", "Arch_A_Portrait.svg"),
-        os.path.join("ISO", "localized", "de", "A4_Portrait_ISO7200_DE.svg"),
+        os.path.join("ISO", "localized", "fi", "A3_Landscape_SFS_ISO.svg"),  # was ISO/localized/es-AR/A4.svg
+        os.path.join("ASME Y14.1", "A", "portrait", "ANSIA_Portrait.svg"),
+        os.path.join("Arch", "A", "portrait", "Arch_A_Portrait.svg"),
+        os.path.join("ISO", "localized", "fi", "A4_Portrait_SFS_ISO.svg"),  # was ISO/localized/de/A4_Portrait_ISO7200_DE.svg
     )
 
     def template_text_boxes(self, page, template):

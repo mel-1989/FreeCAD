@@ -238,7 +238,7 @@ def objectsSnapshot(page):
 def make_page(doc):
     page = doc.addObject("TechDraw::DrawPage", "Page")
     tmpl = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
-    tmpl.Template = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates", "Default_Template_A4_Landscape.svg")
+    tmpl.Template = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates", "Blank", "A4", "landscape", "A4_blank_landscape.svg")
     page.Template = tmpl
     return page
 

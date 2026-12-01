@@ -46,6 +46,7 @@
 #include <string>
 
 #include <BRepAdaptor_Curve.hxx>
+#include <Standard_Version.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <gp_Pnt.hxx>
 #include <BRepGProp.hxx>
@@ -1884,6 +1885,9 @@ void checkDimension(
                              + ", upper limit " + label6(up->conv) + "; the kernel read no limits");
             }
         }
+#if OCC_VERSION_HEX < 0x080002
+        // OCCT 8.0.2's STEP reader converts the deviations of an angle to degrees too (run 147: a file stating
+        // 8.726646259972E-03 rad reads back 0.5 from GetUpperTolValue, where 8.0.1 gave 0.00872665), so this only applies before it
         if (angularDim && o->IsDimWithPlusMinusTolerance() && nom && nom->ok && nom->raw != 0.0 && !same(nom->raw, nom->conv)) {
             // the kernel converts the nominal value of an angle to degrees but hands back the deviations in the unit of the
             // file (radians here); the nominal's own ratio converts them
@@ -1894,6 +1898,7 @@ void checkDimension(
             item->UpperBound.setValue(item->UpperBound.getValue() * k);
             item->LowerBound.setValue(item->LowerBound.getValue() * k);
         }
+#endif
         for (const auto& f : splitOn(get("step.fits"), '|')) {
             if (!f.empty() && !o->IsDimWithClassOfTolerance()) {
                 kl.push_back("lost: limits-and-fits class '" + f + "' (form variance/zone variance) is stated in the file; the kernel did not read it");
@@ -3819,11 +3824,21 @@ Handle(XCAFDimTolObjects_DimensionObject) buildDimension(
     Handle(XCAFDimTolObjects_DimensionObject) o = new XCAFDimTolObjects_DimensionObject();
     o->SetType(type);
     o->SetSemanticName(hs(item->SemanticName.getStrValue()));
-    const double k = isAngular(item->PmiType.getStrValue()) ? std::acos(-1.0) / 180.0 : 1.0;
+    const bool angular = isAngular(item->PmiType.getStrValue());
+    // the unit XCAFDimTolObjects takes an angle in: OCCT 8.0.2 converts degrees to radians when it writes the angle
+    // (8.0.1 wrote the figure as given, so radians went in); the file holds radians either way
+#if OCC_VERSION_HEX >= 0x080002
+    const double k = 1.0;
+    const double markerK = angular ? 180.0 / std::acos(-1.0) : 1.0;
+#else
+    const double k = angular ? std::acos(-1.0) / 180.0 : 1.0;
+    const double markerK = 1.0;
+#endif
     // SetValue resets the values array and with it the bounds, so the value comes first; an item with no stated value
     // (HasValue false, never with bounds) gets the marker nominal, which the repair pass removes from the file again
+    // (an angle's marker goes in scaled so that the file shows the marker itself)
     const bool valueless = !item->HasValue.getValue() && !item->HasBounds.getValue();
-    o->SetValue(valueless ? gNoValueMarker : item->Value.getValue() * k);
+    o->SetValue(valueless ? gNoValueMarker * markerK : item->Value.getValue() * k);
     if (item->HasBounds.getValue()) {
         if (item->BoundsKind.getStrValue() == "range") {
             o->SetUpperBound(item->UpperBound.getValue() * k);

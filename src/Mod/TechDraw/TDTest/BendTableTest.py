@@ -22,7 +22,7 @@ import BendTable as BT
 import HoleTable as HT
 import PartsList as PL
 
-A4 = os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg")
+A4 = os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg")
 DEG = "°"
 UP_LINE, DOWN_LINE = 10, 2
 

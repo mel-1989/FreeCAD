@@ -7,8 +7,11 @@
 # test built, the densities of the materials it chose), never read from TitleBlockKeys.json or SheetSet's own helpers.
 # Public sources: the bundled templates' field names (ISO 7200 data fields), FreeCAD's autofill code for the scale text.
 
+import atexit
 import datetime
 import os
+import re
+import shutil
 import tempfile
 import time
 import types
@@ -21,26 +24,54 @@ import RevisionTable as RT
 import SheetSet as SS
 
 TPL = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates")
+_SCRATCH = []
+
+
+def _derive(base, names, texts=None):
+    """Path of a copy of the bundled template ``base`` whose editable keys are renamed by ``names`` (old -> new); any key not named, and every
+    autofill id, is dropped.  The German (ISO 7200) and Russian (GOST) sheets that carried these key conventions were removed upstream (run 147);
+    the copies keep each one's key names and its split or combined sheet fields, and (like those sheets) carry no stock autofill ids.
+    """
+    if not _SCRATCH:
+        _SCRATCH.append(tempfile.mkdtemp(prefix="sheetset_tpl_"))
+        atexit.register(shutil.rmtree, _SCRATCH[0], True)
+    with open(os.path.join(TPL, base), encoding="utf-8") as fh:
+        svg = fh.read()
+    svg = re.sub(r'\s+freecad:autofill="[^"]*"', "", svg)
+    svg = re.sub(r'freecad:editable="([^"]*)"', lambda m: 'freecad:editable="%s"' % names[m.group(1)] if m.group(1) in names else "", svg)
+    for key, text in (texts or {}).items():  # the removed sheet's default text for a renamed key (its separator is what ruling 61 keeps)
+        svg, hits = re.subn(r'(freecad:editable="%s"[^>]*><tspan[^>]*>)[^<]*(</tspan>)' % re.escape(key), lambda m: m.group(1) + text + m.group(2), svg)
+        assert hits == 1, (base, key, hits)
+    out = os.path.join(_SCRATCH[0], "%s_%s" % (len(os.listdir(_SCRATCH[0])), os.path.basename(base)))
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(svg)
+    return out
+
 
 # family -> template, combined sheet key and its text, split keys, then the key each canonical field has (from reading the SVGs)
 FAM = {
-    "iso": dict(t="ISO/A4_Landscape_ISO5457_minimal.svg", sheet=("sheet_number", "%d / %d"), title="title", dn="drawing_number", author="creator",
+    "iso": dict(t="ISO5457-minimal/A4/landscape/A4_Landscape_ISO5457_minimal.svg", sheet=("sheet_number", "%d / %d"), title="title", dn="drawing_number", author="creator",
                 checker="approval_person", date="date_of_issue", company="legal_owner_1", material="part_material", doctype="document_type",
                 tol="general_tolerances", rev="revision_index", scale="scale"),
-    "de": dict(t="ISO/localized/de/A4_Landscape_ISO7200_DE.svg", sheet=("page_number", "%d/%d"), title="drawing_title", dn="Sachnummer",
+    "de": dict(t=_derive("ISO5457-minimal/A4/landscape/A4_Landscape_ISO5457_minimal.svg", {
+        "sheet_number": "page_number", "title": "drawing_title", "drawing_number": "Sachnummer", "creator": "author_name", "approval_person": "Genehmiger",
+        "date_of_issue": "fc-date", "legal_owner_1": "owner_1", "document_type": "document_type", "scale": "fc-sc"}, {"page_number": "1/1"}), sheet=("page_number", "%d/%d"), title="drawing_title", dn="Sachnummer",
                author="author_name", checker="Genehmiger", date="fc-date", company="owner_1", doctype="document_type", scale="fc-sc"),
-    "gost": dict(t="ISO/localized/ru/Leading/Landscape_A4_NotInGOST.svg", split=("Лист", "Листов"), title="Название", dn="Номер", author="Разработал",
+    "gost": dict(t=_derive("Chinese/A4/landscape/A4_Landscape_CN_CLIP.svg", {
+        "OF_SHEET": "Лист", "TOTAL_SHEETS": "Листов", "PARTNAME": "Название", "PART_CODE_NAME": "Номер", "AUTHOR_NAME": "Разработал",
+        "CHECKED_NAME": "Проверил", "APPROVER_NAME": "Утвердил", "DATE-1": "Дата_разработки", "DATE-2": "Дата_проверки",
+        "COMPANYNAME": "Организация1", "MATERIALMARK": "Материал1", "WEIGHT": "Масса", "scale": "Масштаб"}), split=("Лист", "Листов"), title="Название", dn="Номер", author="Разработал",
                  date="Дата_разработки", company="Организация1", material="Материал1", weight="Масса", scale="Масштаб"),
-    "cn": dict(t="ISO/localized/zh-CN/landscape/A4_Landscape_CN_CLIP.svg", split=("OF_SHEET", "TOTAL_SHEETS"), title="PARTNAME", dn="PART_CODE_NAME",
+    "cn": dict(t="Chinese/A4/landscape/A4_Landscape_CN_CLIP.svg", split=("OF_SHEET", "TOTAL_SHEETS"), title="PARTNAME", dn="PART_CODE_NAME",
                author="AUTHOR_NAME", date="DATE-1", company="COMPANYNAME", material="MATERIALMARK", weight="WEIGHT", scale="scale", rev="VERSION"),
-    "ansi": dict(t="ASME/ANSIA_Landscape.svg", sheet=("Sheet", "%d / %d"), title="DrawingTitle1", dn="drawing_number", author="DrawnBy",
+    "ansi": dict(t="ASME Y14.1/A/landscape/ANSIA_Landscape.svg", sheet=("Sheet", "%d / %d"), title="DrawingTitle1", dn="drawing_number", author="DrawnBy",
                  checker="CheckedBy", company="CompanyName", weight="Weight", scale="scale", rev="revision_index"),
-    "arch": dict(t="ASME/Arch_A_Landscape.svg", sheet=("SheetNumber", "%d / %d"), title="Title", dn="drawing_number", author="AuthorName",
+    "arch": dict(t="Arch/A/landscape/Arch_A_Landscape.svg", sheet=("SheetNumber", "%d / %d"), title="Title", dn="drawing_number", author="AuthorName",
                  date="CreationDate", company="Company_name", weight="Weight", scale="scale", checker="SupervisorName"),
     "fi": dict(t="ISO/localized/fi/A4_Landscape_SFS_ISO.svg", sheet=("FC-Page", "%d / %d"), title="FC-Title", dn="FC-DrawingNumber", author="FC-Author",
                checker="FC-Checker", date="FC-Date", company="FC-Organisation", material="FC-Material", weight="FC-Mass", doctype="FC-DocumentType",
                scale="FC-Scale", rev="FC-Revision"),
-    "none": dict(t="ASME/ANSIA_Landscape_blank.svg"),
+    "none": dict(t="Blank/AINSIA/landscape/ANSIA_blank_landscape.svg"),
 }
 STEEL, AL7075, COPPER, IRON = (
     ("90bbd8ef-8623-4d78-b3bf-e0bdb9b74dd3", "Steel-Generic", 7.9e-06),

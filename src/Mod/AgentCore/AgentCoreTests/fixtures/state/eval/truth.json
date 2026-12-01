@@ -155,7 +155,7 @@
   "fixture": "built_techdraw",
   "question": "What is the file name (basename only) of the drawing template used by the page 'Page'?",
   "kind": "string",
-  "truth": "A4_Landscape_blank.svg"
+  "truth": "A4_blank_landscape.svg"
  },
  {
   "id": "td_view_count",

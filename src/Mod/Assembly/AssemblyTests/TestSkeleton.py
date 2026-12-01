@@ -78,6 +78,26 @@ def invalid_upstream(obj, seen=None):
     return out
 
 
+def _is_infinite_line(shape):
+    return shape is not None and not shape.isNull() and bool(shape.Edges) and not shape.Faces and shape.BoundBox.DiagonalLength > 1e50
+
+
+def reopen(path):
+    """Open a saved document the way a core older than OCCT 8.0.2 restored it: a datum line (and a binder holding one) comes
+    back with a null shape, because OCCT 8.0.1 read the stored infinite edge back as null. Upstream moved its pixi pin to
+    OCCT 8.0.2 in the 2026-12-01 sync (7b8bed9e27, run 147) and the same bytes now read as the edge, which left the fork's
+    rebuild of an unbounded datum (AssemblySkeleton._datum_shape, _restore_datum, the Datum record) with nothing to do, and
+    five cases and three mutants vacuous. The cases that exercise that code start from the old state whatever the core of the
+    day does; on an old core this changes nothing."""
+    doc = App.openDocument(path)
+    import Part
+    for d in App.listDocuments().values():
+        for o in d.Objects:
+            if o.TypeId in ("PartDesign::Line", "PartDesign::SubShapeBinderPython") and _is_infinite_line(o.Shape):
+                o.Shape = Part.Shape()
+    return doc
+
+
 @contextlib.contextmanager
 def world(*a, **kw):
     w = K.World(*a, **kw)
@@ -533,7 +553,7 @@ def unloaded_datum_in_a_placed_rotated_holder_keeps_the_binders_geometry():
         d = w.dir
         for n in (w.doc.Name, w.sdoc.Name):
             App.closeDocument(n)
-        doc = App.openDocument(os.path.join(d, "subscriber.FCStd"))
+        doc = reopen(os.path.join(d, "subscriber.FCStd"))
         App.closeDocument("skeleton")
         for k in ("line", "plane", "point"):
             b = doc.getObject("S_" + k)
@@ -555,7 +575,7 @@ def status_is_read_only():
         d = w.dir
         for n in (w.doc.Name, w.sdoc.Name):
             App.closeDocument(n)
-        doc = App.openDocument(os.path.join(d, "subscriber.FCStd"))
+        doc = reopen(os.path.join(d, "subscriber.FCStd"))
         App.closeDocument("skeleton")
         b = doc.getObject("S_line")
         before = (AS._empty(b.Shape), list(b.State))
@@ -614,7 +634,7 @@ def save_and_reopen_keeps_publication_and_states():
         d = w.dir
         for n in (w.doc.Name, w.sdoc.Name):
             App.closeDocument(n)
-        doc = App.openDocument(os.path.join(d, "subscriber.FCStd"))
+        doc = reopen(os.path.join(d, "subscriber.FCStd"))
         after = _states(doc)
         ln = doc.getObject("S_line")
         chk(P, not AS._empty(ln.Shape) or after["S_line"][0] != "following", "a datum line with no geometry is reported following")
@@ -1394,7 +1414,7 @@ def unloaded_datum_subscribers_keep_their_geometry():
         d = w.dir
         for n in (w.doc.Name, w.sdoc.Name):
             App.closeDocument(n)
-        doc = App.openDocument(os.path.join(d, "subscriber.FCStd"))
+        doc = reopen(os.path.join(d, "subscriber.FCStd"))
         App.closeDocument("skeleton")
         doc.recompute()                      # the geometry is restored when the subscriber's document recomputes, not by a status call
         for k in ("line", "plane", "point", "face"):
@@ -1422,8 +1442,8 @@ def frozen_datums_keep_their_geometry_through_save_and_reopen():
             for n in (w.doc.Name, w.sdoc.Name):
                 App.closeDocument(n)
             if order == "skeleton first":
-                App.openDocument(os.path.join(d, "skeleton.FCStd"))
-            doc = App.openDocument(os.path.join(d, "subscriber.FCStd"))
+                reopen(os.path.join(d, "skeleton.FCStd"))
+            doc = reopen(os.path.join(d, "subscriber.FCStd"))
             if order == "subscriber only":
                 App.closeDocument("skeleton")
             for k in ("line", "plane", "point"):

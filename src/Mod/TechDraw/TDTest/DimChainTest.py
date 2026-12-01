@@ -20,7 +20,7 @@ from FreeCAD import Vector as V
 
 import DimChain as DC
 
-A4 = os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg")
+A4 = os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg")
 OFF = 0.63333 * (5.0 + 1.0)  # the stock label sits this far above its dimension line (font 5 mm, TechDraw's default)
 S = 1.5
 

@@ -259,7 +259,7 @@ def page_areas(page):
 
     Read from the template's rectangles: the drawing space frame, and the title block frame, grown to cover every text element and
     editable field of the title block (``title_cluster``).  A template that names none
-    (the blank default, ASME ANSIA, ``A4_Landscape_TD``) has the page inset by ``NO_FRAME_INSET_MM`` on every side as its drawing
+    (the blank default, ASME ANSIA, Arch A) has the page inset by ``NO_FRAME_INSET_MM`` on every side as its drawing
     area and no title block.
     """
     t = page.Template

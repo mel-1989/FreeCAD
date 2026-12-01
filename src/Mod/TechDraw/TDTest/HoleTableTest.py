@@ -19,7 +19,7 @@ from FreeCAD import Vector as V
 
 import HoleTable as HT
 
-A4 = os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg")
+A4 = os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg")
 D = "Ø"
 DEG = "°"
 
@@ -934,7 +934,7 @@ class HoleTableTest(unittest.TestCase):
 
     def test_tags_follow_when_an_edit_grows_the_table_into_more_blocks(self):
         # A3: since R7 the title block of ISO A4 minimal is 12 mm taller, and 28 rows no longer find free space beside the plate there
-        plate, page, view = self.plate_page([("through", 20 + 6 * i, 15 + 6 * j) for i in range(5) for j in range(5)], os.path.join("ISO", "A3_Landscape_ISO5457_minimal.svg"))
+        plate, page, view = self.plate_page([("through", 20 + 6 * i, 15 + 6 * j) for i in range(5) for j in range(5)], os.path.join("ISO5457-minimal", "A3", "landscape", "A3_Landscape_ISO5457_minimal.svg"))
         tbl = HT.make(page, view)
         n0 = len(HT.blocks_of(tbl))
         for k in range(3):

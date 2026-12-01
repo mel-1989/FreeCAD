@@ -37,7 +37,7 @@ NAMES = {
     "set": "TechDraw_SheetSetMake",
     "add": "TechDraw_SheetSetAddSheet",
 }
-A4 = os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg")
+A4 = os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg")
 TPL = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates")
 
 

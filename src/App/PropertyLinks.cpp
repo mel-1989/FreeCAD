@@ -1,26 +1,23 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
+// SPDX-FileCopyrightText: 2002 Jürgen Riegel
+// SPDX-FileNotice: Part of the FreeCAD project.
 
-/***************************************************************************
- *   Copyright (c) 2002 Jürgen Riegel <juergen.riegel@web.de>              *
- *                                                                         *
- *   This file is part of the FreeCAD CAx development system.              *
- *                                                                         *
- *   This library is free software; you can redistribute it and/or         *
- *   modify it under the terms of the GNU Library General Public           *
- *   License as published by the Free Software Foundation; either          *
- *   version 2 of the License, or (at your option) any later version.      *
- *                                                                         *
- *   This library  is distributed in the hope that it will be useful,      *
- *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
- *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
- *   GNU Library General Public License for more details.                  *
- *                                                                         *
- *   You should have received a copy of the GNU Library General Public     *
- *   License along with this library; see the file COPYING.LIB. If not,    *
- *   write to the Free Software Foundation, Inc., 59 Temple Place,         *
- *   Suite 330, Boston, MA  02111-1307, USA                                *
- *                                                                         *
- ***************************************************************************/
+/******************************************************************************
+ *                                                                            *
+ *   FreeCAD is free software: you can redistribute it and/or modify          *
+ *   it under the terms of the GNU Lesser General Public License as           *
+ *   published by the Free Software Foundation, either version 2.1            *
+ *   of the License, or (at your option) any later version.                   *
+ *                                                                            *
+ *   FreeCAD is distributed in the hope that it will be useful,               *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty              *
+ *   of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.                  *
+ *   See the GNU Lesser General Public License for more details.              *
+ *                                                                            *
+ *   You should have received a copy of the GNU Lesser General Public         *
+ *   License along with FreeCAD. If not, see https://www.gnu.org/licenses     *
+ *                                                                            *
+ ******************************************************************************/
 
 #include <algorithm>
 #include <functional>
@@ -363,6 +360,13 @@ PropertyLinkBase::getElementReferences(DocumentObject* feature)
     return it->second;
 }
 
+// Given a feature and a property, see if the feature contains a reference to the property.
+static bool propertyIsRegistered(DocumentObject* feature, PropertyLinkBase* property)
+{
+    const auto it = _ElementRefMap.find(feature);
+    return it != _ElementRefMap.end() && it->second.contains(property);
+}
+
 void PropertyLinkBase::updateElementReferences(DocumentObject* feature, bool reverse)
 {
     if (!feature || !feature->getNameInDocument()) {
@@ -393,6 +397,9 @@ void PropertyLinkBase::updateElementReferences(DocumentObject* feature, bool rev
         return sortKey(a) < sortKey(b);
     });
     for (auto prop : props) {
+        if (!propertyIsRegistered(feature, prop)) {
+            continue;
+        }
         if (prop->getContainer()) {
             try {
                 prop->updateElementReference(feature, reverse, true);
@@ -418,16 +425,22 @@ void PropertyLinkBase::updateAllElementReferences(const std::vector<App::Documen
         }
     }
 
-    for (auto reference : _ElementRefMap) {
-        const bool targetIsNew = newDocSet.contains(reference.first->getDocument());
-        for (auto prop : reference.second) {
+    auto const mapSnapshot = _ElementRefMap;
+    for (const auto& [feature, props] : mapSnapshot) {
+        const bool targetIsNew = newDocSet.contains(feature->getDocument());
+        for (auto prop : props) {
+            // Check to see if the property is no longer registered (because the code below can
+            // remove them and we're working off a snapshot from before that). See #29673.
+            if (!propertyIsRegistered(feature, prop) || !prop->getContainer()) {
+                continue;
+            }
             if (prop->getContainer()) {
                 const auto docObj = freecad_cast<App::DocumentObject*>(prop->getContainer());
                 if (!docObj || (!targetIsNew && !newDocSet.contains(docObj->getDocument()))) {
                     continue;
                 }
                 try {
-                    prop->updateElementReference(reference.first, reverse, true);
+                    prop->updateElementReference(feature, reverse, true);
                 }
                 catch (Base::Exception& e) {
                     e.reportException();
@@ -5862,7 +5875,26 @@ void PropertyXLink::Save(Base::Writer& writer) const
         writer.Stream() << writer.ind() << "<XLink name=\"" << _pcLink->getExportName();
     }
     else {
-        const char* path = filePath.c_str();
+        // Upstream 24ea8589aa wrote getDocumentPath() here, which is the linked document's absolute
+        // path whenever it is open, so every saved cross-document link carried a machine path and broke
+        // when the pair of files moved. Store it relative to the owner's file, computed from the live
+        // linked document (which keeps that commit's fix for a stale filePath), else the stored one.
+        // The live document's own file name comes first: DocInfo::myPath is not updated when the
+        // linked document is saved under a new name (slotSaveDocument moves only the map key).
+        std::string _relPath;
+        if (docInfo && !Base::Tools::isNullOrEmpty(owner->getDocument()->getFileName())) {
+            const char* target = docInfo->filePath();
+            if (docInfo->pcDoc && !Base::Tools::isNullOrEmpty(docInfo->pcDoc->getFileName())) {
+                target = docInfo->pcDoc->getFileName();
+            }
+            try {
+                _relPath = DocInfo::getDocPath(target, owner->getDocument(), true);
+            }
+            catch (Base::Exception&) {
+                _relPath.clear();
+            }
+        }
+        const char* path = _relPath.empty() ? filePath.c_str() : _relPath.c_str();
         std::string _path;
         if (exporting) {
             // Here means we are exporting the owner but not exporting the
@@ -7547,6 +7579,7 @@ void PropertyXLinkContainer::breakLink(App::DocumentObject* obj, bool clear)
             obj->_removeBackLinkProp(getName(), owner);
         }
         _Deps.erase(it);
+        removePropDeps(obj, owner);
         onRemoveDep(obj);
         hasSetValue();
         return;
@@ -7717,6 +7750,7 @@ void PropertyXLinkContainer::aboutToSetChildValue(App::Property& prop)
             _onBreakLink(xlink->getValue());
             onRemoveDep(obj);
         }
+        removePropDeps(obj, nullptr);
     }
 }
 
@@ -7949,6 +7983,8 @@ void PropertyXLinkContainer::clearDeps()
         removePropBackLinks(owner);
     }
 
+    // upstream's removePropDeps(nullptr, owner-or-null) call is dropped on purpose: removePropBackLinks() above already removes the property back-links
+    // (guarded by isLiveDocumentObject), so a second removal would also take out a legitimate duplicate edge; _PropDeps.clear() follows
     _Deps.clear();
     _PropDeps.clear();
     syncPropDepsRegistry(this, _PropDeps, [this]() {
@@ -7960,6 +7996,21 @@ void PropertyXLinkContainer::clearDeps()
     });
     _XLinks.clear();
     _LinkRestored = false;
+}
+
+void PropertyXLinkContainer::removePropDeps(DocumentObject* obj, DocumentObject* owner)
+{
+    std::erase_if(_PropDeps, [name = getName(), obj, owner](auto const& kv) {
+        auto const& [pair, hidden] = kv;
+        DocumentObject* dep = pair.second;
+        if (obj && dep != obj) {
+            return false;
+        }
+        if (owner && !hidden && dep && dep->isAttachedToDocument()) {
+            dep->_removeBackLinkProp(name, owner, pair.first.c_str());
+        }
+        return true;
+    });
 }
 
 void PropertyXLinkContainer::getLinks(std::vector<App::DocumentObject*>& objs,
