@@ -46,6 +46,7 @@
 #include <string>
 
 #include <BRepAdaptor_Curve.hxx>
+#include <Standard_Version.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <gp_Pnt.hxx>
 #include <BRepGProp.hxx>
@@ -3819,11 +3820,21 @@ Handle(XCAFDimTolObjects_DimensionObject) buildDimension(
     Handle(XCAFDimTolObjects_DimensionObject) o = new XCAFDimTolObjects_DimensionObject();
     o->SetType(type);
     o->SetSemanticName(hs(item->SemanticName.getStrValue()));
-    const double k = isAngular(item->PmiType.getStrValue()) ? std::acos(-1.0) / 180.0 : 1.0;
+    const bool angular = isAngular(item->PmiType.getStrValue());
+    // the unit XCAFDimTolObjects takes an angle in: OCCT 8.0.2 converts degrees to radians when it writes the angle
+    // (8.0.1 wrote the figure as given, so radians went in); the file holds radians either way
+#if OCC_VERSION_HEX >= 0x080002
+    const double k = 1.0;
+    const double markerK = angular ? 180.0 / std::acos(-1.0) : 1.0;
+#else
+    const double k = angular ? std::acos(-1.0) / 180.0 : 1.0;
+    const double markerK = 1.0;
+#endif
     // SetValue resets the values array and with it the bounds, so the value comes first; an item with no stated value
     // (HasValue false, never with bounds) gets the marker nominal, which the repair pass removes from the file again
+    // (an angle's marker goes in scaled so that the file shows the marker itself)
     const bool valueless = !item->HasValue.getValue() && !item->HasBounds.getValue();
-    o->SetValue(valueless ? gNoValueMarker : item->Value.getValue() * k);
+    o->SetValue(valueless ? gNoValueMarker * markerK : item->Value.getValue() * k);
     if (item->HasBounds.getValue()) {
         if (item->BoundsKind.getStrValue() == "range") {
             o->SetUpperBound(item->UpperBound.getValue() * k);
