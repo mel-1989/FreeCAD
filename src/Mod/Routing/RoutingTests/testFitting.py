@@ -538,11 +538,11 @@ class TestFitBom(unittest.TestCase):
 
 class TestFitHygiene(unittest.TestCase):
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    FILES = ("FitSpec.py", "FitGeom.py", "Fitting.py", "Route.py", "Routing.py")
+    FILES = ("FitSpec.py", "FitGeom.py", "Fitting.py", "Route.py", "Routing.py", "Clash.py")
     FORBIDDEN = re.compile(r"\b(ASME|ANSI|ISO|DIN|EN|MSS|ASTM|API|B16|B36|lb)\b|150#|Texas|Wermac|Engineers|ToolBox")
 
     def test_spdx_headers(self):
-        for name in self.FILES + ("RoutingTests/testFitting.py", "RoutingTests/testRepair.py", "RoutingTests/testRepair3.py"):
+        for name in self.FILES + ("RoutingTests/testFitting.py", "RoutingTests/testRepair.py", "RoutingTests/testRepair3.py", "RoutingTests/testClash.py"):
             with open(os.path.join(self.ROOT, name)) as fh:
                 self.assertEqual(fh.readline().strip(), "# SPDX-License-Identifier: LGPL-2.1-or-later", name)
 
