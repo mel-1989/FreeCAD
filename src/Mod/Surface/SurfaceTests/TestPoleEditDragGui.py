@@ -63,6 +63,7 @@ class TestPoleEditDragGui(_Helpers, unittest.TestCase):
         self.src.Shape = cubic_face(6, 8)
         self.doc.recompute()
         self.view = FreeCADGui.ActiveDocument.ActiveView
+        self.view.setAnimationEnabled(False)  # R146: a fit or a standard view would animate for about a second; the tests only read the end camera
         FreeCADGui.runCommand("Std_OrthographicCamera")
         self.view.setNavigationType("Gui::CADNavigationStyle")
         self.view.viewIsometric()
@@ -450,6 +451,7 @@ class TestPoleEditDragGui(_Helpers, unittest.TestCase):
         src2 = doc2.addObject("Part::Feature", "Src2")
         src2.Shape = cubic_face(6, 8)
         doc2.recompute()
+        FreeCADGui.ActiveDocument.ActiveView.setAnimationEnabled(False)
         FreeCADGui.ActiveDocument.ActiveView.viewIsometric()
         FreeCADGui.ActiveDocument.ActiveView.fitAll()
         _pump()
@@ -615,6 +617,7 @@ class TestPoleEditTwoViewsGui(_Helpers, unittest.TestCase):
         FreeCADGui.runCommand("Std_ViewCreate")
         _pump(6)
         second = FreeCADGui.ActiveDocument.ActiveView
+        second.setAnimationEnabled(False)
         second.viewIsometric()
         second.fitAll()
         _pump(4)

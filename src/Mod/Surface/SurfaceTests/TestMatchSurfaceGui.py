@@ -48,6 +48,7 @@ class TestMatchSurfaceGui(unittest.TestCase):
         self.scene = Scene(self.doc)
         self.src, self.box = self.scene.src, self.scene.box
         self.view = FreeCADGui.ActiveDocument.ActiveView
+        self.view.setAnimationEnabled(False)  # R146: a fit or a standard view would animate for about a second; the tests only read the end camera
         self.view.viewIsometric()
         self.view.fitAll()
         _pump()

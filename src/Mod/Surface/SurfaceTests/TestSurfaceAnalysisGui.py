@@ -24,7 +24,10 @@ import SurfaceAnalysisGui as SG
 V = FreeCAD.Vector
 
 
-def _pump(n=4, d=0.02):
+def _pump(n=4, d=0.005):
+    """Process Qt events n times with a short pause between the rounds (R146: d was 0.02; on the mini a
+    time.sleep(0.02) takes about 75 ms, so each default pump cost 0.3 s and the pumps made up 77 % of the
+    suite's time)."""
     from PySide import QtWidgets
 
     for _ in range(n):
