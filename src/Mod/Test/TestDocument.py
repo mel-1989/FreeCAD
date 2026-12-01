@@ -3366,3 +3366,74 @@ class DocumentFreedObjectReferencedCases(unittest.TestCase):
         b.getObject("X1").setExpression("Placement.Base.z", "X4.Length")
         b.recompute()
         b.removeObject("X1")
+
+class DocumentXLinkRelativePathCases(unittest.TestCase):
+    """A saved cross-document link stores the linked file relative to the owner's file, so the pair still links
+    after both files move together (run 147: upstream 24ea8589aa stored the absolute path; also covers saving the
+    owner into another directory, where a relative path computed at link time would be stale)."""
+
+    def setUp(self):
+        import tempfile
+
+        self.dir = tempfile.mkdtemp(prefix="xlinkrel_")
+        self.docs = []
+
+    def tearDown(self):
+        import shutil
+
+        for n in self.docs:
+            if n in FreeCAD.listDocuments():
+                FreeCAD.closeDocument(n)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _xml(self, path):
+        import zipfile
+
+        with zipfile.ZipFile(path) as z:
+            return z.read("Document.xml").decode("utf-8", "replace")
+
+    def _pair(self, sub):
+        import os
+
+        os.makedirs(os.path.join(self.dir, sub), exist_ok=True)
+        tgt = FreeCAD.newDocument("XRelTarget")
+        own = FreeCAD.newDocument("XRelOwner")
+        self.docs += [tgt.Name, own.Name]
+        box = tgt.addObject("App::FeaturePython", "Box")
+        box.addProperty("App::PropertyFloat", "Size").Size = 3.0
+        tgt.saveAs(os.path.join(self.dir, sub, "target.FCStd"))
+        own.saveAs(os.path.join(self.dir, sub, "owner.FCStd"))  # a cross-document link needs a saved owner
+        o = own.addObject("App::FeaturePython", "Owner")
+        o.addProperty("App::PropertyXLink", "One").One = box
+        o.addProperty("App::PropertyXLinkSubList", "Many").Many = [(box, "")]
+        own.save()
+        return tgt, own
+
+    def test_saved_link_is_relative_and_survives_a_move(self):
+        import os
+        import shutil
+
+        tgt, own = self._pair("a")
+        x = self._xml(os.path.join(self.dir, "a", "owner.FCStd"))
+        self.assertEqual(x.count('file="target.FCStd"'), 2, x[x.find("<XLink"):][:400])
+        self.assertNotIn(self.dir, x)
+        for d in (own, tgt):
+            FreeCAD.closeDocument(d.Name)
+        shutil.move(os.path.join(self.dir, "a"), os.path.join(self.dir, "b"))
+        own = FreeCAD.openDocument(os.path.join(self.dir, "b", "owner.FCStd"))
+        self.docs += [own.Name]
+        loaded = [d for d in FreeCAD.listDocuments().values() if d.FileName == os.path.join(self.dir, "b", "target.FCStd")]
+        self.assertEqual(len(loaded), 1, [d.FileName for d in FreeCAD.listDocuments().values()])
+        self.docs += [loaded[0].Name]
+        o = own.getObject("Owner")
+        self.assertEqual(o.One.Size, 3.0)
+        self.assertEqual(o.One.Document.FileName, os.path.join(self.dir, "b", "target.FCStd"))
+
+    def test_save_as_into_another_directory_rewrites_the_relative_path(self):
+        import os
+
+        tgt, own = self._pair("a")
+        os.makedirs(os.path.join(self.dir, "c", "d"))
+        own.saveAs(os.path.join(self.dir, "c", "d", "owner.FCStd"))
+        x = self._xml(os.path.join(self.dir, "c", "d", "owner.FCStd"))
+        self.assertEqual(x.count('file="../../a/target.FCStd"'), 2, x[x.find("<XLink"):][:400])

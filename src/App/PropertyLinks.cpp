@@ -5875,7 +5875,20 @@ void PropertyXLink::Save(Base::Writer& writer) const
         writer.Stream() << writer.ind() << "<XLink name=\"" << _pcLink->getExportName();
     }
     else {
-        const char* path = getDocumentPath();
+        // Upstream 24ea8589aa wrote getDocumentPath() here, which is the linked document's absolute
+        // path whenever it is open, so every saved cross-document link carried a machine path and broke
+        // when the pair of files moved. Store it relative to the owner's file, computed from the live
+        // linked document (which keeps that commit's fix for a stale filePath), else the stored one.
+        std::string _relPath;
+        if (docInfo && !Base::Tools::isNullOrEmpty(owner->getDocument()->getFileName())) {
+            try {
+                _relPath = DocInfo::getDocPath(docInfo->filePath(), owner->getDocument(), true);
+            }
+            catch (Base::Exception&) {
+                _relPath.clear();
+            }
+        }
+        const char* path = _relPath.empty() ? filePath.c_str() : _relPath.c_str();
         std::string _path;
         if (exporting) {
             // Here means we are exporting the owner but not exporting the
