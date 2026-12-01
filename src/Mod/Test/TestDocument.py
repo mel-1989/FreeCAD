@@ -3280,6 +3280,36 @@ class DocumentExpressionTargetDestroyedCases(unittest.TestCase):
         finally:
             FreeCAD.closeDocument(doc.Name)
 
+    def test_remove_target_in_transaction_undo_restores_one_edge(self):
+        # upstream 70617f388d added removePropDeps(obj, owner) to PropertyXLinkContainer::breakLink, which
+        # erases the owner's _PropDeps entry for a removed target; undo of the removal must still give back
+        # exactly one ExpressionEngine edge, and the owner must follow its target again (run 148)
+        doc = FreeCAD.newDocument("TargetUndo")
+        doc.UndoMode = 1
+        try:
+            tgt = doc.addObject("Part::Box", "Tgt")
+            owner = doc.addObject("Part::Box", "O")
+            owner.setExpression("Placement.Base.x", "Tgt.Length")
+            doc.recompute()
+            self.assertEqual([(e.FromObj.Name, e.FromProp) for e in tgt.InListProp], [("O", "ExpressionEngine")])
+            doc.openTransaction("rmT")
+            doc.removeObject("Tgt")
+            doc.commitTransaction()
+            self.assertEqual(owner.OutList, [])
+            for i in range(3):
+                doc.undo()
+                tgt = doc.getObject("Tgt")
+                self.assertIsNotNone(tgt)
+                self.assertEqual([(e.FromObj.Name, e.FromProp) for e in tgt.InListProp], [("O", "ExpressionEngine")])
+                self.assertEqual([o.Name for o in tgt.InList], ["O"])
+                tgt.Length = 40 + i
+                doc.recompute()
+                self.assertEqual(owner.Placement.Base.x, 40 + i)
+                doc.redo()
+                self.assertEqual(owner.OutList, [])
+        finally:
+            FreeCAD.closeDocument(doc.Name)
+
     def test_cleared_undo_keeps_no_dangling_edge(self):
         doc, tgt, live, owner = self._owner_doc()
         try:
