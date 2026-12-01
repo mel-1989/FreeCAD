@@ -218,7 +218,7 @@ class PartsListTest(unittest.TestCase):
             os.path.join("ASME Y14.1", "A", "landscape", "ANSIA_Landscape.svg"),
             os.path.join("Arch", "A", "landscape", "Arch_A_Landscape.svg"),  # was ISO/A4_Landscape_TD.svg (removed upstream): also no frame rectangle, title block fields
             os.path.join("Blank", "A4", "landscape", "A4_blank_landscape.svg"),
-            os.path.join("Blank", "AINSIA", "landscape", "ANSIA_blank_landscape.svg"),  # was ISO/A4_Landscape_blank.svg, now identical to the A4 blank above
+            os.path.join("Blank", "AINSIA", "landscape", "ANSIA_blank_landscape.svg"),  # was ISO/A4_Landscape_blank.svg (removed upstream, byte-identical to the A4 blank above); a second, US-letter-size frameless blank
         ):
             page = self.page(tpl)
             W, H = page.Template.Width.Value, page.Template.Height.Value
