@@ -38,13 +38,20 @@ VOLUME_TOL = 1e-6
 
 def _vector(p, i):
     try:
-        v = V(float(p[0]), float(p[1]), float(p[2]))
+        c = (p[0], p[1], p[2])
     except Exception:
         try:
-            v = V(float(p.x), float(p.y), float(p.z))
+            c = (p.x, p.y, p.z)
         except Exception:
             raise RoutingError("point %d is not a 3D point: %r" % (i + 1, p))
-    if not all(math.isfinite(c) for c in (v.x, v.y, v.z)):
+    for x in c:
+        if isinstance(x, bool):
+            raise RoutingError("point %d coordinate must be a number, not a boolean" % (i + 1))
+    try:
+        v = V(float(c[0]), float(c[1]), float(c[2]))
+    except Exception:
+        raise RoutingError("point %d is not a 3D point: %r" % (i + 1, p))
+    if not all(math.isfinite(k) for k in (v.x, v.y, v.z)):
         raise RoutingError("point %d has non-finite coordinates" % (i + 1))
     return v
 
@@ -73,6 +80,28 @@ def _merge_collinear(pts):
     return pts
 
 
+def clean_points(pts):
+    """Refuse duplicates and a closed path, merge collinear interior points, need two points (``plan_route`` rules)."""
+    for i in range(len(pts) - 1):
+        if (pts[i + 1] - pts[i]).Length < DUPLICATE_TOL:
+            raise RoutingError("points %d and %d are the same point (duplicate)" % (i + 1, i + 2))
+    if len(pts) > 2 and (pts[-1] - pts[0]).Length < DUPLICATE_TOL:
+        raise RoutingError("the route is closed (first point equals the last); a route is an open path")
+    pts = _merge_collinear(pts)
+    if len(pts) < 2:
+        raise RoutingError("a route needs at least two points")
+    return pts
+
+
+def check_hairpins(thetas):
+    """Refuse a turn (radians, one per interior point) above the hairpin limit."""
+    for i, th in enumerate(thetas):
+        if math.degrees(th) > HAIRPIN_DEG:
+            raise RoutingError(
+                "the turn at point %d is %.4f degrees, above %.1f (a hairpin)" % (i + 2, math.degrees(th), HAIRPIN_DEG)
+            )
+
+
 def plan_route(points, radius, min_straight=1e-3):
     """Closed-form plan of a route: merged points, angles, tangents, straights, rotations, cut length.
 
@@ -84,14 +113,7 @@ def plan_route(points, radius, min_straight=1e-3):
         raise RoutingError("radius must be positive, got %.6g mm" % radius)
     if min_straight < 0.0:
         raise RoutingError("min_straight must not be negative, got %.6g mm" % min_straight)
-    for i in range(len(pts) - 1):
-        if (pts[i + 1] - pts[i]).Length < DUPLICATE_TOL:
-            raise RoutingError("points %d and %d are the same point (duplicate)" % (i + 1, i + 2))
-    if len(pts) > 2 and (pts[-1] - pts[0]).Length < DUPLICATE_TOL:
-        raise RoutingError("the route is closed (first point equals the last); a route is an open path")
-    pts = _merge_collinear(pts)
-    if len(pts) < 2:
-        raise RoutingError("a route needs at least two points")
+    pts = clean_points(pts)
     n_seg = len(pts) - 1
     seg = [pts[i + 1] - pts[i] for i in range(n_seg)]
     lengths = [s.Length for s in seg]
@@ -100,11 +122,7 @@ def plan_route(points, radius, min_straight=1e-3):
     for i in range(n_seg - 1):
         dot = max(-1.0, min(1.0, units[i].dot(units[i + 1])))
         thetas.append(math.atan2(units[i].cross(units[i + 1]).Length, dot))
-    for i, th in enumerate(thetas):
-        if math.degrees(th) > HAIRPIN_DEG:
-            raise RoutingError(
-                "the turn at point %d is %.4f degrees, above %.1f (a hairpin)" % (i + 2, math.degrees(th), HAIRPIN_DEG)
-            )
+    check_hairpins(thetas)
     tangents = [radius * math.tan(th / 2.0) for th in thetas]
     straights = []
     for i in range(n_seg):

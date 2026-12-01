@@ -4,21 +4,24 @@
 A ``Part::FeaturePython`` with a ``Route`` proxy holds the route points (in the frame of its
 container), the spec string, the centreline radius and the minimum straight; ``execute`` builds the
 tube with ``RouteGeom.build_route``. ``Report`` holds the JSON of ``plan_route`` and ``Length`` the
-cut length. A tube spec is stored as its size string ``"<od> x <wall> mm"`` (six significant
+cut length, both for display only (R148: no function reads a number from them). A tube spec is stored as its size string ``"<od> x <wall> mm"`` (six significant
 digits), so a feature built from a tube with more digits uses the rounded values.
 
-Bill of materials: row keys are copied from the weldment BOM (not imported) so a PDM reader can
+Bill of materials (routes and fitting features): row keys are copied from the weldment BOM (not imported) so a PDM reader can
 treat the lines alike. Identical cuts (same kind, family, size and cut length within 1e-6 mm) are
 summed into one row. Mass is the solid volume times the steel density. Public sources: see
 ``RouteSpec``. Clean room: no piping workbench code was opened.
 """
 
 import json
+import math
 import os
 
 import FreeCAD
 import Part
 
+import FitGeom
+import FitSpec
 import RouteGeom
 import RouteSpec
 from RouteSpec import RoutingError
@@ -31,6 +34,8 @@ KEYS = [
 ]
 
 CUT_TOL = 1e-6
+# Relative difference of a shape volume from its closed form beyond which a feature is stale.
+STALE_TOL = 1e-6
 
 
 def _report_json(plan):
@@ -92,11 +97,8 @@ def makeRoute(points, spec, radius, doc=None, name="Route", container=None):
         pts = [RouteGeom._vector(p, i) for i, p in enumerate(points)]
     except TypeError:
         raise RoutingError("points must be a sequence of 3D points, got %r" % (points,))
+    doc = RouteSpec.check_target(doc, name, container)
     RouteGeom.build_route(pts, spec, radius)
-    if doc is None:
-        doc = (container.Document if container is not None else None) or FreeCAD.ActiveDocument
-        if doc is None:
-            raise RoutingError("no document: open one or pass doc")
     obj = doc.addObject("Part::FeaturePython", name)
     Route(obj)
     obj.Points = pts
@@ -145,38 +147,92 @@ def _doc_name(doc):
     return doc.Label
 
 
+def _shape_volume(obj, what):
+    try:
+        if obj.Shape.isNull():
+            raise ValueError("null shape")
+        return abs(obj.Shape.Volume)
+    except Exception:
+        raise RoutingError("%s %s has no valid shape: recompute the document" % (what, obj.Label))
+
+
+def _checked_route(obj):
+    """Cut length and bend count of a route from its current inputs (never from ``Length`` or ``Report``).
+
+    Refuses a route whose shape does not match them (edited without a recompute)."""
+    vol = _shape_volume(obj, "route")
+    plan = _plan(obj)
+    spec = RouteSpec.spec_from_size(obj.Spec)
+    ro = spec["od"] / 2.0
+    expected = math.pi * (ro * ro - (ro - spec["wall"]) ** 2) * plan["cut_length"]
+    if abs(vol - expected) > STALE_TOL * expected:
+        raise RoutingError("route %s is stale: recompute the document" % obj.Label)
+    return spec, plan["cut_length"], plan["bend_count"]
+
+
+def is_fitting(obj):
+    return getattr(obj, "Proxy", None).__class__.__name__ == "Fitting"
+
+
+def _checked_fitting(obj):
+    """Spec of a fitting from its properties; refuses a shape that does not match the spec's closed form (stale)."""
+    vol = _shape_volume(obj, "fitting")
+    spec = FitSpec.fitting_spec(obj.Kind, obj.Spec, obj.Spec2 or None)
+    expected = FitGeom.fitting_volume(spec)
+    if abs(vol - expected) > STALE_TOL * expected:
+        raise RoutingError("fitting %s is stale: recompute the document" % obj.Label)
+    return spec
+
+
 def bom_rows(doc):
-    """BOM lines for every route feature of ``doc`` (keys ``KEYS``, items 1..n)."""
-    feats = [o for o in doc.Objects if is_route(o)]
+    """BOM lines for every route and fitting feature of ``doc`` (keys ``KEYS``, items 1..n, order of first appearance).
+
+    Route numbers come from the plan of the current inputs, like ``bend_table``; ``Report`` and ``Length`` are display
+    only. A route or fitting whose shape is out of date raises ``RoutingError``. Identical fittings (same kind, family
+    and size) are one row; a fitting row has no length and no angles, its mass is the nominal-wall solid's volume times
+    the steel density."""
+    feats = [o for o in doc.Objects if is_route(o) or is_fitting(o)]
     bad = [o.Name for o in feats if "Invalid" in o.State or "Error" in o.State]
     if bad:
-        raise RoutingError("BOM refused: failed route feature(s) %s" % ", ".join(bad))
-    groups = []  # [kind, family, size, cut, bends, mass_each, quantity]
+        raise RoutingError("BOM refused: failed route or fitting feature(s) %s" % ", ".join(bad))
+    groups = []  # dicts: kind, family, size, cut (None for a fitting), description, mass_each, quantity
     for obj in feats:
-        spec = RouteSpec.spec_from_size(obj.Spec)
-        cut = obj.Length.Value
-        bends = len(json.loads(obj.Report)["thetas_deg"])
+        mass_each = _shape_volume(obj, "fitting" if is_fitting(obj) else "route") * RouteSpec.DENSITY_KG_MM3
+        if is_fitting(obj):
+            spec = _checked_fitting(obj)
+            for g in groups:
+                if g["cut"] is None and (g["kind"], g["family"], g["size"]) == (spec["kind"], spec["family"], spec["size"]):
+                    g["quantity"] += 1
+                    break
+            else:
+                groups.append({"kind": spec["kind"], "family": spec["family"], "size": spec["size"], "cut": None,
+                               "description": spec["description"], "mass_each": mass_each, "quantity": 1})
+            continue
+        spec, cut, bends = _checked_route(obj)
         for g in groups:
-            if g[0] == spec["kind"] and g[1] == spec["family"] and g[2] == spec["size"] and abs(g[3] - cut) <= CUT_TOL:
-                g[6] += 1
+            if (g["cut"] is not None and g["kind"] == spec["kind"] and g["family"] == spec["family"]
+                    and g["size"] == spec["size"] and abs(g["cut"] - cut) <= CUT_TOL):
+                g["quantity"] += 1
                 break
         else:
-            groups.append([spec["kind"], spec["family"], spec["size"], cut, bends,
-                           abs(obj.Shape.Volume) * RouteSpec.DENSITY_KG_MM3, 1])
+            groups.append({"kind": spec["kind"], "family": spec["family"], "size": spec["size"], "cut": cut,
+                           "description": "%s %s, cut %.3f mm, %d bends" % (spec["family"], spec["size"], cut, bends),
+                           "mass_each": mass_each, "quantity": 1})
     name = _doc_name(doc)
     rows = []
-    for n, (kind, fam, size, cut, bends, each, qty) in enumerate(groups, 1):
+    for n, g in enumerate(groups, 1):
+        cut, qty = g["cut"], g["quantity"]
         row = {
             "item": n,
-            "kind": kind,
-            "description": "%s %s, cut %.3f mm, %d bends" % (fam, size, cut, bends),
-            "family": fam,
-            "size": size,
+            "kind": g["kind"],
+            "description": g["description"],
+            "family": g["family"],
+            "size": g["size"],
             "length_mm": cut,
-            "total_length_mm": cut * qty,
+            "total_length_mm": None if cut is None else cut * qty,
             "quantity": qty,
-            "mass_each_kg": each,
-            "mass_kg": each * qty,
+            "mass_each_kg": g["mass_each"],
+            "mass_kg": g["mass_each"] * qty,
             "material": RouteSpec.MATERIAL,
             "start_angle_deg": None,
             "end_angle_deg": None,
