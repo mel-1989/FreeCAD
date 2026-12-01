@@ -38,13 +38,20 @@ VOLUME_TOL = 1e-6
 
 def _vector(p, i):
     try:
-        v = V(float(p[0]), float(p[1]), float(p[2]))
+        c = (p[0], p[1], p[2])
     except Exception:
         try:
-            v = V(float(p.x), float(p.y), float(p.z))
+            c = (p.x, p.y, p.z)
         except Exception:
             raise RoutingError("point %d is not a 3D point: %r" % (i + 1, p))
-    if not all(math.isfinite(c) for c in (v.x, v.y, v.z)):
+    for x in c:
+        if isinstance(x, bool):
+            raise RoutingError("point %d coordinate must be a number, not a boolean" % (i + 1))
+    try:
+        v = V(float(c[0]), float(c[1]), float(c[2]))
+    except Exception:
+        raise RoutingError("point %d is not a 3D point: %r" % (i + 1, p))
+    if not all(math.isfinite(k) for k in (v.x, v.y, v.z)):
         raise RoutingError("point %d has non-finite coordinates" % (i + 1))
     return v
 

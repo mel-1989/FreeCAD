@@ -12,3 +12,4 @@ from RoutingTests.testRoute import (  # noqa: F401
     TestPlan,
     TestTables,
 )
+from RoutingTests.testRepair import TestR148  # noqa: F401

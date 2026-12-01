@@ -4,7 +4,7 @@
 A ``Part::FeaturePython`` with a ``Route`` proxy holds the route points (in the frame of its
 container), the spec string, the centreline radius and the minimum straight; ``execute`` builds the
 tube with ``RouteGeom.build_route``. ``Report`` holds the JSON of ``plan_route`` and ``Length`` the
-cut length. A tube spec is stored as its size string ``"<od> x <wall> mm"`` (six significant
+cut length, both for display only (R148: no function reads a number from them). A tube spec is stored as its size string ``"<od> x <wall> mm"`` (six significant
 digits), so a feature built from a tube with more digits uses the rounded values.
 
 Bill of materials: row keys are copied from the weldment BOM (not imported) so a PDM reader can
@@ -14,6 +14,7 @@ summed into one row. Mass is the solid volume times the steel density. Public so
 """
 
 import json
+import math
 import os
 
 import FreeCAD
@@ -31,6 +32,8 @@ KEYS = [
 ]
 
 CUT_TOL = 1e-6
+# Relative difference of a shape volume from its closed form beyond which a feature is stale.
+STALE_TOL = 1e-6
 
 
 def _report_json(plan):
@@ -145,17 +148,31 @@ def _doc_name(doc):
     return doc.Label
 
 
+def _checked_route(obj):
+    """Cut length and bend count of a route from its current inputs (never from ``Length`` or ``Report``).
+
+    Refuses a route whose shape does not match them (edited without a recompute)."""
+    plan = _plan(obj)
+    spec = RouteSpec.spec_from_size(obj.Spec)
+    ro = spec["od"] / 2.0
+    expected = math.pi * (ro * ro - (ro - spec["wall"]) ** 2) * plan["cut_length"]
+    if abs(abs(obj.Shape.Volume) - expected) > STALE_TOL * expected:
+        raise RoutingError("route %s is stale: recompute the document" % obj.Label)
+    return spec, plan["cut_length"], plan["bend_count"]
+
+
 def bom_rows(doc):
-    """BOM lines for every route feature of ``doc`` (keys ``KEYS``, items 1..n)."""
+    """BOM lines for every route feature of ``doc`` (keys ``KEYS``, items 1..n).
+
+    Numbers come from the plan of the current inputs, like ``bend_table``; ``Report`` and ``Length``
+    are display only. A route whose shape is out of date raises ``RoutingError``."""
     feats = [o for o in doc.Objects if is_route(o)]
     bad = [o.Name for o in feats if "Invalid" in o.State or "Error" in o.State]
     if bad:
         raise RoutingError("BOM refused: failed route feature(s) %s" % ", ".join(bad))
     groups = []  # [kind, family, size, cut, bends, mass_each, quantity]
     for obj in feats:
-        spec = RouteSpec.spec_from_size(obj.Spec)
-        cut = obj.Length.Value
-        bends = len(json.loads(obj.Report)["thetas_deg"])
+        spec, cut, bends = _checked_route(obj)
         for g in groups:
             if g[0] == spec["kind"] and g[1] == spec["family"] and g[2] == spec["size"] and abs(g[3] - cut) <= CUT_TOL:
                 g[6] += 1

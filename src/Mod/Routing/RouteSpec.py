@@ -95,7 +95,9 @@ _MULTIPLE = re.compile(r"^(\S+)D$")
 
 
 def _finite(x, what):
-    if isinstance(x, bool) or not isinstance(x, (int, float)):
+    if isinstance(x, bool):
+        raise RoutingError("%s must be a number, not a boolean" % what)
+    if not isinstance(x, (int, float)):
         try:
             x = float(x)
         except (TypeError, ValueError):
