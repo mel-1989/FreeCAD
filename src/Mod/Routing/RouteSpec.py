@@ -214,6 +214,11 @@ def check_target(doc, name, container):
     if container is not None:
         if not (hasattr(container, "addObject") and hasattr(container, "Document")):
             raise RoutingError("container must be a group object such as an App::Part or None, got %r" % (container,))
+        if hasattr(container, "isDerivedFrom") and container.isDerivedFrom("PartDesign::Body"):
+            raise RoutingError(
+                "container %s is a Body, which cannot hold a routing feature: use the App::Part or document that contains it"
+                % getattr(container, "Label", container)
+            )
         if doc is not None and container.Document != doc:
             raise RoutingError("container belongs to another document than doc")
     if doc is None:

@@ -23,3 +23,4 @@ from RoutingTests.testFitting import (  # noqa: F401
     TestFitTables,
 )
 from RoutingTests.testRepair2 import TestR149  # noqa: F401
+from RoutingTests.testRepair3 import TestR156  # noqa: F401
