@@ -514,3 +514,167 @@ class TestInterference(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ----------------------------------------------------- R160: crossings through torus segments
+
+import math  # noqa: E402
+
+import Part  # noqa: E402
+
+V = App.Vector
+R1, R2 = 76.2, 30.1625       # bend radius and tube radius of the DN50 elbow segment used by the repair's oracle
+NOTE_KEYS = {"class", "a", "b", "volume_mm3", "distance_mm", "points"}
+
+
+def _torus_pair(angle3=90.0, tilt=0.0, off=0.0, gap=None, placed=False, torus_first=True, length=400.0):
+    """(doc, assembly): a Part::Torus segment and a cylinder of the tube radius through its arc midpoint (Part-only).
+
+    ``tilt`` turns the cylinder axis from the torus axis about the tangent; ``off`` shifts it sideways;
+    ``gap`` (not None) instead stands the cylinder parallel to the torus axis beside the outer equator.
+    """
+    doc = App.newDocument("R160")
+    asm = doc.addObject("Assembly::AssemblyObject", "Assembly")
+    pa = asm.newObject("App::Part", "PartA") if placed else asm
+    pb = asm.newObject("App::Part", "PartB") if placed else asm
+    T = App.Placement(V(400, 300, -250), App.Rotation(V(1, 2, 3), 37)) if placed else App.Placement()
+    if placed:
+        pa.Placement = T
+    phi = math.radians(angle3 / 2.0)
+    M = V(R1 * math.cos(phi), R1 * math.sin(phi), 0)
+    rh = V(math.cos(phi), math.sin(phi), 0)
+    t = V(-math.sin(phi), math.cos(phi), 0)
+    d = App.Rotation(t, tilt).multVec(V(0, 0, 1))
+    ctr = M + t.cross(d).normalize() * off if off else M
+    if gap is not None:
+        d, ctr = V(0, 0, 1), M + rh * (2 * R2 + gap)
+
+    def torus():
+        o = pa.newObject("Part::Torus", "Torus")
+        o.Radius1, o.Radius2, o.Angle1, o.Angle2, o.Angle3 = R1, R2, -180, 180, angle3
+        return o
+
+    def cylinder():
+        o = pb.newObject("Part::Cylinder", "Cyl")
+        o.Radius, o.Height = R2, length
+        o.Placement = T.multiply(App.Placement(ctr - d * (length / 2), App.Rotation(V(0, 0, 1), d)))
+        return o
+
+    if torus_first:
+        torus()
+        cylinder()
+    else:
+        cylinder()
+        torus()
+    doc.recompute()
+    return doc, asm
+
+
+class TestInterferenceTorus(unittest.TestCase):
+    """Repair R160: a solid crossing a torus segment is interfering, in both argument orders; the volume is absent."""
+
+    def check(self, **kw):
+        out = []
+        for first in (True, False):
+            doc, asm = _torus_pair(torus_first=first, **{k: v for k, v in kw.items() if k != "clearance"})
+            try:
+                out.append(Interference.check(asm, clearance=kw.get("clearance", 0.0)))
+            finally:
+                App.closeDocument(doc.Name)
+        return out
+
+    def assert_crossing(self, **kw):
+        for rep in self.check(**kw):
+            self.assertEqual(rep["errors"], [])
+            self.assertEqual([p["class"] for p in rep["pairs"]], ["interfering"], rep["pairs"])
+            self.assertIsNone(rep["pairs"][0]["volume_mm3"])
+            self.assertIn("toroidal", rep["pairs"][0]["volume_note"])
+
+    def test_offset_1e6_crossing(self):
+        self.assert_crossing(off=1e-6)
+
+    def test_tilt_45_crossing(self):
+        self.assert_crossing(tilt=45.0)
+
+    def test_radial_crossing(self):
+        self.assert_crossing(tilt=90.0)
+
+    def test_45_degree_segment_radial_crossing(self):
+        self.assert_crossing(angle3=45.0, tilt=90.0)
+
+    def test_placed_crossing(self):
+        self.assert_crossing(tilt=45.0, placed=True)
+        self.assert_crossing(off=1e-6, placed=True)
+
+    def test_shallow_overlap_half_millimetre(self):
+        self.assert_crossing(gap=-0.5)
+
+    def test_tangent_is_touching_not_clashing(self):
+        for g in (0.0, 1e-7):
+            for rep in self.check(gap=g):
+                self.assertEqual([p["class"] for p in rep["pairs"]], ["touching"], rep["pairs"])
+                self.assertEqual(rep["pairs"][0]["volume_mm3"], 0.0)
+                self.assertNotIn("volume_note", rep["pairs"][0])
+
+    def test_clear_and_close(self):
+        for rep in self.check(gap=5.0):
+            self.assertEqual(rep["pairs"], [])
+        for rep in self.check(gap=0.5, clearance=1.0):
+            self.assertEqual([p["class"] for p in rep["pairs"]], ["close"])
+
+    def test_report_row_keys_with_and_without_note(self):
+        rep = self.check(tilt=45.0)[0]
+        self.assertEqual(rep["schema"], "cadfork.assembly.interference/1")
+        row = rep["pairs"][0]
+        self.assertEqual(set(row), NOTE_KEYS | {"volume_note"})
+        doc = App.newDocument("R160b")
+        try:
+            asm = doc.addObject("Assembly::AssemblyObject", "Assembly")
+            a = asm.newObject("Part::Box", "A")
+            b = asm.newObject("Part::Box", "B")
+            a.Length = a.Width = a.Height = b.Length = b.Width = b.Height = 10
+            b.Placement = App.Placement(V(5, 0, 0), App.Rotation())
+            doc.recompute()
+            plain = Interference.check(asm)["pairs"][0]
+        finally:
+            App.closeDocument(doc.Name)
+        self.assertEqual(set(plain), NOTE_KEYS)
+        self.assertAlmostEqual(plain["volume_mm3"], 500.0, delta=500e-6)
+
+    def test_non_torus_volume_kept(self):
+        doc = App.newDocument("R160c")
+        try:
+            asm = doc.addObject("Assembly::AssemblyObject", "Assembly")
+            b = asm.newObject("Part::Box", "Box")
+            b.Length = b.Width = b.Height = 40
+            c = asm.newObject("Part::Cylinder", "Cyl")
+            c.Radius, c.Height = 10.0, 100.0
+            c.Placement = App.Placement(V(20, 20, -30), App.Rotation())
+            doc.recompute()
+            rep = Interference.check(asm)
+        finally:
+            App.closeDocument(doc.Name)
+        self.assertEqual([p["class"] for p in rep["pairs"]], ["interfering"])
+        self.assertAlmostEqual(rep["pairs"][0]["volume_mm3"], math.pi * 100 * 40, delta=1e-6 * math.pi * 4000)
+
+    def test_panel_row_renders_none_volume(self):
+        # the panel module needs FreeCADGui; its row builder calls Interference.volume_text, tested here
+        rep = self.check(tilt=45.0)[0]
+        self.assertEqual(Interference.volume_text(rep["pairs"][0]), "\u2014")
+        row = dict(rep["pairs"][0], volume_mm3=12.5)
+        self.assertEqual(Interference.volume_text(row), "12.500")
+        self.assertEqual(Interference.volume_text(dict(row, **{"class": "touching"})), "-")
+
+    def test_budget_exceeded_is_an_error_row(self):
+        from AgentCore.verify import witness
+        saved = witness.BUDGET
+        try:
+            witness.BUDGET = 5
+            doc, asm = _torus_pair(gap=0.5)
+            try:
+                rep = Interference.check(asm, clearance=1.0)
+            finally:
+                App.closeDocument(doc.Name)
+        finally:
+            witness.BUDGET = saved
+        self.assertEqual([e["kind"] for e in rep["errors"]], ["pair"])

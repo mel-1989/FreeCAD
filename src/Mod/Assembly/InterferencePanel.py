@@ -386,7 +386,7 @@ class TaskCheckInterference:
     @staticmethod
     def _pair_cells(r):
         cls = r["class"]
-        vol = "%.3f" % r["volume_mm3"] if cls == "interfering" else "-"
+        vol = I.volume_text(r)
         dist = "-" if cls == "interfering" else "%.3f" % r["distance_mm"]
         return [CLASS_TEXT[cls], part_text(r["a"]), part_text(r["b"]), vol, dist]
 
@@ -449,7 +449,10 @@ class TaskCheckInterference:
         if rec["class"] == "interfering":
             common = a.common(b)
             shown = self.highlight.show(a, b, common=common)
-            text = translate("Assembly", "%s share %.3f mm³") % (names, common.Volume)
+            if rec.get("volume_mm3") is None:
+                text = translate("Assembly", "%s interfere (%s)") % (names, rec.get("volume_note", "volume not reported"))
+            else:
+                text = translate("Assembly", "%s share %.3f mm³") % (names, rec["volume_mm3"])
             self.details.setText(text + (translate("Assembly", " (red in the 3D view).") if shown else "."))
             return
         pts = rec.get("points")
