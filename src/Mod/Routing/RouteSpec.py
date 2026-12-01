@@ -199,3 +199,25 @@ def bend_radius(spec, how):
     if r <= 0.0:
         raise RoutingError("radius must be positive, got %.6g mm" % r)
     return r
+
+
+def check_target(doc, name, container):
+    """Validate the ``doc``, ``name`` and ``container`` arguments of a feature maker before anything is added.
+
+    Returns the document to use (``doc``, the container's, or the active one)."""
+    import FreeCAD
+
+    if doc is not None and not isinstance(doc, FreeCAD.Document):
+        raise RoutingError("doc must be a document or None, got %r" % (doc,))
+    if not isinstance(name, str) or not name:
+        raise RoutingError("name must be a non-empty string, got %r" % (name,))
+    if container is not None:
+        if not (hasattr(container, "addObject") and hasattr(container, "Document")):
+            raise RoutingError("container must be a group object such as an App::Part or None, got %r" % (container,))
+        if doc is not None and container.Document != doc:
+            raise RoutingError("container belongs to another document than doc")
+    if doc is None:
+        doc = (container.Document if container is not None else None) or FreeCAD.ActiveDocument
+        if doc is None:
+            raise RoutingError("no document: open one or pass doc")
+    return doc

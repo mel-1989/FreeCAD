@@ -89,14 +89,6 @@ def _check_placement(placement):
     return placement
 
 
-def _document(doc, container):
-    if doc is None:
-        doc = (container.Document if container is not None else None) or FreeCAD.ActiveDocument
-        if doc is None:
-            raise RoutingError("no document: open one or pass doc")
-    return doc
-
-
 def makeFitting(kind, size, size2=None, placement=None, doc=None, name="Fitting", container=None):
     """Add a fitting feature, recompute it and return it.
 
@@ -104,8 +96,8 @@ def makeFitting(kind, size, size2=None, placement=None, doc=None, name="Fitting"
     ``placement`` moves the local solid inside ``container`` (an ``App::Part`` or similar) or the document."""
     spec = FitSpec.fitting_spec(kind, size, size2)
     placement = _check_placement(placement)
+    doc = RouteSpec.check_target(doc, name, container)
     FitGeom.build_fitting(spec)
-    doc = _document(doc, container)
     obj = doc.addObject("Part::FeaturePython", name)
     Fitting(obj)
     obj.Kind = kind
@@ -179,6 +171,7 @@ def fit_route(points, size, doc=None, container=None, turn_tol_deg=TURN_TOL_DEFA
     with a straight. Every interior turn must be within ``turn_tol_deg`` (0 < tol <= 1) of 90 or 45 degrees. The walk
     starts at the first point along the first segment; ``end_offset_mm`` is the distance from its end to the last point.
     Nothing is added unless every piece builds."""
+    doc = RouteSpec.check_target(doc, name, container)
     spec = FitSpec._pipe(size, "fitting size")
     dn = spec["dn"]
     turn_tol = RouteSpec._finite(turn_tol_deg, "turn_tol_deg")
@@ -192,7 +185,6 @@ def fit_route(points, size, doc=None, container=None, turn_tol_deg=TURN_TOL_DEFA
     except TypeError:
         raise RoutingError("points must be a sequence of 3D points, got %r" % (points,))
     pts, units, nominal, takes, straights = _walk_plan(pts, dn, turn_tol, min_straight)
-    doc = _document(doc, container)
     radius = float(FitSpec.ELBOW_LR[dn])
 
     made = []

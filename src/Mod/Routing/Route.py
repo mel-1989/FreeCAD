@@ -97,11 +97,8 @@ def makeRoute(points, spec, radius, doc=None, name="Route", container=None):
         pts = [RouteGeom._vector(p, i) for i, p in enumerate(points)]
     except TypeError:
         raise RoutingError("points must be a sequence of 3D points, got %r" % (points,))
+    doc = RouteSpec.check_target(doc, name, container)
     RouteGeom.build_route(pts, spec, radius)
-    if doc is None:
-        doc = (container.Document if container is not None else None) or FreeCAD.ActiveDocument
-        if doc is None:
-            raise RoutingError("no document: open one or pass doc")
     obj = doc.addObject("Part::FeaturePython", name)
     Route(obj)
     obj.Points = pts
@@ -150,15 +147,25 @@ def _doc_name(doc):
     return doc.Label
 
 
+def _shape_volume(obj, what):
+    try:
+        if obj.Shape.isNull():
+            raise ValueError("null shape")
+        return abs(obj.Shape.Volume)
+    except Exception:
+        raise RoutingError("%s %s has no valid shape: recompute the document" % (what, obj.Label))
+
+
 def _checked_route(obj):
     """Cut length and bend count of a route from its current inputs (never from ``Length`` or ``Report``).
 
     Refuses a route whose shape does not match them (edited without a recompute)."""
+    vol = _shape_volume(obj, "route")
     plan = _plan(obj)
     spec = RouteSpec.spec_from_size(obj.Spec)
     ro = spec["od"] / 2.0
     expected = math.pi * (ro * ro - (ro - spec["wall"]) ** 2) * plan["cut_length"]
-    if abs(abs(obj.Shape.Volume) - expected) > STALE_TOL * expected:
+    if abs(vol - expected) > STALE_TOL * expected:
         raise RoutingError("route %s is stale: recompute the document" % obj.Label)
     return spec, plan["cut_length"], plan["bend_count"]
 
@@ -169,9 +176,10 @@ def is_fitting(obj):
 
 def _checked_fitting(obj):
     """Spec of a fitting from its properties; refuses a shape that does not match the spec's closed form (stale)."""
+    vol = _shape_volume(obj, "fitting")
     spec = FitSpec.fitting_spec(obj.Kind, obj.Spec, obj.Spec2 or None)
     expected = FitGeom.fitting_volume(spec)
-    if abs(abs(obj.Shape.Volume) - expected) > STALE_TOL * expected:
+    if abs(vol - expected) > STALE_TOL * expected:
         raise RoutingError("fitting %s is stale: recompute the document" % obj.Label)
     return spec
 
@@ -189,7 +197,7 @@ def bom_rows(doc):
         raise RoutingError("BOM refused: failed route or fitting feature(s) %s" % ", ".join(bad))
     groups = []  # dicts: kind, family, size, cut (None for a fitting), description, mass_each, quantity
     for obj in feats:
-        mass_each = abs(obj.Shape.Volume) * RouteSpec.DENSITY_KG_MM3
+        mass_each = _shape_volume(obj, "fitting" if is_fitting(obj) else "route") * RouteSpec.DENSITY_KG_MM3
         if is_fitting(obj):
             spec = _checked_fitting(obj)
             for g in groups:
