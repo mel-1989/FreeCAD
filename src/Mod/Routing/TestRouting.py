@@ -13,3 +13,12 @@ from RoutingTests.testRoute import (  # noqa: F401
     TestTables,
 )
 from RoutingTests.testRepair import TestR148  # noqa: F401
+from RoutingTests.testFitting import (  # noqa: F401
+    TestFitBom,
+    TestFitFeature,
+    TestFitHygiene,
+    TestFitMate,
+    TestFitRoute,
+    TestFitSolids,
+    TestFitTables,
+)
