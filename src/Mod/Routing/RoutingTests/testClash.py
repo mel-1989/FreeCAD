@@ -11,8 +11,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import FreeCAD
+import Clash
 import Part
 
 from Routing import (
@@ -461,6 +463,30 @@ class TestR157(ClashCase):
             self.assertLess(rel(pair["volume_mm3"], RING * depth), 1e-3, depth)
             self.doc.removeObject(r.Name)
 
+    def test_end_on_graze_with_a_loose_mate_tol_is_a_clash(self):
+        """A pair mated by tolerance skips the boolean, so only the point witness can see an end-on overlap of depth d."""
+        for depth in (5e-4, 5e-3, 0.05, 0.5):
+            a = self.route([V(0, 0, 0), V(300, 0, 0)], name="A")
+            b = self.route([V(300 - depth, 0, 0), V(600, 0, 0)], name="B")
+            for order in ((a, b), (b, a)):
+                res = clash_check(list(order), mate_tol=2.0 * depth)
+                self.assertEqual([p["kind"] for p in res["pairs"]], ["clash"], depth)
+                self.assertTrue(res["pairs"][0]["mated"], depth)
+            self.doc.removeObject(a.Name)
+            self.doc.removeObject(b.Name)
+
+    def test_mated_route_looping_back_through_the_elbow_arc_is_a_clash(self):
+        el = self.elbow()
+        mid, u, axis, _tang = self.frame(el)
+        port = fitting_ports(el)[1]
+        for name, d in (("radial", u), ("perp", axis)):
+            x = self.route([port["position"], port["position"] + port["axis"] * 1000, mid - d * 200, mid + d * 200], name="X" + name)
+            self.assertTrue(is_mated(el, x), name)
+            for order in ((el, x), (x, el)):
+                res = clash_check(list(order))
+                self.assertEqual([p["kind"] for p in res["pairs"]], ["clash"], name)
+                self.assertTrue(res["pairs"][0]["mated"], name)
+
     def test_routes_through_a_tee_a_reducer_and_a_flange_clash(self):
         for kind, size2 in (("tee", None), ("reducer", "DN40 Sch 40"), ("flange", None)):
             f = makeFitting(kind, DN50, size2, doc=self.doc, name="F" + kind)
@@ -480,6 +506,96 @@ class TestR157(ClashCase):
         kinds = {(p["a"], p["b"]): p["kind"] for p in clash_check([a, b, c], clearance=5.0)["pairs"]}
         self.assertNotIn(("A", "B"), kinds)
         self.assertEqual(kinds.get(("A", "C")), "close")
+
+    def error_scene(self):
+        """B crosses A at x=100 and D at x=200: two clash pairs 100 mm apart, B and D never meet."""
+        a = self.route([V(0, 0, 0), V(300, 0, 0)], name="A")
+        b = self.route([V(100, -200, 0), V(100, 200, 0)], name="B")
+        d = self.route([V(200, -200, 0), V(200, 200, 0)], name="D")
+        self.assertEqual([p["kind"] for p in clash_check([a, b, d])["pairs"]], ["clash", "clash"])
+        return a, b, d
+
+    def check_error_row(self, feats, stage):
+        res = clash_check(feats)
+        rows = {(p["a"], p["b"]): p for p in res["pairs"]}
+        self.assertEqual(sorted(rows), [("A", "B"), ("A", "D")], stage)
+        err = rows[("A", "B")]
+        self.assertEqual(err["kind"], "error", stage)
+        self.assertIsNone(err["volume_mm3"], stage)
+        self.assertIn(stage + " raised", err["message"])
+        self.assertIn("planted", err["message"])
+        self.assertEqual(rows[("A", "D")]["kind"], "clash", stage)
+        self.assertIsNotNone(rows[("A", "D")]["volume_mm3"], stage)
+
+    def test_a_raising_distToShape_is_an_error_row_and_the_other_pairs_are_judged(self):
+        a, b, d = self.error_scene()
+
+        class Raising:
+            """Stands in for the placed shape of the first feature (Part.Shape is an immutable type)."""
+
+            def __init__(self, shape):
+                self._shape = shape
+
+            def __getattr__(self, name):
+                return getattr(self._shape, name)
+
+            def distToShape(self, other):
+                raise RuntimeError("planted")
+
+        real = Clash.global_shape
+        with mock.patch.object(Clash, "global_shape", side_effect=lambda f: Raising(real(f)) if f.Name == "B" else real(f)):
+            res = clash_check([b, a, d])
+        rows = {(p["a"], p["b"]): p for p in res["pairs"]}
+        self.assertEqual(sorted(rows), [("A", "D"), ("B", "A")])
+        self.assertEqual(rows[("B", "A")]["kind"], "error")
+        self.assertIn("distToShape raised", rows[("B", "A")]["message"])
+        self.assertIn("planted", rows[("B", "A")]["message"])
+        self.assertIsNone(rows[("B", "A")]["distance_mm"])
+        self.assertEqual(rows[("A", "D")]["kind"], "clash")
+
+    def test_a_raising_witness_is_an_error_row_and_the_other_pairs_are_judged(self):
+        a, b, d = self.error_scene()
+        real = Clash._witness
+
+        def witness(pair):
+            if pair.b.feature.Name == "B":
+                raise RuntimeError("planted")
+            return real(pair)
+
+        with mock.patch.object(Clash, "_witness", side_effect=witness):
+            self.check_error_row([a, b, d], "witness")
+
+    def test_a_raising_boolean_with_a_silent_witness_is_an_error_row(self):
+        a, b, d = self.error_scene()
+        real_w, real_b = Clash._witness, Clash._boolean
+
+        def witness(pair):
+            return False if pair.b.feature.Name == "B" else real_w(pair)
+
+        def boolean(pair):
+            if pair.b.feature.Name == "B":
+                raise RuntimeError("planted")
+            return real_b(pair)
+
+        with mock.patch.object(Clash, "_witness", side_effect=witness), mock.patch.object(Clash, "_boolean", side_effect=boolean):
+            self.check_error_row([a, b, d], "boolean")
+
+    def test_an_unusable_boolean_with_a_silent_witness_is_an_error_row(self):
+        a, b, d = self.error_scene()
+        real_w, real_b = Clash._witness, Clash._boolean
+
+        def witness(pair):
+            return False if pair.b.feature.Name == "B" else real_w(pair)
+
+        def boolean(pair):
+            return (-5.0, False, "volume is negative") if pair.b.feature.Name == "B" else real_b(pair)
+
+        with mock.patch.object(Clash, "_witness", side_effect=witness), mock.patch.object(Clash, "_boolean", side_effect=boolean):
+            res = clash_check([a, b, d])
+        rows = {(p["a"], p["b"]): p for p in res["pairs"]}
+        self.assertEqual(rows[("A", "B")]["kind"], "error")
+        self.assertIn("boolean unusable", rows[("A", "B")]["message"])
+        self.assertEqual(rows[("A", "D")]["kind"], "clash")
 
     def test_empty_or_invalid_shapes_are_refused(self):
         a, b = self.crossing(10.0)
