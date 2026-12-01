@@ -62,6 +62,10 @@ class TestStateEval(unittest.TestCase):
         self.assertFalse(g("string", "Fillet", ""))
         self.assertFalse(g("number", 6.0, None))
 
+    # The stored run predates upstream's TechDraw template move (51089c6d8e, merged in run 147): its answers name the
+    # file the fixture used then. Its records stay as they were run; only the fixture's truth moved.
+    STORED_TRUTH_ALIASES = {"A4_blank_landscape.svg": "A4_Landscape_blank.svg"}
+
     def test_stored_run_meets_bar(self):
         run = _load("results.json")
         s, res = run["summary"], run["results"]
@@ -72,7 +76,7 @@ class TestStateEval(unittest.TestCase):
         self.assertEqual(s["errors"], 0)
         seen = set()
         for r in res:
-            self.assertEqual(r["truth"], truth[r["task"]]["truth"], r["task"])
+            self.assertEqual(r["truth"], self.STORED_TRUTH_ALIASES.get(truth[r["task"]]["truth"], truth[r["task"]]["truth"]), r["task"])
             self.assertEqual(grade.grade(r["kind"], r["truth"], r["answer"]), r["correct"], r)
             self.assertIn("cost_usd", r)
             self.assertIn("tokens_in", r)
