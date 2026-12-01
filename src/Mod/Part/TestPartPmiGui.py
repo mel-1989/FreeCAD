@@ -587,7 +587,9 @@ class TestPmiDisplaySynthetic(unittest.TestCase):
         dim = doc.getObject("Dim")
         self.assertAlmostEqual(dim.ReferencePlacement.Base.x, 50.0, delta=1e-9)
 
+    @nominal_layout
     def test_item_follows_its_body_and_only_its_body(self):
+        Gui.updateGui()  # the declutter is off now: let the labels return to their nominal places before measuring
         before = {n: bbox_of(p) for n, p in drawn_paths(self.doc).items()}
         body = self.s["box"]
         self.doc.openTransaction("move")
