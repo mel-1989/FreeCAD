@@ -24,3 +24,13 @@ from RoutingTests.testFitting import (  # noqa: F401
 )
 from RoutingTests.testRepair2 import TestR149  # noqa: F401
 from RoutingTests.testRepair3 import TestR156  # noqa: F401
+from RoutingTests.testClash import (  # noqa: F401
+    TestClashErrors,
+    TestClashHygiene,
+    TestClashPurity,
+    TestFrames,
+    TestOverlaps,
+    TestPortsAndMating,
+    TestRandomPoses,
+    TestTouchCloseClear,
+)

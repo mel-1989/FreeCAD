@@ -25,3 +25,4 @@ from FitSpec import (  # noqa: F401
 )
 from FitGeom import build_fitting  # noqa: F401
 from Fitting import fit_route, fitting_ports, is_fitting, makeFitting  # noqa: F401
+from Clash import clash_check, global_shape, is_mated, route_ports  # noqa: F401
