@@ -388,6 +388,30 @@ class TestBom(unittest.TestCase):
             FreeCAD.closeDocument(doc.Name)
 
 
+class TestKernelErrorsWrapped(unittest.TestCase):
+    """Run 145 verifier M3 and L2: only RoutingError leaves the API, for near-straight turns and bad points."""
+
+    def test_tiny_turns_raise_only_routing_error(self):
+        spec = tube_spec(24, 3)
+        for deg in (1e-6, 1e-5, 1e-4, 3e-4, 1e-3):
+            y = 100.0 * math.tan(math.radians(deg))
+            pts = [FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(100, 0, 0), FreeCAD.Vector(200, y, 0)]
+            try:
+                build_route(pts, spec, 40.0)
+            except RoutingError:
+                pass
+
+    def test_make_route_bad_points(self):
+        doc = FreeCAD.newDocument("RouteBadPoints")
+        try:
+            for pts in ([(0, 0), (100, 0)], "abc", None, [None, (1, 2, 3)]):
+                with self.assertRaises(RoutingError):
+                    makeRoute(pts, tube_spec(24, 3), 40.0, doc=doc)
+            self.assertEqual(len(doc.Objects), 0)
+        finally:
+            FreeCAD.closeDocument(doc.Name)
+
+
 class TestHygiene(unittest.TestCase):
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     FORBIDDEN = re.compile(r"\b(ASME|ISO|DIN|EN|B36|B16|ANSI|Texas|Wermac|Engineers Edge|Parker|Swagelok)\b")

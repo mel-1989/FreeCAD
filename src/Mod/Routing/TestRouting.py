@@ -8,6 +8,7 @@ from RoutingTests.testRoute import (  # noqa: F401
     TestErrors,
     TestFeature,
     TestHygiene,
+    TestKernelErrorsWrapped,
     TestPlan,
     TestTables,
 )

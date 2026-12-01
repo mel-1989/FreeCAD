@@ -157,6 +157,15 @@ def build_route(points, spec, radius, min_straight=1e-3):
             "radius %.6g mm must be above the tube radius plus %.2g mm = %.6g mm" % (radius, RADIUS_MARGIN, ro + RADIUS_MARGIN)
         )
     plan = plan_route(points, radius, min_straight)
+    try:
+        return _sweep(plan, radius, ro, ri)
+    except RoutingError:
+        raise
+    except Exception as e:  # run 145 verifier M3: a kernel failure on a near-straight turn must not leak raw
+        raise RoutingError("the route could not be built by the geometry kernel: %s" % (e,)) from e
+
+
+def _sweep(plan, radius, ro, ri):
     pts = plan["points"]
     nbend = plan["bend_count"]
     wire = Part.Wire([Part.makeLine(pts[i], pts[i + 1]) for i in range(len(pts) - 1)])

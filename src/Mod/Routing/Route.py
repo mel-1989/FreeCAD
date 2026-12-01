@@ -88,7 +88,10 @@ def makeRoute(points, spec, radius, doc=None, name="Route", container=None):
     if isinstance(radius, str):
         radius = RouteSpec.bend_radius(spec, radius)
     radius = RouteSpec._finite(radius, "radius")
-    pts = [V(p[0], p[1], p[2]) if not isinstance(p, FreeCAD.Vector) else V(p) for p in points]
+    try:
+        pts = [RouteGeom._vector(p, i) for i, p in enumerate(points)]
+    except TypeError:
+        raise RoutingError("points must be a sequence of 3D points, got %r" % (points,))
     RouteGeom.build_route(pts, spec, radius)
     if doc is None:
         doc = (container.Document if container is not None else None) or FreeCAD.ActiveDocument
