@@ -1885,6 +1885,9 @@ void checkDimension(
                              + ", upper limit " + label6(up->conv) + "; the kernel read no limits");
             }
         }
+#if OCC_VERSION_HEX < 0x080002
+        // OCCT 8.0.2's STEP reader converts the deviations of an angle to degrees too (run 147: a file stating
+        // 8.726646259972E-03 rad reads back 0.5 from GetUpperTolValue, where 8.0.1 gave 0.00872665), so this only applies before it
         if (angularDim && o->IsDimWithPlusMinusTolerance() && nom && nom->ok && nom->raw != 0.0 && !same(nom->raw, nom->conv)) {
             // the kernel converts the nominal value of an angle to degrees but hands back the deviations in the unit of the
             // file (radians here); the nominal's own ratio converts them
@@ -1895,6 +1898,7 @@ void checkDimension(
             item->UpperBound.setValue(item->UpperBound.getValue() * k);
             item->LowerBound.setValue(item->LowerBound.getValue() * k);
         }
+#endif
         for (const auto& f : splitOn(get("step.fits"), '|')) {
             if (!f.empty() && !o->IsDimWithClassOfTolerance()) {
                 kl.push_back("lost: limits-and-fits class '" + f + "' (form variance/zone variance) is stated in the file; the kernel did not read it");

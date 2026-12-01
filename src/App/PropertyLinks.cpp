@@ -5879,10 +5879,16 @@ void PropertyXLink::Save(Base::Writer& writer) const
         // path whenever it is open, so every saved cross-document link carried a machine path and broke
         // when the pair of files moved. Store it relative to the owner's file, computed from the live
         // linked document (which keeps that commit's fix for a stale filePath), else the stored one.
+        // The live document's own file name comes first: DocInfo::myPath is not updated when the
+        // linked document is saved under a new name (slotSaveDocument moves only the map key).
         std::string _relPath;
         if (docInfo && !Base::Tools::isNullOrEmpty(owner->getDocument()->getFileName())) {
+            const char* target = docInfo->filePath();
+            if (docInfo->pcDoc && !Base::Tools::isNullOrEmpty(docInfo->pcDoc->getFileName())) {
+                target = docInfo->pcDoc->getFileName();
+            }
             try {
-                _relPath = DocInfo::getDocPath(docInfo->filePath(), owner->getDocument(), true);
+                _relPath = DocInfo::getDocPath(target, owner->getDocument(), true);
             }
             catch (Base::Exception&) {
                 _relPath.clear();

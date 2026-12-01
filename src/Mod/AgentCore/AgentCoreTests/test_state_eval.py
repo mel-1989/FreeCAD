@@ -66,6 +66,9 @@ class TestStateEval(unittest.TestCase):
     # file the fixture used then. Its records stay as they were run; only the fixture's truth moved.
     STORED_TRUTH_ALIASES = {"A4_blank_landscape.svg": "A4_Landscape_blank.svg"}
 
+    def _stored_truth(self, t):
+        return self.STORED_TRUTH_ALIASES.get(t, t) if isinstance(t, str) else t
+
     def test_stored_run_meets_bar(self):
         run = _load("results.json")
         s, res = run["summary"], run["results"]
@@ -76,7 +79,7 @@ class TestStateEval(unittest.TestCase):
         self.assertEqual(s["errors"], 0)
         seen = set()
         for r in res:
-            self.assertEqual(r["truth"], self.STORED_TRUTH_ALIASES.get(truth[r["task"]]["truth"], truth[r["task"]]["truth"]), r["task"])
+            self.assertEqual(r["truth"], self._stored_truth(truth[r["task"]]["truth"]), r["task"])
             self.assertEqual(grade.grade(r["kind"], r["truth"], r["answer"]), r["correct"], r)
             self.assertIn("cost_usd", r)
             self.assertIn("tokens_in", r)
