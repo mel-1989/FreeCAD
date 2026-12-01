@@ -27,7 +27,7 @@ TPL = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates")
 _SCRATCH = []
 
 
-def _derive(base, names):
+def _derive(base, names, texts=None):
     """Path of a copy of the bundled template ``base`` whose editable keys are renamed by ``names`` (old -> new); any key not named, and every
     autofill id, is dropped.  The German (ISO 7200) and Russian (GOST) sheets that carried these key conventions were removed upstream (run 147);
     the copies keep each one's key names and its split or combined sheet fields, and (like those sheets) carry no stock autofill ids.
@@ -39,6 +39,9 @@ def _derive(base, names):
         svg = fh.read()
     svg = re.sub(r'\s+freecad:autofill="[^"]*"', "", svg)
     svg = re.sub(r'freecad:editable="([^"]*)"', lambda m: 'freecad:editable="%s"' % names[m.group(1)] if m.group(1) in names else "", svg)
+    for key, text in (texts or {}).items():  # the removed sheet's default text for a renamed key (its separator is what ruling 61 keeps)
+        svg, hits = re.subn(r'(freecad:editable="%s"[^>]*><tspan[^>]*>)[^<]*(</tspan>)' % re.escape(key), lambda m: m.group(1) + text + m.group(2), svg)
+        assert hits == 1, (base, key, hits)
     out = os.path.join(_SCRATCH[0], "%s_%s" % (len(os.listdir(_SCRATCH[0])), os.path.basename(base)))
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(svg)
@@ -52,7 +55,7 @@ FAM = {
                 tol="general_tolerances", rev="revision_index", scale="scale"),
     "de": dict(t=_derive("ISO5457-minimal/A4/landscape/A4_Landscape_ISO5457_minimal.svg", {
         "sheet_number": "page_number", "title": "drawing_title", "drawing_number": "Sachnummer", "creator": "author_name", "approval_person": "Genehmiger",
-        "date_of_issue": "fc-date", "legal_owner_1": "owner_1", "document_type": "document_type", "scale": "fc-sc"}), sheet=("page_number", "%d/%d"), title="drawing_title", dn="Sachnummer",
+        "date_of_issue": "fc-date", "legal_owner_1": "owner_1", "document_type": "document_type", "scale": "fc-sc"}, {"page_number": "1/1"}), sheet=("page_number", "%d/%d"), title="drawing_title", dn="Sachnummer",
                author="author_name", checker="Genehmiger", date="fc-date", company="owner_1", doctype="document_type", scale="fc-sc"),
     "gost": dict(t=_derive("Chinese/A4/landscape/A4_Landscape_CN_CLIP.svg", {
         "OF_SHEET": "Лист", "TOTAL_SHEETS": "Листов", "PARTNAME": "Название", "PART_CODE_NAME": "Номер", "AUTHOR_NAME": "Разработал",
