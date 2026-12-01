@@ -8,6 +8,7 @@
 
 import os
 import re
+import shutil
 import tempfile
 import time
 import unittest
@@ -73,7 +74,7 @@ class RevisionTableTest(unittest.TestCase):
         self.assertIsNone(App.getActiveTransaction())
 
     def test_r17_bad_arguments_are_refused_and_a_repeat_make_adds_no_undo_step(self):
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         box = self.doc.addObject("Part::Box", "Box")
         bare = self.doc.addObject("TechDraw::DrawPage", "Bare")
         self.doc.recompute()
@@ -90,7 +91,7 @@ class RevisionTableTest(unittest.TestCase):
         self.assertEqual(self.doc.UndoCount, n)
 
     def test_r19_an_empty_or_formula_rev_and_an_empty_description_are_refused(self):
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         for rev in ("", "  ", "=1", "+1", "-1", "@A"):
             self.refused(RT.add, page, rev, "x", "2026-01-01", "MS")
         self.refused(RT.add, page, "A", "", "2026-01-01", "MS")
@@ -98,9 +99,9 @@ class RevisionTableTest(unittest.TestCase):
 
     def test_add_rows_template_fields_and_drawn_text(self):
         for tpl, keys in (
-            (os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"), ("revision_index", "date_of_issue")),
-            (os.path.join("ISO", "titleblocks", "ISO7200_titleblock_3_advanced.svg"), ("revision_index", "date_of_issue")),
-            (os.path.join("ASME", "ANSIA_Landscape.svg"), ("revision_index",)),
+            (os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"), ("revision_index", "date_of_issue")),
+            (os.path.join("ISO5457", "A4", "landscape", "A4_Landscape_ISO5457_advanced.svg"), ("revision_index", "date_of_issue")),  # was the ISO7200 title-block-only sheet, removed upstream
+            (os.path.join("ASME Y14.1", "A", "landscape", "ANSIA_Landscape.svg"), ("revision_index",)),
         ):
             page = self.page(tpl)
             if not os.path.exists(os.path.join(T, tpl)):
@@ -133,14 +134,14 @@ class RevisionTableTest(unittest.TestCase):
                 self.assertFalse(HT.overlap(b, tuple(title)))
 
     def test_blank_template_is_left_untouched(self):
-        page = self.page(os.path.join("ISO", "A4_Landscape_blank.svg"))
+        page = self.page(os.path.join("Blank", "A4", "landscape", "A4_blank_landscape.svg"))
         before = dict(page.Template.EditableTexts)
         RT.make(page)
         RT.add(page, "A", "First", "2026-01-02", "MS")
         self.assertEqual(dict(page.Template.EditableTexts), before)
 
     def test_editing_a_rev_in_the_sheet_updates_the_template(self):
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         RT.add(page, "A", "First", "2026-01-02", "MS")
         RT.add(page, "B", "Second", "2026-02-03", "MS")
         sheet = RT.drivers_on(page)[0].Sheet
@@ -152,7 +153,7 @@ class RevisionTableTest(unittest.TestCase):
         self.assertEqual(self.untouched(), [])
 
     def test_from_pdm_adds_released_revisions_once(self):
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         recs = [
             {"revision": "B.2", "released": False, "message": "wip", "time": "2026-05-01T10:00:00", "author": "ann"},
             {"revision": "B.1", "released": True, "message": "Second release\nlonger text", "time": "2026-04-01T10:00:00", "author": "bob"},
@@ -169,7 +170,7 @@ class RevisionTableTest(unittest.TestCase):
         self.assertEqual(page.Template.EditableTexts["revision_index"], "B.1")
 
     def test_undo_and_persistence(self):
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         before = {o.Name for o in self.doc.Objects}
         RT.add(page, "A", "First", "2026-01-02", "MS")
         self.doc.undo()
@@ -189,7 +190,7 @@ class RevisionTableTest(unittest.TestCase):
         self.assertEqual(page.Template.EditableTexts["revision_index"], "Z")
 
     def test_moved_table_keeps_its_place_and_add_is_fast(self):
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         v = RT.make(page)
         v.X, v.Y = 150.0, 100.0
         t0 = time.time()
@@ -215,7 +216,7 @@ class RevisionTableTest(unittest.TestCase):
             old = {k: os.environ.get(k) for k in ("PDM_WORKDIR", "PDM_USER")}
             os.environ["PDM_WORKDIR"], os.environ["PDM_USER"] = wc, "alice"
             try:
-                page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+                page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
                 RT.from_pdm(page, "bracket")
                 RT.from_pdm(page, "bracket")
             finally:
@@ -232,8 +233,15 @@ class RevisionTableTest(unittest.TestCase):
     # ---- run 089: template fields by key, a swapped template, a caller's transaction
 
     def test_issue_date_key_is_written_where_the_template_has_it(self):
-        # the localized ISO 5457 sheets name the date field issue_date, not date_of_issue
-        tpl = os.path.join("ISO", "localized", "ca", "A4_Landscape_ISO5457_minimal.svg")
+        # the Catalan ISO 5457 sheets (removed upstream in run 147) named the date field issue_date, not date_of_issue: derive the same from the A4 minimal sheet
+        tmp = tempfile.mkdtemp(prefix="revtable_issue_date_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(T, "ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"), encoding="utf-8") as fh:
+            svg = fh.read()
+        self.assertIn('freecad:editable="date_of_issue"', svg)
+        tpl = os.path.join(tmp, "A4_Landscape_ISO5457_minimal_issue_date.svg")
+        with open(tpl, "w", encoding="utf-8") as fh:
+            fh.write(svg.replace('freecad:editable="date_of_issue"', 'freecad:editable="issue_date"'))
         page = self.page(tpl)
         texts = dict(page.Template.EditableTexts)
         self.assertIn("issue_date", texts)
@@ -247,11 +255,11 @@ class RevisionTableTest(unittest.TestCase):
 
     def test_swapping_the_template_writes_the_newest_revision_into_the_new_one(self):
         # check 49
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         RT.add(page, "A", "First", "2026-01-02", "MS")
         RT.add(page, "B", "Second", "2026-02-03", "MS")
         new = self.doc.addObject("TechDraw::DrawSVGTemplate", "Template2")
-        new.Template = os.path.join(T, "ISO", "titleblocks", "ISO7200_titleblock_3_advanced.svg")
+        new.Template = os.path.join(T, "ISO5457", "A4", "landscape", "A4_Landscape_ISO5457_advanced.svg")
         page.Template = new
         self.doc.recompute()
         self.assertEqual(page.Template.EditableTexts["revision_index"], "B")
@@ -259,14 +267,14 @@ class RevisionTableTest(unittest.TestCase):
         self.assertEqual(self.untouched(), [])
         # and onto a template with other keys (ANSI A has the revision only)
         ansi = self.doc.addObject("TechDraw::DrawSVGTemplate", "Template3")
-        ansi.Template = os.path.join(T, "ASME", "ANSIA_Landscape.svg")
+        ansi.Template = os.path.join(T, "ASME Y14.1", "A", "landscape", "ANSIA_Landscape.svg")
         page.Template = ansi
         self.doc.recompute()
         self.assertEqual(page.Template.EditableTexts["revision_index"], "B")
 
     def test_add_joins_a_callers_open_transaction(self):
         # check 47
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         before = {o.Name for o in self.doc.Objects}
         self.doc.openTransaction("macro")
         page2 = self.doc.addObject("TechDraw::DrawPage", "Page2")
@@ -281,7 +289,7 @@ class RevisionTableTest(unittest.TestCase):
         self.assertEqual({o.Name for o in self.doc.Objects}, before)
 
     def test_make_and_from_pdm_join_a_callers_transaction_too(self):
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         before = {o.Name for o in self.doc.Objects}
         self.doc.openTransaction("macro")
         RT.make(page)
@@ -295,7 +303,7 @@ class RevisionTableTest(unittest.TestCase):
         self.assertEqual({o.Name for o in self.doc.Objects}, before)
 
     def test_a_failed_add_aborts_its_own_transaction(self):
-        page = self.page(os.path.join("ISO", "A4_Landscape_ISO5457_minimal.svg"))
+        page = self.page(os.path.join("ISO5457-minimal", "A4", "landscape", "A4_Landscape_ISO5457_minimal.svg"))
         before = {o.Name for o in self.doc.Objects}
         real = RT._settle
 

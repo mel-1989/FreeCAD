@@ -7964,7 +7964,8 @@ void PropertyXLinkContainer::clearDeps()
         removePropBackLinks(owner);
     }
 
-    removePropDeps(nullptr, owner->testStatus(ObjectStatus::Destroy) ? nullptr : owner);
+    // upstream's removePropDeps(nullptr, owner-or-null) call is dropped on purpose: removePropBackLinks() above already removes the property back-links
+    // (guarded by isLiveDocumentObject), so a second removal would also take out a legitimate duplicate edge; _PropDeps.clear() follows
     _Deps.clear();
     _PropDeps.clear();
     syncPropDepsRegistry(this, _PropDeps, [this]() {

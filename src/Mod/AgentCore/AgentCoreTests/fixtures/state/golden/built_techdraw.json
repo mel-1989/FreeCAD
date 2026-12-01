@@ -1246,7 +1246,7 @@
    "detail": {
     "scale": 1.0,
     "template": "Template",
-    "template_file": "A4_Landscape_blank.svg",
+    "template_file": "A4_blank_landscape.svg",
     "views": [
      {
       "name": "Dimension",
@@ -1404,13 +1404,13 @@
      "group": "Template",
      "name": "PageResult",
      "type": "App::PropertyFileIncluded",
-     "value": "A4_Landscape_blank.svg"
+     "value": "A4_blank_landscape.svg"
     },
     {
      "group": "Template",
      "name": "Template",
      "type": "App::PropertyFile",
-     "value": "$RESOURCE/Mod/TechDraw/Templates/ISO/A4_Landscape_blank.svg"
+     "value": "$RESOURCE/Mod/TechDraw/Templates/Blank/A4/landscape/A4_blank_landscape.svg"
     },
     {
      "group": "",

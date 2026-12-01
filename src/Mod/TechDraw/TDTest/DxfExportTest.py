@@ -1031,7 +1031,7 @@ class DxfFrameTest(unittest.TestCase):
         try:
             page = doc.addObject("TechDraw::DrawPage", "Page")
             tpl = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
-            tpl.Template = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates", "Default_Template_A4_Landscape.svg")
+            tpl.Template = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates", "Blank", "A4", "landscape", "A4_blank_landscape.svg")
             page.Template = tpl
             doc.recompute()
             rep = DX.write(page, os.path.join(self.tmp, "def.dxf"), "ISO")

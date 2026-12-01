@@ -169,7 +169,7 @@ class TestStateEntity(unittest.TestCase):
             d = state.dump(doc)
             page = by_name(d, "Page")
             self.assertEqual(page["kind"], "techdraw_page")
-            self.assertEqual(page["detail"]["template_file"], "A4_Landscape_blank.svg")
+            self.assertEqual(page["detail"]["template_file"], "A4_blank_landscape.svg")
             self.assertEqual({v["name"] for v in page["detail"]["views"]}, {"TopView", "FrontView", "Dimension"})
             top = by_name(d, "TopView")["detail"]
             self.assertEqual(top["sources"], ["Cut"])

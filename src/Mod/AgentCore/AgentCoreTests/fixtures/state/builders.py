@@ -155,7 +155,7 @@ def build_techdraw(name="f1_techdraw"):
     cut.Base, cut.Tool = box, cyl
     page = doc.addObject("TechDraw::DrawPage", "Page")
     tmpl = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
-    tmpl.Template = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates", "ISO", "A4_Landscape_blank.svg")
+    tmpl.Template = os.path.join(App.getResourceDir(), "Mod", "TechDraw", "Templates", "Blank", "A4", "landscape", "A4_blank_landscape.svg")
     page.Template = tmpl
     top = doc.addObject("TechDraw::DrawViewPart", "TopView")
     page.addView(top)
