@@ -14,6 +14,10 @@ if(BUILD_WELDMENT)
   add_subdirectory(Weldment)
 endif(BUILD_WELDMENT)
 
+if(BUILD_ROUTING)
+  add_subdirectory(Routing)
+endif(BUILD_ROUTING)
+
 if(BUILD_ADDONMGR)
   if( NOT EXISTS "${CMAKE_SOURCE_DIR}/src/Mod/AddonManager/CMakeLists.txt" )
     message(FATAL_ERROR "The Addon Manager has been moved into a git submodule. Please run

@@ -47,6 +47,7 @@ class TestPoleEditGui(unittest.TestCase):
         self.src.Shape = cubic_face(6, 8)
         self.doc.recompute()
         self.view = FreeCADGui.ActiveDocument.ActiveView
+        self.view.setAnimationEnabled(False)  # R146: a fit or a standard view would animate for about a second; the tests only read the end camera
         self.view.viewIsometric()
         self.view.fitAll()
         _pump()
