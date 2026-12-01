@@ -519,6 +519,7 @@ if __name__ == "__main__":
 # ----------------------------------------------------- R160: crossings through torus segments
 
 import math  # noqa: E402
+import time  # noqa: E402
 
 import Part  # noqa: E402
 
@@ -665,16 +666,95 @@ class TestInterferenceTorus(unittest.TestCase):
         self.assertEqual(Interference.volume_text(row), "12.500")
         self.assertEqual(Interference.volume_text(dict(row, **{"class": "touching"})), "-")
 
-    def test_budget_exceeded_is_an_error_row(self):
+    def test_budget_constant_is_pinned(self):
+        from AgentCore.verify import witness
+        self.assertEqual(witness.BUDGET, 200000)
+
+    def test_budget_exceeded_falls_back_to_boolean(self):
         from AgentCore.verify import witness
         saved = witness.BUDGET
         try:
             witness.BUDGET = 5
-            doc, asm = _torus_pair(gap=0.5)
-            try:
-                rep = Interference.check(asm, clearance=1.0)
-            finally:
-                App.closeDocument(doc.Name)
+            for kw, want in (({"gap": 0.5, "clearance": 1.0}, ["close"]), ({"gap": 0.0}, ["touching"]),
+                             ({"tilt": 45.0}, None)):  # the boolean alone misses this crossing: only "no errors row" is pinned
+                for rep in self.check(**kw):
+                    self.assertEqual(rep["errors"], [], kw)
+                    if want is not None:
+                        self.assertEqual([p["class"] for p in rep["pairs"]], want, kw)
         finally:
             witness.BUDGET = saved
-        self.assertEqual([e["kind"] for e in rep["errors"]], ["pair"])
+
+    def test_unusable_boolean_gives_none_with_unusable_note(self):
+        saved = Interference._core.common_volume
+        try:
+            Interference._core.common_volume = lambda a, b: -87000.0
+            doc = App.newDocument("R160u")
+            try:
+                asm = doc.addObject("Assembly::AssemblyObject", "Assembly")
+                a = asm.newObject("Part::Box", "A")
+                b = asm.newObject("Part::Box", "B")
+                a.Length = a.Width = a.Height = b.Length = b.Width = b.Height = 10
+                b.Placement = App.Placement(V(5, 0, 0), App.Rotation())
+                doc.recompute()
+                rep = Interference.check(asm)
+            finally:
+                App.closeDocument(doc.Name)
+            pair = rep["pairs"][0]
+            self.assertEqual(pair["class"], "interfering")
+            self.assertIsNone(pair["volume_mm3"])
+            self.assertEqual(pair["volume_note"], Interference.UNUSABLE_NOTE)
+            for rep in self.check(tilt=45.0):       # the torus crossing keeps the torus note
+                self.assertEqual(rep["pairs"][0]["volume_note"], Interference.TORUS_NOTE)
+        finally:
+            Interference._core.common_volume = saved
+
+    def test_details_line_for_none_volume(self):
+        rec = self.check(tilt=45.0)[0]["pairs"][0]
+        text = Interference.interfering_text(rec, "A / B")
+        self.assertIn(rec["volume_note"], text)
+        self.assertNotIn("share", text)
+        self.assertIn("share 12.500", Interference.interfering_text(dict(rec, volume_mm3=12.5), "A / B"))
+
+    def test_sphere_in_hollow_torus_bore_is_not_interfering(self):
+        doc = App.newDocument("R160bore")
+        try:
+            asm = doc.addObject("Assembly::AssemblyObject", "Assembly")
+            f = asm.newObject("Part::Feature", "Ring")
+            f.Shape = Part.makeTorus(R1, R2, V(0, 0, 0), V(0, 0, 1), -180, 180, 360).cut(
+                Part.makeTorus(R1, 26.2505, V(0, 0, 0), V(0, 0, 1), -180, 180, 360))
+            s = asm.newObject("Part::Sphere", "Ball")
+            s.Radius = 20.0
+            s.Placement = App.Placement(V(R1, 0, 0), App.Rotation())
+            doc.recompute()
+            rep = Interference.check(asm)
+        finally:
+            App.closeDocument(doc.Name)
+        self.assertEqual(rep["errors"], [])
+        self.assertEqual([p["class"] for p in rep["pairs"]], [])
+
+
+class TestInterferenceLargeFaceSharing(unittest.TestCase):
+    """Large solids sharing a face are touching, quickly and without an errors row (verifier HIGH-1)."""
+
+    def run_pair(self, size_a, size_b, pos_b):
+        doc = App.newDocument("R160big")
+        try:
+            asm = doc.addObject("Assembly::AssemblyObject", "Assembly")
+            for name, size, pos in (("A", size_a, (0, 0, 0)), ("B", size_b, pos_b)):
+                o = asm.newObject("Part::Box", name)
+                o.Length, o.Width, o.Height = size
+                o.Placement = App.Placement(V(*pos), App.Rotation())
+            doc.recompute()
+            t = time.perf_counter()
+            rep = Interference.check(asm)
+            return rep, time.perf_counter() - t
+        finally:
+            App.closeDocument(doc.Name)
+
+    def test_large_cubes_and_plates_touch(self):
+        for sa, sb, pos in (((700,) * 3, (700,) * 3, (700, 0, 0)), ((1000,) * 3, (1000,) * 3, (1000, 0, 0)),
+                            ((1200, 800, 20), (1200, 800, 20), (0, 0, 20))):
+            rep, dt = self.run_pair(sa, sb, pos)
+            self.assertEqual(rep["errors"], [], sa)
+            self.assertEqual([p["class"] for p in rep["pairs"]], ["touching"], sa)
+            self.assertLess(dt, 2.0, sa)

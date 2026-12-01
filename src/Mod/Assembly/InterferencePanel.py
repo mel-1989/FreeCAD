@@ -449,10 +449,7 @@ class TaskCheckInterference:
         if rec["class"] == "interfering":
             common = a.common(b)
             shown = self.highlight.show(a, b, common=common)
-            if rec.get("volume_mm3") is None:
-                text = translate("Assembly", "%s interfere (%s)") % (names, rec.get("volume_note", "volume not reported"))
-            else:
-                text = translate("Assembly", "%s share %.3f mm³") % (names, rec["volume_mm3"])
+            text = I.interfering_text(rec, names, translate)
             self.details.setText(text + (translate("Assembly", " (red in the 3D view).") if shown else "."))
             return
         pts = rec.get("points")

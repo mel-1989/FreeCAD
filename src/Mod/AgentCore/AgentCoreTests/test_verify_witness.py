@@ -59,3 +59,17 @@ class TestWitness(unittest.TestCase):
     def test_has_toroidal_face(self):
         self.assertTrue(witness.has_toroidal_face(_torus()))
         self.assertFalse(witness.has_toroidal_face(Part.makeBox(1, 1, 1)))
+
+    def test_trim_guard_rod_in_pipe_bore_and_box_in_ring_hole(self):
+        pipe = Part.makeCylinder(30, 100).cut(Part.makeCylinder(25, 100))
+        rod = Part.makeCylinder(20, 100)
+        self.assertFalse(witness.witness(pipe, rod))
+        self.assertFalse(witness.witness(rod, pipe))
+        ring = Part.makeBox(100, 100, 10).cut(Part.makeBox(40, 40, 10, V(30, 30, 0)))
+        plug = Part.makeBox(20, 20, 10, V(40, 40, 0))
+        self.assertFalse(witness.witness(ring, plug))
+        self.assertFalse(witness.witness(plug, ring))
+        self.assertTrue(witness.witness(pipe, Part.makeCylinder(27, 100)))
+
+    def test_budget_constant(self):
+        self.assertEqual(witness.BUDGET, 200000)

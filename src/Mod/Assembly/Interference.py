@@ -12,7 +12,7 @@ The witness (``AgentCore.verify.witness``, repair R160) exists because the OCCT 
 wrong volume near toroidal faces: for an ``interfering`` pair in which either shape has a toroidal face
 ``volume_mm3`` is ``None`` and the row carries a ``volume_note``; so does a pair whose Boolean is unusable
 (not finite, negative, larger than the smaller solid). Every other volume is the Boolean's. A pair that
-needs more witness samples than the per-pair budget is an ``errors`` row of kind ``pair``.
+needs more witness samples than the per-pair budget falls back to the Boolean's answer and the distance rules.
 
 The pairwise primitives (bounding-box test, OCCT ``BRepAlgoAPI_Common``, OCCT
 ``BRepExtrema_DistShapeShape`` through ``Shape.distToShape``) are F2's, in
@@ -372,25 +372,47 @@ def _usable(vol, a, b):
     return vol <= min(abs(a.shape.Volume), abs(b.shape.Volume)) * (1.0 + 1e-9)
 
 
+def _witness_hit(a, b):
+    """True/False from the witness, or None when it cannot finish (over its sample budget): the caller then relies on the Boolean."""
+    try:
+        return _witness.witness(a.shape, b.shape)
+    except _witness.WitnessBudgetError:
+        return None
+
+
+def _boolean(a, b):
+    """The Boolean common volume when usable, else None (an OCCT failure is an error row, as before)."""
+    v = _core.common_volume(a.shape, b.shape)
+    return v if _usable(v, a, b) else None
+
+
 def _classify(a, b, clearance, contact, vol_tol):
     """(class or None, volume or None, distance, points) for one candidate pair.
 
-    The witness runs first on every pair whose boxes overlap at ``contact``; the volume is ``None`` when
-    it cannot be trusted (see the module docstring).
+    A pair with a toroidal face gets the point witness first (the Boolean is unreliable there). A pair without
+    one keeps the Boolean, which is exact and fast on analytic and planar faces (face-sharing large solids would
+    otherwise walk the whole shared face); the witness runs on it only when the Boolean is unusable. A witness
+    over its sample budget never loses a pair: the Boolean's answer, or the distance rules, decide.
     """
     vol = 0.0
     if _core.bbox_overlap(a.box, b.box, contact):
         torus = _has_torus(a) or _has_torus(b)
-        if _witness.witness(a.shape, b.shape):
-            if torus:
+        if torus:
+            if _witness_hit(a, b):
                 return "interfering", None, 0.0, None
-            v = _core.common_volume(a.shape, b.shape)
-            return "interfering", (v if _usable(v, a, b) and v > vol_tol else None), 0.0, None
-        v = _core.common_volume(a.shape, b.shape)
-        if _usable(v, a, b):
-            vol = v
-            if vol > vol_tol:
-                return "interfering", (None if torus else vol), 0.0, None
+            v = _boolean(a, b)
+            if v is not None:
+                vol = v
+                if vol > vol_tol:
+                    return "interfering", None, 0.0, None
+        else:
+            v = _boolean(a, b)
+            if v is not None:
+                vol = v
+                if vol > vol_tol:
+                    return "interfering", vol, 0.0, None
+            elif _witness_hit(a, b):
+                return "interfering", None, 0.0, None
     dist, pts, _info = _core.min_distance(a.shape, b.shape)
     pts_out = None
     if pts:
@@ -407,6 +429,13 @@ def volume_text(row):
     if row["class"] != "interfering" or row["volume_mm3"] is None:
         return "-" if row["class"] != "interfering" else "\u2014"
     return "%.3f" % row["volume_mm3"]
+
+
+def interfering_text(rec, names, tr=lambda ctx, s: s):
+    """Details line of an interfering pair: its volume, or the note when the volume is absent (``tr`` is the GUI translator)."""
+    if rec.get("volume_mm3") is None:
+        return tr("Assembly", "%s interfere (%s)") % (names, rec.get("volume_note", "volume not reported"))
+    return tr("Assembly", "%s share %.3f mm³") % (names, rec["volume_mm3"])
 
 
 def _normalise_ignore(ignore):
