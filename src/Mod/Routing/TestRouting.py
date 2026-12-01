@@ -31,6 +31,7 @@ from RoutingTests.testClash import (  # noqa: F401
     TestFrames,
     TestOverlaps,
     TestPortsAndMating,
+    TestR157,
     TestRandomPoses,
     TestTouchCloseClear,
 )

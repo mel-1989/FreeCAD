@@ -139,7 +139,9 @@ class TestOverlaps(ClashCase):
         pair = res["pairs"][0]
         self.assertEqual(pair["kind"], "clash")
         self.assertTrue(pair["mated"])
-        self.assertLess(rel(pair["volume_mm3"], 4795.06), 1e-4)
+        # the loop-back route has bends, so since R157 its volume is not reported (the kernel boolean is unreliable on bends)
+        self.assertIsNone(pair["volume_mm3"])
+        self.assertIn("unreliable on bends", pair["message"])
 
     def test_route_running_in_minus_x_is_judged_in_its_local_frame(self):
         a = self.route([V(500, 0, 0), V(-500, 0, 0)], name="A")
@@ -366,6 +368,140 @@ class TestRandomPoses(unittest.TestCase):
                                       stdin=subprocess.DEVNULL)
                 self.assertEqual(proc.returncode, 0, "seed %d: %s" % (seed, proc.stderr[-300:]))
                 self.assertIn("POSE_RESULT %d True" % seed, proc.stdout, "seed %d" % seed)
+
+
+class TestR157(ClashCase):
+    """R157 (run 150): the point witness, volumes on bends, mated pairs and shape and number refusals."""
+
+    def elbow(self, kind="elbow90"):
+        return makeFitting(kind, DN50, doc=self.doc, name="E")
+
+    def frame(self, el):
+        """Arc midpoint, in-plane radial unit vector, torus axis and in-plane tangent of an elbow at the root."""
+        torus = [f for f in global_shape(el).Faces if f.Surface.__class__.__name__ == "Toroid"][0].Surface
+        c, ax = torus.Center, torus.Axis
+        ports = fitting_ports(el)
+        u = (ports[0]["position"] - c) + (ports[1]["position"] - c)
+        u.normalize()
+        axis = V(ax)
+        axis.normalize()
+        return c + u * torus.MajorRadius, u, axis, axis.cross(u)
+
+    def through(self, el, mode, off, name="X"):
+        mid, u, axis, tang = self.frame(el)
+        if mode == "perp":
+            p, d = mid + u * off, axis
+        else:
+            p, d = mid + tang * off, u
+        return self.route([p - d * 250, p + d * 250], name=name)
+
+    def test_offset_zero_crossing_of_the_90_degree_elbow_is_a_clash(self):
+        el = self.elbow()
+        x = self.through(el, "perp", 0.0)
+        for order in ([el, x], [x, el]):
+            res = clash_check(order)
+            self.assertEqual([p["kind"] for p in res["pairs"]], ["clash"], order)
+            self.assertIsNone(res["pairs"][0]["volume_mm3"])
+            self.assertIn("unreliable on bends", res["pairs"][0]["message"])
+
+    def test_offset_zero_radial_crossing_of_the_45_degree_elbow_is_a_clash(self):
+        el = self.elbow("elbow45")
+        for mode in ("radial", "perp"):
+            x = self.through(el, mode, 0.0, name="X" + mode)
+            for order in ([el, x], [x, el]):
+                res = clash_check(order)
+                self.assertEqual([p["kind"] for p in res["pairs"]], ["clash"], (mode, order))
+                self.assertIsNone(res["pairs"][0]["volume_mm3"])
+            self.doc.removeObject(x.Name)
+
+    def test_elbow_crossings_stay_clashes_at_every_offset(self):
+        el = self.elbow()
+        for off in (1e-6, 1e-3, 0.1, 10.0):
+            for mode in ("perp", "radial"):
+                x = self.through(el, mode, off)
+                res = clash_check([el, x])
+                self.assertEqual([p["kind"] for p in res["pairs"]], ["clash"], (mode, off))
+                self.assertIsNone(res["pairs"][0]["volume_mm3"])
+                self.doc.removeObject(x.Name)
+
+    def test_pipe_tangent_to_the_elbow_is_a_touch_and_just_off_it_is_clear(self):
+        el = self.elbow()
+        for off, want in ((2 * RO, ["touch"]), (2 * RO + 1e-3, [])):
+            x = self.through(el, "perp", off)
+            res = clash_check([el, x])
+            self.assertEqual([p["kind"] for p in res["pairs"]], want, off)
+            self.doc.removeObject(x.Name)
+
+    def test_torus_pair_volume_is_none_with_the_message_and_a_straight_pair_keeps_its_volume(self):
+        el = self.elbow()
+        x = self.through(el, "perp", 10.0)
+        pair = clash_check([el, x])["pairs"][0]
+        self.assertEqual(pair["kind"], "clash")
+        self.assertIsNone(pair["volume_mm3"])
+        self.assertEqual(pair["message"], "volume not reported: the kernel boolean is unreliable on bends")
+        a, b = self.crossing(10.0)
+        pair = clash_check([a, b])["pairs"][0]
+        self.assertIsNone(pair["message"])
+        self.assertLess(rel(pair["volume_mm3"], 5429.986), 1e-3)
+
+    def test_in_place_duplicate_route_is_a_clash(self):
+        a = self.route([V(0, 0, 0), V(400, 0, 0)], name="A")
+        b = self.route([V(0, 0, 0), V(400, 0, 0)], name="B")
+        res = clash_check([a, b])
+        self.assertEqual(self.kinds(res), [("clash", "A", "B")])
+        self.assertEqual(clash_check([b, a])["pairs"][0]["kind"], "clash")
+
+    def test_end_on_grazes_down_to_1e_minus_3_mm_clash(self):
+        tee = makeFitting("tee", DN50, doc=self.doc, name="T")
+        p = [q for q in fitting_ports(tee) if q["name"] == "branch"][0]
+        for depth in (1e-3, 1e-4):
+            r = self.route([p["position"] - p["axis"] * depth, p["position"] + p["axis"] * 300], name="In")
+            pair = clash_check([tee, r])["pairs"][0]
+            self.assertEqual(pair["kind"], "clash", depth)
+            self.assertLess(rel(pair["volume_mm3"], RING * depth), 1e-3, depth)
+            self.doc.removeObject(r.Name)
+
+    def test_routes_through_a_tee_a_reducer_and_a_flange_clash(self):
+        for kind, size2 in (("tee", None), ("reducer", "DN40 Sch 40"), ("flange", None)):
+            f = makeFitting(kind, DN50, size2, doc=self.doc, name="F" + kind)
+            c = f.Shape.BoundBox.Center
+            r = self.route([c - V(0, 300, 0), c + V(0, 300, 0)], name="R" + kind)
+            res = clash_check([f, r])
+            self.assertEqual([p["kind"] for p in res["pairs"]], ["clash"], kind)
+            self.assertTrue(res["pairs"][0]["volume_mm3"] > 1000.0, kind)
+
+    def test_mated_pairs_are_exempt_from_close_and_touch(self):
+        a = self.route([V(0, 0, 0), V(500, 0, 0)], name="A")
+        b = self.route([V(500, 0, 0), V(1000, 0, 0)], name="B")
+        self.assertEqual(is_mated(a, b), [("end", "start")])
+        for clearance in (0.0, 5.0, 100.0):
+            self.assertEqual(clash_check([a, b], clearance=clearance)["pairs"], [], clearance)
+        c = self.route([V(0, 2 * RO + 1.0, 0), V(500, 2 * RO + 1.0, 0)], name="C")
+        kinds = {(p["a"], p["b"]): p["kind"] for p in clash_check([a, b, c], clearance=5.0)["pairs"]}
+        self.assertNotIn(("A", "B"), kinds)
+        self.assertEqual(kinds.get(("A", "C")), "close")
+
+    def test_empty_or_invalid_shapes_are_refused(self):
+        a, b = self.crossing(10.0)
+        for shape in (Part.Compound([]), Part.makeCylinder(5, 10).Shells[0], Part.Shape()):
+            b.Shape = shape
+            with self.assertRaises(RoutingError):
+                clash_check([a, b])
+            with self.assertRaises(RoutingError):
+                global_shape(b)
+
+    def test_numeric_strings_are_refused(self):
+        a, b = self.crossing(10.0)
+        for kw in (dict(clearance="5"), dict(v_tol="0.001"), dict(d_tol="0"), dict(mate_tol="1e-6")):
+            with self.assertRaises(RoutingError, msg=kw):
+                clash_check([a, b], **kw)
+        with self.assertRaises(RoutingError):
+            is_mated(a, b, mate_tol="1e-6")
+
+    def test_repeated_calls_on_an_elbow_crossing_are_equal(self):
+        el = self.elbow()
+        x = self.through(el, "perp", 0.0)
+        self.assertEqual(clash_check([el, x]), clash_check([el, x]))
 
 
 class TestClashHygiene(unittest.TestCase):
