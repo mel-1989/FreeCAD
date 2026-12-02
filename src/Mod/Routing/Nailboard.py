@@ -204,6 +204,20 @@ def _map(frame, scale, p):
     return scale * p[0] + tx, sy * scale * p[1] + ty
 
 
+DIMENSION_OFFSET = 6.0
+
+
+def _dimension_xy(frame, scale, seg):
+    """The dimension's own ``X``, ``Y``: the segment's midpoint as the view draws it, 6 mm along the segment's left normal.
+
+    Page millimetres relative to the view's position, Y up (the view's edge coordinates are Y down, hence the sign)."""
+    (ax, ay), (bx, by) = _map(frame, scale, seg["start"]), _map(frame, scale, seg["end"])
+    mx, my = (ax + bx) / 2.0, -(ay + by) / 2.0
+    dx, dy = seg["end"][0] - seg["start"][0], seg["end"][1] - seg["start"][1]
+    n = math.hypot(dx, dy)
+    return mx - DIMENSION_OFFSET * dy / n, my + DIMENSION_OFFSET * dx / n
+
+
 def _edge_for(view, a, b):
     """Index of the view edge (a line) whose two end points are ``a`` and ``b`` in either order."""
     for i, e in enumerate(view.getVisibleEdges()):
@@ -324,6 +338,7 @@ def _make(doc, harness, layout, name):
         dim.Type = "Distance"
         dim.References2D = [(view, "Edge%d" % idx)]
         page.addView(dim)
+        dim.X, dim.Y = _dimension_xy(frame, scale, s)
         dims.append(dim)
 
     labels = []

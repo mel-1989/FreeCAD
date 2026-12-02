@@ -414,6 +414,22 @@ class TestRepairR164(DocCase):
         h, r = self.make(m)
         self.assertIn("A3", os.path.basename(r["template"].Template))
 
+    def test_dimension_text_beside_its_segment(self):
+        # measured convention: X, Y in page mm relative to the view's position, Y up, the centre of the text; so the text sits
+        # at the midpoint of its segment as the node labels place the nodes, 6 mm along the from-to direction turned +90 degrees
+        for n, m in (("Y", y8()), ("T", t6())):
+            h, r = self.make(m, name=n)
+            lay = flatten(m)
+            view = r["view"]
+            page = {lab.Text[0]: (lab.X.Value, lab.Y.Value) for lab in r["labels"]}
+            for dim, s in zip(r["dimensions"], lay["segments"]):
+                a, b = page[s["from"]], page[s["to"]]
+                d = math.hypot(b[0] - a[0], b[1] - a[1])
+                tx = (a[0] + b[0]) / 2 - 6 * (b[1] - a[1]) / d
+                ty = (a[1] + b[1]) / 2 + 6 * (b[0] - a[0]) / d
+                self.assertAlmostEqual(dim.X.Value, tx - view.X.Value, delta=1e-6, msg=s["name"])
+                self.assertAlmostEqual(dim.Y.Value, ty - view.Y.Value, delta=1e-6, msg=s["name"])
+
     def test_empty_name_refused(self):
         h = makeHarness(t6(), self.doc)
         n = len(self.doc.Objects)
