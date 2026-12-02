@@ -371,6 +371,25 @@ class TestExportPanel(Base):
             panel = self.open(P.ExportPanel, *([pick] if pick is not None else []))
             self.assertEqual(panel.source().Name, want)
 
+    def test_two_nailboards_with_the_default_name_export_their_own_wire_lists(self):
+        second = Routing.makeNailboard(self.h, self.doc)
+        self.assertNotEqual(second["flat"].Name, self.made["flat"].Name)
+        for key in ("page", "template", "view", "sheet", "table_page", "table"):
+            self.assertTrue(second[key].Name.startswith(second["flat"].Name), key)
+        self.assertEqual(second["sheet"].Name, second["flat"].Name + "WireList")
+        self.assertEqual(Sel.nailboard_pages(self.doc, second["flat"]), (second["page"], second["table_page"]))
+        self.assertEqual(Sel.nailboard_pages(self.doc, self.made["flat"]), (self.made["page"], self.made["table_page"]))
+        panel = self.open(P.ExportPanel, second["table"])
+        self.assertEqual(panel.source().Name, second["flat"].Name)
+        panel.sheet_box.setCurrentIndex(panel.sheet_box.findData("wirelist"))
+        for fmt in ("svg", "pdf"):
+            panel.format_box.setCurrentIndex(panel.format_box.findData(fmt))
+            path = os.path.join(self.tmp, "second." + fmt)
+            self.assertTrue(panel.export(path), panel.status.text())
+            self.assertGreater(os.path.getsize(path), 0)
+        panel.source_box.setCurrentIndex(panel.source_box.findData(self.made["flat"].Name))
+        self.assertTrue(panel.export(os.path.join(self.tmp, "first.svg")), panel.status.text())
+
     def test_a_deleted_wire_list_page_and_the_refusals(self):
         panel = self.open(P.ExportPanel)
         path = os.path.join(self.tmp, "a.svg")

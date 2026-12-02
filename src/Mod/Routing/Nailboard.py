@@ -338,6 +338,7 @@ def _make(doc, harness, layout, name):
     RouteSpec.attach_view_provider(flat)
     if FreeCAD.GuiUp:
         flat.ViewObject.Visibility = False  # a drawing source lying at z 0 through the 3D harness; its TechDraw view still draws it
+    name = flat.Name  # FreeCAD may have suffixed it; every other object follows the actual name so the pages are found from it
     flat.Harness = harness
     flat.Root = layout["root"]
     doc.recompute([flat])
@@ -484,19 +485,19 @@ def _export_page(page, path, kind):
     import TechDrawGui
 
     opened = False
-    if not _page_views(page):
-        page.ViewObject.doubleClicked()
-        opened = True
-        start = time.monotonic()
-        while not _page_views(page):
-            if time.monotonic() - start >= VIEW_WAIT_S:
-                raise RoutingError("the view of page %s did not open" % page.Label)
-            FreeCADGui.updateGui()
-            time.sleep(WAIT_STEP_S)
-        FreeCADGui.updateGui()
     existed = os.path.exists(path)
     begin = time.time()
     try:
+        if not _page_views(page):
+            page.ViewObject.doubleClicked()
+            opened = True
+            start = time.monotonic()
+            while not _page_views(page):
+                if time.monotonic() - start >= VIEW_WAIT_S:
+                    raise RoutingError("the view of page %s did not open" % page.Label)
+                FreeCADGui.updateGui()
+                time.sleep(WAIT_STEP_S)
+            FreeCADGui.updateGui()
         write = TechDrawGui.exportPageAsSvg if kind == "SVG" else TechDrawGui.exportPageAsPdf
         try:
             write(page, path)
