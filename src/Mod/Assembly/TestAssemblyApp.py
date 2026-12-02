@@ -22,7 +22,7 @@
 import TestApp
 
 from AssemblyTests.TestCore import TestCore
-from AssemblyTests.TestInterference import TestInterference
+from AssemblyTests.TestInterference import TestInterference, TestInterferenceTorus
 from AssemblyTests.TestReplaceComponent import TestReplaceComponent
 from AssemblyTests.TestAssemblyFeature import TestAssemblyFeature
 from AssemblyTests.TestConfigurations import TestConfigurations
@@ -35,6 +35,7 @@ from AssemblyTests.TestSuppressedLinks import TestSuppressedLinks
 # Use the modules so that code checkers don't complain (flake8)
 True if TestCore else False
 True if TestInterference else False
+True if TestInterferenceTorus else False
 True if TestReplaceComponent else False
 True if TestAssemblyFeature else False
 True if TestConfigurations else False
