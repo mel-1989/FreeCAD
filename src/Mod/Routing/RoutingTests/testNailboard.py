@@ -16,6 +16,8 @@ from RoutingTests.testHarness import random_tree, t6, y8
 from Routing import (
     RoutingError,
     export_nailboard_dxf,
+    export_nailboard_pdf,
+    export_nailboard_svg,
     flatten,
     is_nailboard,
     makeHarness,
@@ -462,6 +464,64 @@ class TestRepairR164(DocCase):
                 export_nailboard_dxf(r["page"], empty)
         finally:
             TechDraw.writeDXFPage = real
+
+
+class TestPageExports(DocCase):
+    """Slice 6c-1: the SVG and PDF exports refuse what they cannot do; the writing itself is tested in the GUI suite."""
+
+    EXPORTS = (export_nailboard_svg, export_nailboard_pdf)
+
+    def test_refusals(self):
+        h, r = self.make(y8())
+        folder = os.path.join(self.tmp, "dir")
+        os.mkdir(folder)
+        for export in self.EXPORTS:
+            for page in (h, r["flat"], None, "page"):
+                with self.assertRaises(RoutingError):
+                    export(page, os.path.join(self.tmp, "x.out"))
+            for bad in (None, "", 5):
+                with self.assertRaises(RoutingError):
+                    export(r["page"], bad)
+            with self.assertRaises(RoutingError) as cm:
+                export(r["page"], os.path.join(self.tmp, "missing", "x.out"))
+            self.assertIn("does not exist", str(cm.exception))
+            with self.assertRaises(RoutingError) as cm:
+                export(r["page"], folder)
+            self.assertIn("is a folder", str(cm.exception))
+        self.assertEqual(os.listdir(self.tmp), ["dir"])
+
+    @unittest.skipIf(FreeCAD.GuiUp, "the headless message")
+    def test_headless_message(self):
+        h, r = self.make(y8())
+        path = os.path.join(self.tmp, "x.svg")
+        for export in self.EXPORTS:
+            with self.assertRaises(RoutingError) as cm:
+                export(r["page"], path)
+            self.assertEqual(str(cm.exception), "page exports need the FreeCAD GUI")
+            self.assertFalse(os.path.exists(path))
+
+    def test_headless_wait_is_one_try(self):
+        import Nailboard
+
+        calls = []
+
+        def read():
+            calls.append(1)
+            raise RoutingError("empty")
+
+        if FreeCAD.GuiUp:
+            self.skipTest("the wait retries in a GUI process")
+        with self.assertRaises(RoutingError):
+            Nailboard._waiting(read)
+        self.assertEqual(len(calls), 1)
+
+    @unittest.skipIf(FreeCAD.GuiUp, "the process may hold GUI modules")
+    def test_no_gui_module_after_headless_nailboard(self):
+        import sys
+
+        self.make(y8())
+        for name in ("RoutingCommands", "RoutingPanels", "RoutingSelection", "RoutingViewProviders"):
+            self.assertNotIn(name, sys.modules)
 
 
 class TestNailboardHygiene(unittest.TestCase):
