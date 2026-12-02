@@ -13,6 +13,8 @@ summed into one row. Mass is the solid volume times the steel density. Public so
 ``RouteSpec``. Clean room: no piping workbench code was opened.
 """
 
+import csv
+import io
 import json
 import math
 import os
@@ -241,3 +243,15 @@ def bom_rows(doc):
         }
         rows.append({k: row[k] for k in KEYS})
     return rows
+
+
+def bom_csv(doc):
+    """The ``bom_rows`` of ``doc`` as CSV text: a header row of ``KEYS``, one line per row, ``None`` as an empty field and
+    every other value as ``str(value)``; lines end with a newline. Refusals of ``bom_rows`` pass through."""
+    rows = bom_rows(doc)
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(KEYS)
+    for row in rows:
+        writer.writerow(["" if row[k] is None else str(row[k]) for k in KEYS])
+    return out.getvalue()
