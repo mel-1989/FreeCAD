@@ -197,6 +197,24 @@ def resolve_harness():
     return obj if is_harness(obj) else None
 
 
+def selected_paths():
+    """The sketches and Draft wires the selection is, one entry per object in pick order; empty when nothing is selected or
+    any selected object is not a sketch or Draft wire (a sketch that is invalid still counts)."""
+    leaves = {}
+    for _top, _name, leaf, _el in _picks():
+        leaves.setdefault(_key(leaf), leaf)
+    objs = list(leaves.values())
+    return objs if objs and all(RouteSource.is_path_object(o) for o in objs) else []
+
+
+def harness_command_active():
+    """True when ``Routing_Harness`` applies: one or more sketches or Draft wires, or exactly one harness feature."""
+    try:
+        return bool(selected_paths()) or resolve_harness() is not None
+    except Exception:
+        return False
+
+
 def document_nailboards(doc):
     """The nailboard features of ``doc`` in ``doc.Objects`` order."""
     return [o for o in doc.Objects if is_nailboard(o)]

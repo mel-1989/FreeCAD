@@ -688,6 +688,7 @@
 {"menu": "Clash check", "name": "Routing_Clash", "tip": "Find pipes and fittings that overlap, touch or come too close", "wb": "RoutingWorkbench"},
 {"menu": "Export nailboard", "name": "Routing_ExportNailboard", "tip": "Save a nailboard drawing or its wire list as SVG, PDF or DXF", "wb": "RoutingWorkbench"},
 {"menu": "Pipe fitting", "name": "Routing_Fitting", "tip": "Add an elbow, tee, reducer or flange, free or docked at a port of a pipe or fitting", "wb": "RoutingWorkbench"},
+{"menu": "Wire harness", "name": "Routing_Harness", "tip": "Build a wire harness from selected sketches or Draft wires, or edit a selected harness", "wb": "RoutingWorkbench"},
 {"menu": "Nailboard drawing", "name": "Routing_Nailboard", "tip": "Lay a wire harness flat at full size on a drawing sheet with lengths, node names and a wire list", "wb": "RoutingWorkbench"},
 {"menu": "Pipe route", "name": "Routing_Route", "tip": "Build a bent pipe or tube along a sketch, Draft wire or picked points", "wb": "RoutingWorkbench"},
 {"menu": "Fitted run", "name": "Routing_Run", "tip": "Build straight pipes and welded elbows along a sketch, Draft wire or picked points", "wb": "RoutingWorkbench"},

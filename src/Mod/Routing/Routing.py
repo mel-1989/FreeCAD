@@ -26,6 +26,7 @@ from FitSpec import (  # noqa: F401
 from FitGeom import build_fitting  # noqa: F401
 from Fitting import fit_route, fitting_ports, is_fitting, makeFitting, plan_run  # noqa: F401
 from RouteSource import path_from_object, target_container, to_container_frame  # noqa: F401
+from HarnessSource import harness_container, harness_from_paths  # noqa: F401
 from Clash import clash_check, global_shape, is_mated, route_ports  # noqa: F401
 from Mating import mate_placement, object_ports, port_od, port_size, size_mismatches  # noqa: F401
 from Harness import (  # noqa: F401

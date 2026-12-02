@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""GUI commands of the Routing workbench (cad-fork G17 slices 5c-2a, 5c-2b and 6c-1). Imported only from ``InitGui``.
+"""GUI commands of the Routing workbench (cad-fork G17 slices 5c-2a, 5c-2b, 6c-1 and 6c-2). Imported only from ``InitGui``.
 
 ``Routing_Route`` opens the Pipe route panel and ``Routing_Run`` the Fitted run panel, both on the selected sketch, Draft wire
 or picked vertices (``RoutingPanels.resolve_source``). A command is active with a document, no open task dialog and a usable
@@ -45,6 +45,12 @@ COMMANDS.update({
         "List the pipes and fittings with cut lengths and masses, and save it as CSV",
         "Open the pipe list panel",
         "Routing_Bom",
+    ),
+    "Routing_Harness": (
+        "Wire harness",
+        "Build a wire harness from selected sketches or Draft wires, or edit a selected harness",
+        "Open the wire harness panel for the selected paths or harness",
+        "Routing_Harness",
     ),
     "Routing_Nailboard": (
         "Nailboard drawing",
@@ -136,6 +142,16 @@ class _Bom(_Command):
         return self._panels().BomPanel()
 
 
+class _Harness(_Command):
+    name = "Routing_Harness"
+
+    def IsActive(self):
+        return Gui.ActiveDocument is not None and not Gui.Control.activeDialog() and S.harness_command_active()
+
+    def _panel(self):
+        return self._panels().HarnessPanel()
+
+
 class _Nailboard(_Command):
     name = "Routing_Nailboard"
 
@@ -156,5 +172,5 @@ class _ExportNailboard(_Command):
         return self._panels().ExportPanel()
 
 
-for _cls in (_Route, _Run, _Fitting, _Clash, _Bom, _Nailboard, _ExportNailboard):
+for _cls in (_Route, _Run, _Fitting, _Clash, _Bom, _Harness, _Nailboard, _ExportNailboard):
     Gui.addCommand(_cls.name, _cls())

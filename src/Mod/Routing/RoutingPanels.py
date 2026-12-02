@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Task panels of the Routing workbench: ``Pipe route``, ``Fitted run``, ``Nailboard drawing`` and ``Export nailboard``
-(cad-fork G17 slices 5c-2a, 5c-2b and 6c-1). Imported only from the
+"""Task panels of the Routing workbench: ``Pipe route``, ``Fitted run``, ``Nailboard drawing``, ``Export nailboard`` and ``Wire harness``
+(cad-fork G17 slices 5c-2a, 5c-2b, 6c-1 and 6c-2). Imported only from the
 GUI side (``RoutingCommands``); the App modules never import it.
 
 Both panels take their path from the selection (``resolve_source``): one sketch or Draft wire, or two or more picked
@@ -13,6 +13,8 @@ Clean room: written from FreeCAD's Python task dialog protocol and the Qt public
 (quantity boxes through the UI loader, wrappers released when the form dies). No module-level name holds a widget.
 """
 
+import json
+import math
 import os
 
 import FreeCAD as App
@@ -23,6 +25,7 @@ from PySide import QtCore, QtWidgets
 import FitSpec
 import Fitting
 import Harness
+import HarnessSource
 import Mating
 import Nailboard
 import RouteGeom
@@ -43,6 +46,9 @@ CLASH_TITLE = "Clash check"
 BOM_TITLE = "Pipe list"
 NAILBOARD_TITLE = "Nailboard drawing"
 EXPORT_TITLE = "Export nailboard"
+HARNESS_TITLE = "Wire harness"
+EDIT_HARNESS_TITLE = "Edit wire harness"
+DEFAULT_WIRE_SIZE = "0.5 mm2"
 NO_SOURCE = "Select a sketch, a Draft wire or at least two vertices first."
 DEFAULT_SIZE = "DN50 Sch 40"
 CLOSE_LEGS = "Warning: two legs of the path come closer than the outside diameter"
@@ -1125,6 +1131,421 @@ class ExportPanel(_Form):
     # ---- task dialog protocol
     def accept(self):
         return self.export(self.file_edit.text())
+
+
+class HarnessPanel(_Form):
+    """Task panel of the ``Wire harness`` command. New mode: a harness from the selected sketches or Draft wires
+    (``harness_from_paths``), with a wire table; edit mode, when one harness feature is selected: the same table and
+    parameters loaded from its ``Model``, the nodes and segments kept."""
+
+    PREFIX = "Routing_Harness"
+    NEW_TITLE = HARNESS_TITLE
+    EDIT_TITLE = EDIT_HARNESS_TITLE
+    HEADERS = ("Wire", "From", "To", "Size", "OD (mm)")
+    CUSTOM = "custom"
+    NAME_COL, FROM_COL, TO_COL, SIZE_COL, OD_COL = range(5)
+
+    def __init__(self, paths=None, harness=None):
+        if harness is None and paths is None:
+            harness = Sel.resolve_harness()
+            paths = [] if harness is not None else Sel.selected_paths()
+        self.edit = harness is not None
+        if not self.edit and not paths:
+            raise RoutingError("select sketches or Draft wires, or one harness feature, first")
+        self.TITLE = self.EDIT_TITLE if self.edit else self.NEW_TITLE
+        self.made = None
+        self.refused = True
+        self._connectors = []
+        self._loaded = {}
+        if self.edit:
+            self._key = (harness.Document.Name, harness.Name)
+            self._doc_name = harness.Document.Name
+            self._paths = []
+            model = Harness._load(harness.Model)
+            self._model = model if isinstance(model, dict) else {}
+        else:
+            self._paths = [(p.Document.Name, p.Name) for p in paths]
+            self._doc_name = paths[0].Document.Name
+            self._model = {}
+        self._init_form()
+        self._wire_relay = _Relay(self._wire_changed, self.form)
+        self.source_label = self._text(self.PREFIX + "Source", self.layout_)
+        self._add_inputs()
+        self.tol_spin = None
+        if not self.edit:
+            self.tol_spin = self._quantity(self.PREFIX + "Tol", "mm", HarnessSource.DEFAULT_TOL, 0.0, 1000.0)
+            self._row("Merge tolerance", self.tol_spin)
+        self.k_spin = self._number_spin(self.PREFIX + "K", 1.25, 1.0, 2.0)
+        self._row("Bundle factor", self.k_spin)
+        self.bend_spin = self._number_spin(self.PREFIX + "Bend", 10.0, 1.0, 50.0)
+        self._row("Bend radius multiple", self.bend_spin)
+        self.allowance_spin = self._quantity(self.PREFIX + "Allowance", "mm", 0.0, 0.0, 1e6)
+        self._row("End allowance", self.allowance_spin)
+        self.nodes_label = QtWidgets.QLabel(self.form)
+        self.nodes_label.setObjectName(self.PREFIX + "Nodes")
+        self.nodes_label.setWordWrap(True)
+        self.nodes_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self._row("Connectors and breakouts", self.nodes_label)
+        self.table = self._wire_table()
+        self.layout_.addWidget(self.table, 1)
+        buttons = QtWidgets.QHBoxLayout()
+        self.add_button = self._push(self.PREFIX + "AddWire", "Add wire", self.add_wire)
+        self.remove_button = self._push(self.PREFIX + "RemoveWire", "Remove wire", self.remove_wire)
+        buttons.addWidget(self.add_button)
+        buttons.addWidget(self.remove_button)
+        buttons.addStretch()
+        self.layout_.addLayout(buttons)
+        self.status = self._text(self.PREFIX + "Status", self.layout_)
+        self._busy = True
+        if self.edit:
+            self._load_model()
+        self._busy = False
+        self.refresh()
+
+    # ---- widgets
+    def _number_spin(self, name, value, minimum, maximum):
+        spin = QtWidgets.QDoubleSpinBox(self.form)
+        spin.setObjectName(name)
+        spin.setDecimals(6)
+        spin.setRange(minimum, maximum)
+        spin.setValue(value)
+        QtCore.QObject.connect(spin, QtCore.SIGNAL("valueChanged(double)"), self._relay, QtCore.SLOT("changed()"))
+        return spin
+
+    def _push(self, name, text, callback):
+        button = QtWidgets.QPushButton(_tr(text), self.form)
+        button.setObjectName(name)
+        relay = _Relay(callback, self.form)
+        button.clicked.connect(relay.changed)
+        button._relay = relay
+        return button
+
+    def _wire_table(self):
+        table = QtWidgets.QTableWidget(0, len(self.HEADERS), self.form)
+        table.setObjectName(self.PREFIX + "Wires")
+        table.setHorizontalHeaderLabels([_tr(h) for h in self.HEADERS])
+        table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        table.verticalHeader().setVisible(False)
+        header = table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(self.NAME_COL, QtWidgets.QHeaderView.Stretch)
+        table.cellChanged.connect(self._wire_relay.cell)
+        return table
+
+    def _node_combo(self, selected):
+        box = QtWidgets.QComboBox(self.table)
+        box.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
+        box.setMinimumContentsLength(2)
+        self._fill_node_combo(box, selected)
+        box.currentIndexChanged.connect(self._wire_relay.changed)
+        return box
+
+    def _fill_node_combo(self, box, selected):
+        box.blockSignals(True)
+        box.clear()
+        for name in self._connectors:
+            box.addItem(name, name)
+        box.setCurrentIndex(box.findData(selected))
+        box.blockSignals(False)
+
+    def _size_combo(self, data, label):
+        box = QtWidgets.QComboBox(self.table)
+        box.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
+        box.setMinimumContentsLength(6)
+        for key in Harness.wire_sizes():
+            box.addItem(key, key)
+        box.addItem(_tr("Custom"), self.CUSTOM)
+        box.setCurrentIndex(box.findData(data))
+        box.setProperty("prev", data)
+        box.setProperty("label", label)
+        box.currentIndexChanged.connect(self._wire_relay.changed)
+        return box
+
+    def _set_od_item(self, item, size_data):
+        flags = item.flags()
+        item.setFlags(flags | QtCore.Qt.ItemIsEditable if size_data == self.CUSTOM else flags & ~QtCore.Qt.ItemIsEditable)
+
+    def _add_row(self, name, frm, to, size_data, label, od_text):
+        t = self.table
+        t.blockSignals(True)
+        r = t.rowCount()
+        t.insertRow(r)
+        t.setItem(r, self.NAME_COL, QtWidgets.QTableWidgetItem(name))
+        t.setCellWidget(r, self.FROM_COL, self._node_combo(frm))
+        t.setCellWidget(r, self.TO_COL, self._node_combo(to))
+        t.setCellWidget(r, self.SIZE_COL, self._size_combo(size_data, label))
+        item = QtWidgets.QTableWidgetItem(od_text)
+        self._set_od_item(item, size_data)
+        t.setItem(r, self.OD_COL, item)
+        t.blockSignals(False)
+
+    @staticmethod
+    def _od_text(od):
+        return repr(float(od))
+
+    def _thin(self, size_data):
+        return self._od_text(Harness.wire_od(size_data))
+
+    # ---- wire rows
+    def add_wire(self, *_args):
+        """Append a wire from the first connector to the second, with the next free name ``W<n>`` and the default size."""
+        used = {self._name(r) for r in range(self.table.rowCount())}
+        n = self.table.rowCount() + 1
+        while "W%d" % n in used:
+            n += 1
+        first = self._connectors[0] if self._connectors else None
+        second = self._connectors[1] if len(self._connectors) > 1 else None
+        self._add_row("W%d" % n, first, second, DEFAULT_WIRE_SIZE, "", self._thin(DEFAULT_WIRE_SIZE))
+        self.refresh()
+
+    def remove_wire(self, *_args):
+        """Remove the selected rows of the wire table."""
+        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
+        for r in rows:
+            self.table.removeRow(r)
+        self.refresh()
+
+    def _name(self, r):
+        item = self.table.item(r, self.NAME_COL)
+        return "" if item is None else item.text()
+
+    def _wire_changed(self, *_args):
+        if self._busy:
+            return
+        self._sync_sizes()
+        self.refresh()
+
+    def _sync_sizes(self):
+        """Follow a changed Size combo: a thin-wall size fills and locks the OD cell; Custom keeps the OD and unlocks it."""
+        t = self.table
+        t.blockSignals(True)
+        for r in range(t.rowCount()):
+            box = t.cellWidget(r, self.SIZE_COL)
+            data = box.currentData()
+            if data != box.property("prev"):
+                box.setProperty("prev", data)
+                if data == self.CUSTOM:
+                    box.setProperty("label", "")
+                else:
+                    t.item(r, self.OD_COL).setText(self._thin(data))
+                self._set_od_item(t.item(r, self.OD_COL), data)
+        t.blockSignals(False)
+
+    def wire_rows(self):
+        """The wire table as dicts: ``name``, ``from``, ``to``, ``size`` (the combo data), ``label`` (the size a Custom wire
+        keeps) and ``od`` (the cell text)."""
+        t = self.table
+        rows = []
+        for r in range(t.rowCount()):
+            box = t.cellWidget(r, self.SIZE_COL)
+            rows.append({
+                "name": self._name(r),
+                "from": t.cellWidget(r, self.FROM_COL).currentData(),
+                "to": t.cellWidget(r, self.TO_COL).currentData(),
+                "size": box.currentData(),
+                "label": box.property("label") or "",
+                "od": t.item(r, self.OD_COL).text(),
+            })
+        return rows
+
+    # ---- load (edit mode)
+    def _load_model(self):
+        m = self._model
+        try:
+            norm = Harness.check_harness(m)
+        except RoutingError:
+            norm = None
+        src = norm if norm is not None else m
+        self._set_connectors([n.get("name") for n in m.get("nodes", []) if isinstance(n, dict) and n.get("kind") == "connector"])
+        for key, spin, default in (("k", self.k_spin, 1.25), ("bend_multiple", self.bend_spin, 10.0)):
+            value = float(src.get(key, default)) if isinstance(src.get(key, default), (int, float)) else default
+            self._loaded[key] = value
+            spin.setValue(value)
+        allowance = src.get("allowance", 0.0)
+        allowance = float(allowance) if isinstance(allowance, (int, float)) else 0.0
+        self._loaded["allowance"] = allowance
+        self.allowance_spin.setProperty("rawValue", allowance)
+        self._loaded["min_straight"] = src.get("min_straight")
+        for w in m.get("wires", []):
+            if not isinstance(w, dict):
+                continue
+            size, od = w.get("size") or "", w.get("od")
+            try:
+                same = size in Harness.wire_sizes() and math.isclose(float(od), Harness.wire_od(size), rel_tol=0.0, abs_tol=1e-12)
+            except (TypeError, ValueError):
+                same = False
+            self._add_row(str(w.get("name", "")), w.get("from"), w.get("to"), size if same else self.CUSTOM, "" if same else size,
+                          self._od_text(od) if isinstance(od, (int, float)) else str(od))
+
+    def _param(self, key, value):
+        """``value`` (a spin box reading), or the loaded number itself when the box still shows it rounded."""
+        loaded = self._loaded.get(key)
+        if isinstance(loaded, (int, float)) and abs(value - round(float(loaded), 6)) < 1e-9:
+            return float(loaded)
+        return value
+
+    # ---- model and status
+    def _resolve_paths(self):
+        out = []
+        for doc_name, name in self._paths:
+            doc = App.listDocuments().get(doc_name)
+            obj = None if doc is None else doc.getObject(name)
+            if obj is None:
+                raise RoutingError("a selected path was deleted")
+            out.append(obj)
+        return out
+
+    def _set_connectors(self, names):
+        if names == self._connectors:
+            return
+        self._connectors = list(names)
+        t = self.table
+        for r in range(t.rowCount()):
+            for col, index in ((self.FROM_COL, 0), (self.TO_COL, 1)):
+                box = t.cellWidget(r, col)
+                keep = box.currentData()
+                want = keep if keep in self._connectors else (self._connectors[index] if len(self._connectors) > index else None)
+                self._fill_node_combo(box, want)
+
+    def _skeleton(self):
+        """``(nodes and segments model, paths)``: from the selected paths (new) or the harness model (edit); a path refusal
+        is a ``RoutingError``."""
+        if self.edit:
+            doc = App.listDocuments().get(self._doc_name)
+            if doc is None or doc.getObject(self._key[1]) is None:
+                raise RoutingError("the harness was deleted")
+            return {"nodes": self._model.get("nodes", []), "segments": self._model.get("segments", [])}, []
+        paths = self._resolve_paths()
+        return HarnessSource.harness_from_paths(paths, self._value(self.tol_spin)), paths
+
+    def _table_wires(self):
+        """The wires of the table, or the first refusal in the table's order: names, From equal to To, then ``od``."""
+        wires, seen = [], set()
+        for i, row in enumerate(self.wire_rows()):
+            name = row["name"]
+            if not name:
+                raise RoutingError("wire %d needs a non-empty string name, got %r" % (i + 1, row["name"]))
+            if name in seen:
+                raise RoutingError("duplicate wire name '%s'" % name)
+            seen.add(name)
+        for row in self.wire_rows():
+            name = row["name"]
+            if row["from"] == row["to"]:
+                raise RoutingError("wire '%s' runs from connector '%s' to itself" % (name, row["from"]))
+            try:
+                od = float(row["od"])
+            except ValueError:
+                raise RoutingError("wire '%s' od must be a number, got %r" % (name, row["od"]))
+            if not (0.0 < od <= Harness.WIRE_OD_MAX):
+                raise RoutingError("wire '%s' od must be above 0 and at most %g mm, got %.6g" % (name, Harness.WIRE_OD_MAX, od))
+            size = row["label"] if row["size"] == self.CUSTOM else row["size"]
+            wires.append({"name": name, "from": row["from"], "to": row["to"], "od": od, "size": size})
+        return wires
+
+    def model(self):
+        """The complete model of the current inputs; a ``RoutingError`` is the status. Also returns the container (new mode)."""
+        self._nodes = None
+        skeleton, paths = self._skeleton()
+        self._nodes = skeleton["nodes"]
+        self._set_connectors([n["name"] for n in skeleton["nodes"] if n["kind"] == "connector"])
+        if not self.table.rowCount():
+            raise RoutingError("Add at least one wire")
+        model = {
+            "nodes": skeleton["nodes"],
+            "segments": skeleton["segments"],
+            "wires": self._table_wires(),
+            "k": self._param("k", self.k_spin.value()),
+            "bend_multiple": self._param("bend_multiple", self.bend_spin.value()),
+            "allowance": self._param("allowance", self._value(self.allowance_spin)),
+        }
+        if self._loaded.get("min_straight") is not None:
+            model["min_straight"] = self._loaded["min_straight"]
+        plan = Harness.plan_harness(model)  # check_harness first, then the plan
+        return model, plan, paths
+
+    def evaluate(self):
+        """The status text of the current inputs and whether it is a refusal: ``(text, refused)``."""
+        try:
+            model, plan, _paths = self.model()
+        except RoutingError as e:
+            return str(e), True
+        except (ReferenceError, TypeError, KeyError, ValueError) as e:
+            return str(e) or e.__class__.__name__, True
+        nodes = model["nodes"]
+        longest = max(w["length"] for w in plan["wires"])
+        bundle = max(s["bundle_od"] for s in plan["segments"])
+        return (
+            _tr("%d segments, %d connectors, %d breakouts, %d wires; longest wire %.1f mm; largest bundle %.2f mm")
+            % (len(plan["segments"]), sum(1 for n in nodes if n["kind"] == "connector"),
+               sum(1 for n in nodes if n["kind"] == "breakout"), len(plan["wires"]), longest, bundle),
+            False,
+        )
+
+    def _refresh_lines(self):
+        if self.edit:
+            doc = App.listDocuments().get(self._doc_name)
+            obj = None if doc is None else doc.getObject(self._key[1])
+            self.source_label.setText(_tr("Harness: ") + ("" if obj is None else obj.Label))
+        else:
+            self.source_label.setText(_tr("Paths: %d selected") % len(self._paths))
+        nodes = getattr(self, "_nodes", None)
+        if nodes is None:
+            self.nodes_label.setText("")
+            return
+        conns = [n["name"] for n in nodes if n["kind"] == "connector"]
+        breaks = [n["name"] for n in nodes if n["kind"] == "breakout"]
+        self.nodes_label.setText("%s ; %s" % (", ".join(conns), ", ".join(breaks)))
+
+    def refresh(self):
+        text, self.refused = self.evaluate()
+        self._refresh_lines()
+        self.say(text)
+
+    # ---- task dialog protocol
+    def harness(self):
+        """The harness feature of edit mode, or None when it was deleted."""
+        doc = App.listDocuments().get(self._key[0]) if self.edit else None
+        return None if doc is None else doc.getObject(self._key[1])
+
+    def accept(self):
+        try:
+            return self._accept()
+        except ReferenceError:
+            self.say(_tr("a selected path was deleted"))
+            return False
+
+    def _accept(self):
+        try:
+            model, _plan, paths = self.model()
+        except (RoutingError, TypeError, KeyError, ValueError) as e:
+            self.say(str(e) or e.__class__.__name__)
+            return False
+        doc = App.listDocuments()[self._doc_name]
+        gdoc = Gui.getDocument(doc.Name)
+        was_modified = gdoc.Modified
+        doc.openTransaction(self.TITLE)
+        try:
+            if self.edit:
+                obj = self.harness()
+                obj.Model = json.dumps(Harness.check_harness(model))
+            else:
+                obj = Harness.makeHarness(model, doc=doc, container=HarnessSource.harness_container(paths))
+            doc.recompute()
+            if not obj.isValid():
+                raise RoutingError(obj.getStatusString() or _tr("The feature did not recompute"))
+        except Exception as e:
+            doc.abortTransaction()
+            try:
+                gdoc.Modified = was_modified  # an aborted transaction leaves the flag set
+            except Exception:
+                pass
+            self.say(str(e) or e.__class__.__name__)
+            return False
+        doc.commitTransaction()
+        self.made = obj
+        return True
 
 
 def show(panel):
