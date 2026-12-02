@@ -233,12 +233,21 @@ class TestCommandsAndViews(Base):
             self.assertIn(type(obj.ViewObject.Proxy).__name__, ("VPRoute", "VPFitting"))
             self.assertTrue(obj.ViewObject.Proxy.getIcon().endswith(".svg"))
 
+    def test_the_commands_module_does_not_load_the_panels_by_itself(self):
+        import RoutingCommands
+
+        with open(RoutingCommands.__file__) as fh:
+            text = fh.read()
+        self.assertNotIn("import RoutingPanels as", text)
+        self.assertNotIn("\nimport RoutingPanels", text)
+
     def test_no_module_level_name_holds_a_qt_object(self):
         from PySide import QtCore
 
         import RoutingCommands
+        import RoutingSelection
         import RoutingViewProviders
 
-        for mod in (P, RoutingCommands, RoutingViewProviders):
+        for mod in (P, RoutingCommands, RoutingSelection, RoutingViewProviders):
             for name, value in vars(mod).items():
                 self.assertFalse(isinstance(value, QtCore.QObject), "%s.%s" % (mod.__name__, name))

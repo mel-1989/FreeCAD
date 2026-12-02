@@ -9,7 +9,7 @@ selection; an invalid sketch still activates it, so the panel can say why it is 
 import FreeCAD
 import FreeCADGui as Gui
 
-import RoutingPanels as P
+import RoutingSelection as S
 import RoutingViewProviders as VP
 
 #: command name -> (menu text, tool tip, status tip, icon name); the order is the toolbar and menu order
@@ -39,17 +39,23 @@ class _Command:
         return {"Pixmap": VP.icon_path(icon), "MenuText": text, "ToolTip": tip, "StatusTip": status}
 
     def IsActive(self):
-        return Gui.ActiveDocument is not None and not Gui.Control.activeDialog() and P.source_is_active()
+        return Gui.ActiveDocument is not None and not Gui.Control.activeDialog() and S.source_is_active()
 
     def _panel(self):
         raise NotImplementedError
+
+    @staticmethod
+    def _panels():
+        import RoutingPanels  # the panels import PySide: only when one opens
+
+        return RoutingPanels
 
     def Activated(self):
         if Gui.Control.activeDialog():
             FreeCAD.Console.PrintWarning("Routing: close the open task panel first\n")
             return
         try:
-            P.show(self._panel())
+            self._panels().show(self._panel())
         except Exception as e:  # noqa: BLE001  (never a traceback in the report view)
             FreeCAD.Console.PrintError("Routing: %s\n" % (e.args[0] if e.args else e))
 
@@ -58,14 +64,14 @@ class _Route(_Command):
     name = "Routing_Route"
 
     def _panel(self):
-        return P.RoutePanel()
+        return self._panels().RoutePanel()
 
 
 class _Run(_Command):
     name = "Routing_Run"
 
     def _panel(self):
-        return P.RunPanel()
+        return self._panels().RunPanel()
 
 
 for _cls in (_Route, _Run):
