@@ -106,6 +106,7 @@ def makeRoute(points, spec, radius, doc=None, name="Route", container=None):
     obj.Radius = radius
     if container is not None:
         container.addObject(obj)
+    RouteSpec.attach_view_provider(obj)
     obj.recompute()
     return obj
 

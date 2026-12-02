@@ -35,3 +35,9 @@ from RoutingTests.testClash import (  # noqa: F401
     TestRandomPoses,
     TestTouchCloseClear,
 )
+from RoutingTests.testSource import (  # noqa: F401
+    TestContainers,
+    TestHeadless,
+    TestPathFromObject,
+    TestPlanRun,
+)

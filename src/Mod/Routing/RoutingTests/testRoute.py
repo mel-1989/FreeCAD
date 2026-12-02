@@ -417,7 +417,7 @@ class TestHygiene(unittest.TestCase):
     FORBIDDEN = re.compile(r"\b(ASME|ISO|DIN|EN|B36|B16|ANSI|Texas|Wermac|Engineers Edge|Parker|Swagelok)\b")
 
     def _sources(self):
-        for name in ("RouteSpec.py", "RouteGeom.py", "Route.py", "Routing.py", "Clash.py", "Init.py", "TestRouting.py"):
+        for name in ("RouteSpec.py", "RouteGeom.py", "Route.py", "Routing.py", "Clash.py", "RouteSource.py", "Init.py", "TestRouting.py"):
             yield name, os.path.join(self.ROOT, name)
 
     def test_spdx_headers(self):

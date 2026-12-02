@@ -106,6 +106,7 @@ def makeFitting(kind, size, size2=None, placement=None, doc=None, name="Fitting"
     obj.Placement = placement
     if container is not None:
         container.addObject(obj)
+    RouteSpec.attach_view_provider(obj)
     obj.recompute()
     return obj
 
@@ -164,14 +165,34 @@ def _walk_plan(points, dn, turn_tol, min_straight):
     return pts, units, nominal, takes, straights
 
 
-def fit_route(points, size, doc=None, container=None, turn_tol_deg=TURN_TOL_DEFAULT, min_straight=1e-3, name="Run"):
-    """Build a run of pipe and elbows along ``points``: ``{"pieces", "cuts_mm", "end_offset_mm"}``.
+def _walk_steps(pts, units, nominal, takes, straights):
+    """The pieces of a fitted run in order, and the point where its walk ends.
 
-    ``pieces`` alternates straight ``Route`` features and elbow ``Fitting`` features in route order, beginning and ending
-    with a straight. Every interior turn must be within ``turn_tol_deg`` (0 < tol <= 1) of 90 or 45 degrees. The walk
-    starts at the first point along the first segment; ``end_offset_mm`` is the distance from its end to the last point.
-    Nothing is added unless every piece builds."""
-    doc = RouteSpec.check_target(doc, name, container)
+    Steps are ``("route", start, end)`` and ``("elbow", nominal_deg, placement)``. Used by ``plan_run`` and ``fit_route``
+    so the two cannot differ."""
+    steps = []
+    x = V(units[0])
+    p = V(pts[0])
+    for i, nom in enumerate(nominal):
+        a = takes[i]
+        q = p + x * straights[i]
+        steps.append(("route", p, q))
+        nrm = x.cross(units[i + 1])
+        nrm.normalize()
+        w = nrm.cross(x)
+        vertex = q + x * a
+        matrix = FreeCAD.Matrix(x.x, w.x, nrm.x, vertex.x, x.y, w.y, nrm.y, vertex.y, x.z, w.z, nrm.z, vertex.z, 0, 0, 0, 1)
+        steps.append(("elbow", nom, FreeCAD.Placement(matrix)))
+        th = math.radians(nom)
+        x = x * math.cos(th) + w * math.sin(th)
+        x.normalize()
+        p = vertex + x * a
+    q = p + x * straights[-1]
+    steps.append(("route", p, q))
+    return steps, q
+
+
+def _plan_run(points, size, turn_tol_deg, min_straight):
     spec = FitSpec._pipe(size, "fitting size")
     dn = spec["dn"]
     turn_tol = RouteSpec._finite(turn_tol_deg, "turn_tol_deg")
@@ -185,31 +206,38 @@ def fit_route(points, size, doc=None, container=None, turn_tol_deg=TURN_TOL_DEFA
     except TypeError:
         raise RoutingError("points must be a sequence of 3D points, got %r" % (points,))
     pts, units, nominal, takes, straights = _walk_plan(pts, dn, turn_tol, min_straight)
-    radius = float(FitSpec.ELBOW_LR[dn])
+    steps, end = _walk_steps(pts, units, nominal, takes, straights)
+    return spec, nominal, straights, steps, (end - pts[-1]).Length
+
+
+def plan_run(points, size, turn_tol_deg=TURN_TOL_DEFAULT, min_straight=1e-3):
+    """The fitted run ``fit_route`` would build, computed without a document:
+    ``{"cuts_mm": [...], "turns_deg": [90 or 45, ...], "end_offset_mm": float}``. Same checks and messages as
+    ``fit_route``, which calls it."""
+    _, nominal, straights, _, offset = _plan_run(points, size, turn_tol_deg, min_straight)
+    return {"cuts_mm": list(straights), "turns_deg": list(nominal), "end_offset_mm": offset}
+
+
+def fit_route(points, size, doc=None, container=None, turn_tol_deg=TURN_TOL_DEFAULT, min_straight=1e-3, name="Run"):
+    """Build a run of pipe and elbows along ``points``: ``{"pieces", "cuts_mm", "end_offset_mm"}``.
+
+    ``pieces`` alternates straight ``Route`` features and elbow ``Fitting`` features in route order, beginning and ending
+    with a straight. Every interior turn must be within ``turn_tol_deg`` (0 < tol <= 1) of 90 or 45 degrees. The walk
+    starts at the first point along the first segment; ``end_offset_mm`` is the distance from its end to the last point.
+    Nothing is added unless every piece builds."""
+    doc = RouteSpec.check_target(doc, name, container)
+    spec, nominal, straights, steps, offset = _plan_run(points, size, turn_tol_deg, min_straight)
+    radius = float(FitSpec.ELBOW_LR[spec["dn"]])
 
     made = []
     try:
-        x = V(units[0])
-        p = V(pts[0])
-        for i, nom in enumerate(nominal):
-            a = takes[i]
-            q = p + x * straights[i]
-            made.append(Route.makeRoute([p, q], spec, radius, doc=doc, name=name, container=container))
-            nrm = x.cross(units[i + 1])
-            nrm.normalize()
-            w = nrm.cross(x)
-            vertex = q + x * a
-            matrix = FreeCAD.Matrix(x.x, w.x, nrm.x, vertex.x, x.y, w.y, nrm.y, vertex.y, x.z, w.z, nrm.z, vertex.z, 0, 0, 0, 1)
-            made.append(makeFitting(
-                "elbow%d" % nom, spec["size"], placement=FreeCAD.Placement(matrix), doc=doc, name=name + "Elbow",
-                container=container,
-            ))
-            th = math.radians(nom)
-            x = x * math.cos(th) + w * math.sin(th)
-            x.normalize()
-            p = vertex + x * a
-        q = p + x * straights[-1]
-        made.append(Route.makeRoute([p, q], spec, radius, doc=doc, name=name, container=container))
+        for step in steps:
+            if step[0] == "route":
+                made.append(Route.makeRoute([step[1], step[2]], spec, radius, doc=doc, name=name, container=container))
+            else:
+                made.append(makeFitting(
+                    "elbow%d" % step[1], spec["size"], placement=step[2], doc=doc, name=name + "Elbow", container=container,
+                ))
     except Exception:
         for obj in made:
             try:
@@ -217,4 +245,4 @@ def fit_route(points, size, doc=None, container=None, turn_tol_deg=TURN_TOL_DEFA
             except Exception:
                 pass
         raise
-    return {"pieces": made, "cuts_mm": list(straights), "end_offset_mm": (q - pts[-1]).Length}
+    return {"pieces": made, "cuts_mm": list(straights), "end_offset_mm": offset}
