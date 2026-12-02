@@ -96,6 +96,8 @@ def mate_placement(kind, size, size2, port, target_position, target_axis, roll_d
     position = _vector(target_position, "target_position")
     axis = _vector(target_axis, "target_axis")
     roll = _number(roll_deg, "roll_deg")
+    if abs(roll) > 360.0:
+        raise RoutingError("roll_deg must be between -360 and 360 degrees")
     if axis.Length == 0.0 or not math.isfinite(axis.Length):
         raise RoutingError("target_axis must not be zero")
     t = V(axis)
