@@ -64,3 +64,9 @@ from RoutingTests.testNailboard import (  # noqa: F401
     TestNailboardHygiene,
     TestRepairR164,
 )
+from RoutingTests.testHarnessSource import (  # noqa: F401
+    TestContainers as TestHarnessContainers,
+    TestRefusals as TestHarnessRefusals,
+    TestSkeleton,
+    TestSourceHeadless,
+)
