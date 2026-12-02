@@ -1,0 +1,357 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""Multibody split for PartDesign (cad-fork G15 slice 1).
+
+``split_shape`` cuts every solid of a shape with a set of tool shapes and returns the pieces in a
+fixed order. ``makeSplit`` adds a ``Split`` feature (a ``PartDesign::FeaturePython``) to a body: its
+tools are links, ``Keep`` lists the 1-based pieces that stay in the body. ``pieceToBody`` sends one
+piece, kept or not, to a new body through a ``SplitPiece`` (a ``Part::FeaturePython``) that becomes
+the new body's ``BaseFeature``.
+
+Order rule: pieces are sorted by centroid, lexicographically on (x, y, z), each coordinate rounded
+to 1e-6 mm, in the coordinates of the shape as given (for a feature, the body's own coordinates, so
+a placed body gives the same pieces as the same body at the origin); a tie goes to the larger volume.
+
+A split that divides nothing, a ``Keep`` index outside 1..PieceCount and a ``SplitPiece.Index``
+that no longer exists are errors, never silently repaired.
+
+Public sources (no software read): cutting a solid with surfaces into several solids is described
+in the public documentation of multibody parts in common CAD packages; the geometry is OCCT's
+general fuse through ``BOPTools.SplitAPI`` (OCCT BOPAlgo documentation, FreeCAD Part API); the
+feature plumbing follows the FreeCAD Python feature API.
+"""
+
+import FreeCAD
+import Part
+
+from BOPTools import SplitAPI
+
+V = FreeCAD.Vector
+
+ROUND_DIGITS = 6
+MSG_NOTHING = "the tools do not divide the solid: the cut gives %d solid(s) from %d, nothing was split"
+
+
+# ----------------------------------------------------------------------------------------------
+# Geometry
+# ----------------------------------------------------------------------------------------------
+
+
+def _order_key(solid):
+    c = solid.CenterOfMass
+    return (
+        round(c.x, ROUND_DIGITS) + 0.0,
+        round(c.y, ROUND_DIGITS) + 0.0,
+        round(c.z, ROUND_DIGITS) + 0.0,
+        -solid.Volume,
+    )
+
+
+def _ordered(solids):
+    return sorted(solids, key=_order_key)
+
+
+def _tool_faces(shape):
+    """The tool geometry of one shape: the faces of solids and compsolids, the shape itself otherwise."""
+    if shape.Solids:
+        return list(shape.Faces)
+    return [shape]
+
+
+def split_shape(shape, tools):
+    """Cut every solid of ``shape`` with every shape in ``tools``; return the solids in the order rule.
+
+    Raises ValueError for a shape with no solid, an empty tool list, or a cut that divides nothing.
+    Neither argument is modified.
+    """
+    if shape is None or shape.isNull() or not shape.Solids:
+        raise ValueError("the shape has no solid to split")
+    tools = list(tools or [])
+    if not tools:
+        raise ValueError("no tools: a split needs at least one tool shape")
+    solids = [s.copy() for s in shape.Solids]
+    tool_shapes = []
+    for t in tools:
+        if t is None or t.isNull():
+            raise ValueError("a tool shape is empty")
+        tool_shapes.extend(f.copy() for f in _tool_faces(t))
+    if not tool_shapes:
+        raise ValueError("the tools have no faces to cut with")
+    base = Part.makeCompound(solids)
+    result = SplitAPI.slice(base, tool_shapes, "Split")
+    pieces = [s.copy() for s in result.Solids]
+    if len(pieces) <= len(solids):
+        raise ValueError(MSG_NOTHING % (len(pieces), len(solids)))
+    return _ordered(pieces)
+
+
+# ----------------------------------------------------------------------------------------------
+# Tool links
+# ----------------------------------------------------------------------------------------------
+
+
+def _is_plane_object(obj):
+    return obj.isDerivedFrom("App::Plane") or obj.isDerivedFrom("PartDesign::Plane")
+
+
+def _body_of(fp):
+    body = fp.getParentGeoFeatureGroup() if hasattr(fp, "getParentGeoFeatureGroup") else None
+    return body if body is not None and body.isDerivedFrom("PartDesign::Body") else None
+
+
+def _to_local(obj, body):
+    """Placement taking ``obj``'s own coordinates into the body's coordinates.
+
+    Objects inside the body (features, binders, datum and origin planes) already live in the body's
+    coordinates, so that is the identity; an object anywhere else is taken through the global frame.
+    """
+    if body is None or obj.getParentGeoFeatureGroup() == body:
+        return FreeCAD.Placement()
+    return body.getGlobalPlacement().inverse().multiply(obj.getGlobalPlacement().multiply(obj.Placement.inverse()))
+
+
+def _infinite_plane(obj, to_local, bbox):
+    """A large planar face standing for the plane of an origin plane or a datum plane object.
+
+    The face is sized from the bounding box so it reaches past the whole solid.
+    """
+    local = to_local.multiply(obj.Placement)
+    centre = V((bbox.XMin + bbox.XMax) / 2, (bbox.YMin + bbox.YMax) / 2, (bbox.ZMin + bbox.ZMax) / 2)
+    q = local.inverse().multVec(centre)
+    size = 4.0 * bbox.DiagonalLength + 10.0
+    face = Part.makePlane(size, size, V(q.x - size / 2, q.y - size / 2, 0), V(0, 0, 1))
+    face.Placement = local.multiply(face.Placement)
+    return face
+
+
+def _link_entries(tools):
+    """Normalise a tool list to [(object, [sub names])]; accepts objects, (obj, sub) and (obj, [subs])."""
+    entries = []
+    for item in tools:
+        if isinstance(item, (tuple, list)):
+            obj = item[0]
+            subs = item[1] if len(item) > 1 else []
+            if isinstance(subs, str):
+                subs = [subs]
+            subs = [s for s in subs if s]
+        else:
+            obj, subs = item, []
+        entries.append((obj, list(subs)))
+    return entries
+
+
+def _tool_shapes(entries, body, frame, bbox):
+    out = []
+    for obj, subs in entries:
+        if obj is None:
+            continue
+        to_local = _to_local(obj, body)
+        if _is_plane_object(obj):
+            out.append(_infinite_plane(obj, to_local, bbox))
+            continue
+        shape = getattr(obj, "Shape", None)
+        if shape is None or shape.isNull():
+            raise ValueError("tool %s has no shape" % obj.Name)
+        pieces = []
+        if subs:
+            for sub in subs:
+                try:
+                    pieces.append(shape.getElement(sub))
+                except Exception:
+                    raise ValueError("tool %s has no element %s" % (obj.Name, sub))
+        else:
+            pieces.append(shape)
+        for p in pieces:
+            c = p.copy()
+            c.Placement = frame.inverse().multiply(to_local.multiply(c.Placement))
+            out.append(c)
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
+# Split feature
+# ----------------------------------------------------------------------------------------------
+
+
+def _fail(fp, message):
+    """Leave no shape behind: a failed split must not look like a result."""
+    try:
+        fp.Shape = Part.Shape()
+    except Exception:
+        pass
+    raise ValueError(message)
+
+
+def _set_piece_count(fp, n):
+    try:
+        fp.setPropertyStatus("PieceCount", "-ReadOnly")
+        fp.PieceCount = n
+    finally:
+        fp.setPropertyStatus("PieceCount", "ReadOnly")
+
+
+def _base_shape(fp):
+    base = fp.BaseFeature
+    if base is None:
+        raise ValueError("the split has no base feature: add it to a body that has a solid")
+    shape = base.Shape
+    if shape.isNull() or not shape.Solids:
+        raise ValueError("the base feature has no solid to split")
+    return shape
+
+
+def compute_pieces(fp):
+    """(local pieces in the order rule, frame placement) of a Split feature, ignoring Keep."""
+    base = _base_shape(fp)
+    frame = base.Placement
+    local = base.copy()
+    local.Placement = FreeCAD.Placement()
+    entries = _link_entries(fp.Tools)
+    if not entries:
+        raise ValueError("the split has no tools")
+    tools = _tool_shapes(entries, _body_of(fp), frame, local.BoundBox)
+    return split_shape(local, tools), frame
+
+
+class Split:
+    """Proxy of the ``Split`` feature (PartDesign::FeaturePython)."""
+
+    def __init__(self, fp):
+        fp.Proxy = self
+        self._props(fp)
+
+    @staticmethod
+    def _props(fp):
+        if "Tools" not in fp.PropertiesList:
+            fp.addProperty(
+                "App::PropertyLinkSubList",
+                "Tools",
+                "Split",
+                "Faces, datum planes, origin planes or shape binders that cut the solid",
+            )
+        if "Keep" not in fp.PropertiesList:
+            fp.addProperty(
+                "App::PropertyIntegerList",
+                "Keep",
+                "Split",
+                "1-based pieces that stay in this body; empty keeps all",
+            )
+        if "PieceCount" not in fp.PropertiesList:
+            fp.addProperty(
+                "App::PropertyInteger",
+                "PieceCount",
+                "Split",
+                "Number of pieces the tools cut the solid into",
+            )
+        fp.setPropertyStatus("PieceCount", "ReadOnly")
+        fp.setEditorMode("PieceCount", 1)
+
+    def onDocumentRestored(self, fp):
+        fp.Proxy = self
+        self._props(fp)
+
+    def dumps(self):
+        return None
+
+    def loads(self, state):
+        return None
+
+    def __getstate__(self):
+        return None
+
+    def __setstate__(self, state):
+        return None
+
+    def execute(self, fp):
+        try:
+            pieces, frame = compute_pieces(fp)
+        except ValueError as e:
+            _fail(fp, str(e))
+        n = len(pieces)
+        _set_piece_count(fp, n)
+        keep = list(fp.Keep)
+        for k in keep:
+            if k < 1 or k > n:
+                _fail(fp, "Keep index %d is out of range: the tools cut %d piece(s), valid indices are 1 to %d" % (k, n, n))
+        chosen = pieces if not keep else [pieces[k - 1] for k in sorted(set(keep))]
+        shape = Part.makeCompound([p.copy() for p in chosen])
+        shape.Placement = frame
+        fp.Shape = shape
+
+
+def makeSplit(body, tools, keep=None, name="Split"):
+    """Add a Split feature after the tip of ``body`` and make it the tip; return the feature."""
+    fp = body.newObject("PartDesign::FeaturePython", name)
+    Split(fp)
+    fp.Tools = [(obj, subs or [""]) for obj, subs in _link_entries(tools)]
+    fp.Keep = list(keep) if keep else []
+    fp.Document.recompute()
+    return fp
+
+
+# ----------------------------------------------------------------------------------------------
+# Pieces to bodies
+# ----------------------------------------------------------------------------------------------
+
+
+class SplitPiece:
+    """Proxy of ``SplitPiece`` (Part::FeaturePython): piece ``Index`` of a Split's full result."""
+
+    def __init__(self, fp):
+        fp.Proxy = self
+        self._props(fp)
+
+    @staticmethod
+    def _props(fp):
+        if "Split" not in fp.PropertiesList:
+            fp.addProperty("App::PropertyLinkGlobal", "Split", "Piece", "The Split feature this piece comes from")
+        if "Index" not in fp.PropertiesList:
+            fp.addProperty("App::PropertyInteger", "Index", "Piece", "1-based piece of the full split result")
+
+    def onDocumentRestored(self, fp):
+        fp.Proxy = self
+        self._props(fp)
+
+    def dumps(self):
+        return None
+
+    def loads(self, state):
+        return None
+
+    def __getstate__(self):
+        return None
+
+    def __setstate__(self, state):
+        return None
+
+    def execute(self, fp):
+        split = fp.Split
+        try:
+            if split is None:
+                raise ValueError("the piece has no Split to take a piece from")
+            pieces, frame = compute_pieces(split)
+            n = len(pieces)
+            if fp.Index < 1 or fp.Index > n:
+                raise ValueError(
+                    "piece index %d does not exist: %s now has %d piece(s), valid indices are 1 to %d"
+                    % (fp.Index, split.Name, n, n)
+                )
+        except ValueError as e:
+            _fail(fp, str(e))
+        shape = pieces[fp.Index - 1].copy()
+        body = _body_of(split)
+        shape.Placement = (body.getGlobalPlacement() if body is not None else FreeCAD.Placement()).multiply(frame)
+        fp.Shape = shape
+
+
+def pieceToBody(split, index, name=None):
+    """Send piece ``index`` (1-based, of the full result) of ``split`` to a new body; return the body."""
+    doc = split.Document
+    piece = doc.addObject("Part::FeaturePython", name or ("%sPiece%d" % (split.Name, index)))
+    SplitPiece(piece)
+    piece.Split = split
+    piece.Index = index
+    doc.recompute()
+    body = doc.addObject("PartDesign::Body", "Body")
+    body.BaseFeature = piece
+    doc.recompute()
+    return body
