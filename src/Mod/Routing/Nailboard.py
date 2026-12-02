@@ -150,10 +150,8 @@ def _sheet_size(doc, tpl, sheet):
     return float(tpl.Width.Value), float(tpl.Height.Value)
 
 
-def _choose(doc, tpl, extent):
-    """The first sheet whose size holds the drawing at scale 1, else A0 at the largest listed scale that holds it."""
-    w = extent[2] - extent[0] + 2 * NODE_RADIUS
-    h = extent[3] - extent[1] + 2 * NODE_RADIUS
+def _choose(doc, tpl, w, h):
+    """The first sheet that holds a ``w`` by ``h`` mm content plus the margin at scale 1, else A0 at the largest listed scale."""
     size = None
     for sheet in SHEETS:
         size = _sheet_size(doc, tpl, sheet)
@@ -163,6 +161,18 @@ def _choose(doc, tpl, extent):
         if w * scale + 2 * MARGIN <= size[0] and h * scale + 2 * MARGIN <= size[1]:
             return "A0", scale, size
     raise RoutingError("the drawing does not fit an A0 sheet even at scale %g" % SCALES[-1])
+
+
+def _symbol_extent(symbol):
+    """Width and height of the drawn rectangles of a table symbol, in mm."""
+    import re
+
+    w = h = 0.0
+    for m in re.finditer(r"<rect\s[^>]*>", symbol):
+        v = {k: float(x) for k, x in re.findall(r'\b(x|y|width|height)="([-0-9.eE]+)"', m.group(0))}
+        w = max(w, v.get("x", 0.0) + v.get("width", 0.0))
+        h = max(h, v.get("y", 0.0) + v.get("height", 0.0))
+    return w, h
 
 
 # ---------------------------------------------------------------- view geometry
@@ -277,6 +287,11 @@ def makeNailboard(harness, doc=None, root=None, name="Nailboard"):
         raise
 
 
+COLUMN_WIDTHS = (30, 30, 30, 25, 20, 25, 60)
+ROW_HEIGHT = 8
+TABLE_TEXT_SIZE = 4
+
+
 def _make(doc, harness, layout, name):
     flat = doc.addObject("Part::FeaturePython", name)
     Nailboard(flat)
@@ -286,7 +301,8 @@ def _make(doc, harness, layout, name):
 
     page = doc.addObject("TechDraw::DrawPage", name + "Page")
     tpl = doc.addObject("TechDraw::DrawSVGTemplate", name + "Template")
-    sheet, scale, (width, height) = _choose(doc, tpl, layout["extent"])
+    ext = layout["extent"]
+    sheet, scale, (width, height) = _choose(doc, tpl, ext[2] - ext[0] + 2 * NODE_RADIUS, ext[3] - ext[1] + 2 * NODE_RADIUS)
     page.Template = tpl
     view = doc.addObject("TechDraw::DrawViewPart", name + "View")
     page.addView(view)
@@ -325,19 +341,33 @@ def _make(doc, harness, layout, name):
     for r, row in enumerate(rows, 1):
         for c, text in enumerate(row):
             sheet_obj.set("%s%d" % (chr(ord("A") + c), r), "'" + text)
+    for c, width_mm in enumerate(COLUMN_WIDTHS):
+        sheet_obj.setColumnWidth(chr(ord("A") + c), width_mm)
+    for r in range(1, len(rows) + 1):
+        sheet_obj.setRowHeight(str(r), ROW_HEIGHT)
     doc.recompute([sheet_obj])
+    table_page = doc.addObject("TechDraw::DrawPage", name + "WireListPage")
+    table_tpl = doc.addObject("TechDraw::DrawSVGTemplate", name + "WireListTemplate")
+    _sheet_size(doc, table_tpl, SHEETS[0])
+    table_page.Template = table_tpl
     table = doc.addObject("TechDraw::DrawViewSpreadsheet", name + "Table")
     table.Source = sheet_obj
     table.CellStart = "A1"
     table.CellEnd = "%s%d" % (chr(ord("A") + len(rows[0]) - 1), len(rows))
-    page.addView(table)
-    table.X = MARGIN + 100.0
-    table.Y = MARGIN + 4.0 * len(rows)
+    table.TextSize = TABLE_TEXT_SIZE
+    table_page.addView(table)
+    doc.recompute([sheet_obj, table_page, table])
+    tw, th = _symbol_extent(table.Symbol)
+    _, table_scale, (pw, ph) = _choose(doc, table_tpl, tw, th)
+    table.ScaleType = "Custom"
+    table.Scale = table_scale
+    table.X = pw / 2.0
+    table.Y = ph / 2.0
     doc.recompute()
     for dim, s in zip(dims, layout["segments"]):
         if abs(dim.getRawValue() - s["length"]) > 1e-6:
             raise RoutingError("dimension %s does not measure segment %s" % (dim.Name, s["name"]))
-    return {"flat": flat, "page": page, "template": tpl, "view": view, "dimensions": dims, "labels": labels, "sheet": sheet_obj, "table": table}
+    return {"flat": flat, "page": page, "template": tpl, "view": view, "dimensions": dims, "labels": labels, "sheet": sheet_obj, "table": table, "table_page": table_page, "table_template": table_tpl}
 
 
 def export_nailboard_dxf(page, path):
@@ -349,12 +379,19 @@ def export_nailboard_dxf(page, path):
     folder = os.path.dirname(os.path.abspath(path))
     if not os.path.isdir(folder):
         raise RoutingError("the folder %s does not exist" % folder)
+    if os.path.isdir(path):
+        raise RoutingError("the path %s is a folder" % path)
+    import time
+
     import TechDraw
 
+    start = time.time()
     try:
         TechDraw.writeDXFPage(page, path)
     except Exception as e:
-        raise RoutingError("the DXF export failed: %s" % (e,)) from e
+        raise RoutingError("the DXF export failed for %s: %s" % (path, e)) from e
+    if not os.path.isfile(path) or os.path.getsize(path) == 0 or os.path.getmtime(path) < start:
+        raise RoutingError("the DXF export did not write a file at %s" % path)
 
 
 def is_nailboard(obj):

@@ -62,4 +62,5 @@ from RoutingTests.testNailboard import (  # noqa: F401
     TestDrawing,
     TestLayout,
     TestNailboardHygiene,
+    TestRepairR164,
 )

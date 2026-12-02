@@ -342,6 +342,93 @@ class TestDrawing(DocCase):
             export_nailboard_dxf(r["page"], os.path.join(self.tmp, "missing", "x.dxf"))
 
 
+class TestRepairR164(DocCase):
+    def test_wire_list_page_and_compact_table(self):
+        h, r = self.make(t6())
+        sheet, table = r["sheet"], r["table"]
+        for c, w in enumerate((30, 30, 30, 25, 20, 25, 60)):
+            self.assertEqual(sheet.getColumnWidth("ABCDEFG"[c]), w)
+        for row in range(1, len(wire_list(h)) + 2):
+            self.assertEqual(sheet.getRowHeight(str(row)), 8)
+        self.assertEqual(float(table.TextSize), 4)
+        page2 = r["table_page"]
+        self.assertEqual(page2.Name, "NailboardWireListPage")
+        self.assertIn(table, page2.Views)
+        self.assertNotIn(table, r["page"].Views)
+        from Nailboard import _symbol_extent
+
+        tw, th = _symbol_extent(table.Symbol)
+        self.assertAlmostEqual(tw, 220.0, places=6)
+        self.assertAlmostEqual(th, 8.0 * (len(wire_list(h)) + 1), places=6)
+        self.assertIn("A3", os.path.basename(r["table_template"].Template))  # 32 rows x 8 mm + 40 = 296 mm high: not A4, A3 is 297
+        self.assertEqual(table.Scale, 1.0)
+        self.assertAlmostEqual(table.X.Value, r["table_template"].Width.Value / 2, places=6)
+        self.assertAlmostEqual(table.Y.Value, r["table_template"].Height.Value / 2, places=6)
+        self.assertEqual(self.states(), [])
+
+    def test_table_a0_fallback_scale(self):
+        m = star([100.0] * 2)
+        base = m["wires"][0]
+        m["wires"] = [dict(base, name="W%d" % i, to="L%d" % (i % 2)) for i in range(130)]
+        h, r = self.make(m)
+        self.assertIn("A0", os.path.basename(r["table_template"].Template))
+        self.assertEqual(r["table"].Scale, 0.5)
+        self.assertEqual(self.states(), [])
+
+    def test_failure_after_adding_objects_cleans_up(self):
+        h = makeHarness(long_trunk(200000.0), self.doc)
+        names = [o.Name for o in self.doc.Objects]
+        with self.assertRaises(RoutingError):
+            makeNailboard(h, self.doc)
+        self.assertEqual([o.Name for o in self.doc.Objects], names)
+
+    def test_node_circles_count_in_the_extent(self):
+        # a 252 mm segment fits A4 (257 mm of content width) without the node circles but not with their 6 mm
+        m = {
+            "nodes": [{"name": "J", "kind": "connector", "point": [0, 0, 0]}, {"name": "K", "kind": "connector", "point": [252, 0, 0]}],
+            "segments": [{"name": "s", "a": "J", "b": "K"}],
+            "wires": [{"name": "W", "from": "J", "to": "K", "od": 1.4}],
+        }
+        h, r = self.make(m)
+        self.assertIn("A3", os.path.basename(r["template"].Template))
+        m["nodes"][1]["point"] = [250, 0, 0]
+        h2, r2 = self.make(m, name="Fits")
+        self.assertIn("A4", os.path.basename(r2["template"].Template))
+
+    def test_empty_name_refused(self):
+        h = makeHarness(t6(), self.doc)
+        n = len(self.doc.Objects)
+        with self.assertRaises(RoutingError):
+            makeNailboard(h, self.doc, name="")
+        self.assertEqual(len(self.doc.Objects), n)
+
+    def test_dxf_checks_its_file(self):
+        h, r = self.make(y8())
+        folder = os.path.join(self.tmp, "dir")
+        os.mkdir(folder)
+        with self.assertRaises(RoutingError) as cm:
+            export_nailboard_dxf(r["page"], folder)
+        self.assertIn(folder, str(cm.exception))
+        path = os.path.join(self.tmp, "ok.dxf")
+        export_nailboard_dxf(r["page"], path)
+        self.assertGreater(os.path.getsize(path), 0)
+        # a page whose export writes nothing is refused: a stale file from before the call does not count
+        import TechDraw
+
+        real = TechDraw.writeDXFPage
+        try:
+            TechDraw.writeDXFPage = lambda page, p: None
+            with self.assertRaises(RoutingError) as cm:
+                export_nailboard_dxf(r["page"], path)
+            self.assertIn(path, str(cm.exception))
+            empty = os.path.join(self.tmp, "empty.dxf")
+            TechDraw.writeDXFPage = lambda page, p: open(p, "w").close()
+            with self.assertRaises(RoutingError):
+                export_nailboard_dxf(r["page"], empty)
+        finally:
+            TechDraw.writeDXFPage = real
+
+
 class TestNailboardHygiene(unittest.TestCase):
     def test_source_rules(self):
         import ast
