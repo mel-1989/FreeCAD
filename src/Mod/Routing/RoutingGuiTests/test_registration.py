@@ -10,12 +10,18 @@ import FreeCADGui as Gui
 import Routing  # noqa: F401
 from RoutingGuiTests import fixture as F
 
-NAMES = ["Routing_Route", "Routing_Run"]
+NAMES = ["Routing_Route", "Routing_Run", "Routing_Fitting", "Routing_Clash", "Routing_Bom"]
+PATH_NAMES = NAMES[:2]
 
 
 def activate():
     Gui.activateWorkbench("RoutingWorkbench")
     Gui.updateGui()
+
+
+class _Dummy:
+    def getStandardButtons(self):
+        return 0
 
 
 class TestRegistration(unittest.TestCase):
@@ -31,13 +37,20 @@ class TestRegistration(unittest.TestCase):
         wb = Gui.getWorkbench("RoutingWorkbench")
         self.assertEqual(wb.MenuText, "Routing")
         self.assertEqual(wb.getToolbarItems().get("Routing"), NAMES)
+        self.assertEqual(Gui.Command.get("Routing_Bom").getInfo()["menuText"], "Pipe list")
         self.assertIn("Routing", wb.listMenus())
 
     def test_the_test_suite_is_registered(self):
         self.assertIn("TestRoutingGui", FreeCAD.__unit_test__)
 
     def test_command_info_icon_and_no_shortcut(self):
-        want = {"Routing_Route": "Pipe route", "Routing_Run": "Fitted run"}
+        want = {
+            "Routing_Route": "Pipe route",
+            "Routing_Run": "Fitted run",
+            "Routing_Fitting": "Pipe fitting",
+            "Routing_Clash": "Clash check",
+            "Routing_Bom": "Pipe list",
+        }
         for name in NAMES:
             with self.subTest(name):
                 cmd = Gui.Command.get(name)
@@ -56,6 +69,10 @@ class TestRegistration(unittest.TestCase):
         for name in NAMES:
             self.assertFalse(Gui.Command.get(name).isActive(), "no document")
         doc = F.new_doc()
+        Gui.updateGui()
+        self.assertTrue(Gui.Command.get("Routing_Fitting").isActive(), "empty document")
+        self.assertFalse(Gui.Command.get("Routing_Clash").isActive(), "empty document")
+        self.assertFalse(Gui.Command.get("Routing_Bom").isActive(), "empty document")
         sk = F.sketch(doc, F.PLANAR)
         wire = F.draft_wire(doc, F.CORNER)
         bad = F.sketch(doc, F.CORNER[:2], "Bad", arc=True)
@@ -74,8 +91,25 @@ class TestRegistration(unittest.TestCase):
         for picks, want, text in cases:
             F.select(*picks)
             Gui.updateGui()
-            for name in NAMES:
+            for name in PATH_NAMES:
                 self.assertEqual(Gui.Command.get(name).isActive(), want, "%s: %s" % (name, text))
+            self.assertTrue(Gui.Command.get("Routing_Fitting").isActive(), text)
+            self.assertFalse(Gui.Command.get("Routing_Clash").isActive(), text)
+            self.assertFalse(Gui.Command.get("Routing_Bom").isActive(), text)
+
+    def test_clash_and_list_follow_the_number_of_features(self):
+        doc = F.new_doc()
+        Routing.makeRoute([F.V(0, 0, 0), F.V(300, 0, 0), F.V(300, 300, 0)], "DN50 Sch 40", "LR", doc=doc)
+        self.assertTrue(Gui.Command.get("Routing_Bom").isActive(), "one feature")
+        self.assertFalse(Gui.Command.get("Routing_Clash").isActive(), "one feature")
+        Routing.makeFitting("tee", "DN50 Sch 40", doc=doc)
+        self.assertTrue(Gui.Command.get("Routing_Clash").isActive(), "two features")
+        Gui.Control.showDialog(_Dummy())
+        try:
+            for name in NAMES:
+                self.assertFalse(Gui.Command.get(name).isActive(), name)
+        finally:
+            Gui.Control.closeDialog()
 
     def test_an_open_task_dialog_makes_both_inactive(self):
         doc = F.new_doc()

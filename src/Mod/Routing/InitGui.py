@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-# Routing workbench (cad-fork G17 slice 5c-2a): pipe route and fitted run panels. Initialize creates no widget.
+# Routing workbench (cad-fork G17 slices 5c-2a and 5c-2b): route, fitted run, fitting, clash check and pipe list panels. Initialize creates no widget.
 
 import FreeCAD
 import FreeCADGui as Gui

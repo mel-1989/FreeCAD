@@ -538,7 +538,7 @@ class TestFitBom(unittest.TestCase):
 
 class TestFitHygiene(unittest.TestCase):
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    FILES = ("FitSpec.py", "FitGeom.py", "Fitting.py", "Route.py", "Routing.py", "Clash.py", "RouteSource.py", "Mating.py", "RoutingViewProviders.py", "RoutingCommands.py", "RoutingPanels.py", "RoutingSelection.py", "InitGui.py", "TestRoutingGui.py", "RoutingGuiTests/__init__.py", "RoutingGuiTests/fixture.py", "RoutingGuiTests/test_registration.py", "RoutingGuiTests/test_panels.py")
+    FILES = ("FitSpec.py", "FitGeom.py", "Fitting.py", "Route.py", "Routing.py", "Clash.py", "RouteSource.py", "Mating.py", "RoutingViewProviders.py", "RoutingCommands.py", "RoutingPanels.py", "RoutingSelection.py", "InitGui.py", "TestRoutingGui.py", "RoutingGuiTests/__init__.py", "RoutingGuiTests/fixture.py", "RoutingGuiTests/test_registration.py", "RoutingGuiTests/test_panels.py", "RoutingGuiTests/test_pipework.py")
     FORBIDDEN = re.compile(r"\b(ASME|ANSI|ISO|DIN|EN|MSS|ASTM|API|B16|B36|lb)\b|150#|Texas|Wermac|Engineers|ToolBox")
 
     def test_spdx_headers(self):

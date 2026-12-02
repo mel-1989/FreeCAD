@@ -12,6 +12,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 
 import RouteSource
+from Route import is_fitting, is_route
 from RouteSpec import RoutingError
 
 
@@ -144,3 +145,62 @@ def source_is_active():
         return resolve_source() is not None
     except Exception:
         return False
+
+
+def is_pipe_feature(obj):
+    """True for a Route or Fitting feature of this module."""
+    return is_route(obj) or is_fitting(obj)
+
+
+def document_features(doc):
+    """The Route and Fitting features of ``doc`` in ``doc.Objects`` order."""
+    return [o for o in doc.Objects if is_pipe_feature(o)]
+
+
+def active_features():
+    """The Route and Fitting features of the active document (empty without one)."""
+    gdoc = Gui.ActiveDocument
+    return [] if gdoc is None else document_features(gdoc.Document)
+
+
+def selected_features():
+    """The Route and Fitting features among the selected objects, in pick order, one entry per object."""
+    out, seen = [], set()
+    for _top, _name, leaf, _el in _picks():
+        if is_pipe_feature(leaf) and _key(leaf) not in seen:
+            seen.add(_key(leaf))
+            out.append(leaf)
+    return out
+
+
+def resolve_target():
+    """The one Route or Fitting feature the selection is (the whole object or any of its sub-elements), else None."""
+    leaves = {}
+    for _top, _name, leaf, _el in _picks():
+        leaves.setdefault(_key(leaf), leaf)
+    if len(leaves) != 1:
+        return None
+    obj = next(iter(leaves.values()))
+    return obj if is_pipe_feature(obj) else None
+
+
+def selection_snapshot():
+    """The whole selection as ``(document name, object name, subname)`` tuples, to be put back with ``restore_selection``."""
+    out = []
+    try:
+        selection = Gui.Selection.getCompleteSelection(0)
+    except Exception:
+        return out
+    for sel in selection:
+        for name in list(sel.SubElementNames) or [""]:
+            out.append((sel.Object.Document.Name, sel.Object.Name, name))
+    return out
+
+
+def restore_selection(snapshot):
+    Gui.Selection.clearSelection()
+    for doc_name, name, sub in snapshot:
+        try:
+            Gui.Selection.addSelection(doc_name, name, sub)
+        except Exception:
+            pass

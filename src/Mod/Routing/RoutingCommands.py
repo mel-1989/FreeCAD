@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""GUI commands of the Routing workbench (cad-fork G17 slice 5c-2a). Imported only from ``InitGui``.
+"""GUI commands of the Routing workbench (cad-fork G17 slices 5c-2a and 5c-2b). Imported only from ``InitGui``.
 
 ``Routing_Route`` opens the Pipe route panel and ``Routing_Run`` the Fitted run panel, both on the selected sketch, Draft wire
 or picked vertices (``RoutingPanels.resolve_source``). A command is active with a document, no open task dialog and a usable
@@ -27,6 +27,26 @@ COMMANDS = {
         "Routing_Run",
     ),
 }
+COMMANDS.update({
+    "Routing_Fitting": (
+        "Pipe fitting",
+        "Add an elbow, tee, reducer or flange, free or docked at a port of a pipe or fitting",
+        "Open the pipe fitting panel",
+        "Routing_Fitting",
+    ),
+    "Routing_Clash": (
+        "Clash check",
+        "Find pipes and fittings that overlap, touch or come too close",
+        "Open the clash check panel",
+        "Routing_Clash",
+    ),
+    "Routing_Bom": (
+        "Pipe list",
+        "List the pipes and fittings with cut lengths and masses, and save it as CSV",
+        "Open the pipe list panel",
+        "Routing_Bom",
+    ),
+})
 TOOLBAR = list(COMMANDS)
 MENU = list(COMMANDS)
 
@@ -74,5 +94,35 @@ class _Run(_Command):
         return self._panels().RunPanel()
 
 
-for _cls in (_Route, _Run):
+class _Fitting(_Command):
+    name = "Routing_Fitting"
+
+    def IsActive(self):
+        return Gui.ActiveDocument is not None and not Gui.Control.activeDialog()
+
+    def _panel(self):
+        return self._panels().FittingPanel()
+
+
+class _Clash(_Command):
+    name = "Routing_Clash"
+
+    def IsActive(self):
+        return not Gui.Control.activeDialog() and len(S.active_features()) >= 2
+
+    def _panel(self):
+        return self._panels().ClashPanel()
+
+
+class _Bom(_Command):
+    name = "Routing_Bom"
+
+    def IsActive(self):
+        return not Gui.Control.activeDialog() and len(S.active_features()) >= 1
+
+    def _panel(self):
+        return self._panels().BomPanel()
+
+
+for _cls in (_Route, _Run, _Fitting, _Clash, _Bom):
     Gui.addCommand(_cls.name, _cls())

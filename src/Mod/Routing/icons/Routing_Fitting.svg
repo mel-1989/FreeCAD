@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<!-- Original geometric icon drawn for the cad-fork Pipe fitting command (cad-fork G17 slice 5c-2b): a tee with a flange on its branch. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<path d="M4 24 H60 V40 H40 V50 H24 V40 H4 Z" fill="#e8892b" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+<rect x="18" y="50" width="28" height="8" fill="#6c9bd1" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="32" cy="32" r="4" fill="#ffffff" stroke="#2b4a6f" stroke-width="2"/>
+</svg>
