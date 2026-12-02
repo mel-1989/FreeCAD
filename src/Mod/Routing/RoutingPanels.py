@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Task panels of the Routing workbench: ``Pipe route`` and ``Fitted run`` (cad-fork G17 slice 5c-2a). Imported only from the
+"""Task panels of the Routing workbench: ``Pipe route``, ``Fitted run``, ``Nailboard drawing`` and ``Export nailboard``
+(cad-fork G17 slices 5c-2a, 5c-2b and 6c-1). Imported only from the
 GUI side (``RoutingCommands``); the App modules never import it.
 
 Both panels take their path from the selection (``resolve_source``): one sketch or Draft wire, or two or more picked
@@ -12,6 +13,8 @@ Clean room: written from FreeCAD's Python task dialog protocol and the Qt public
 (quantity boxes through the UI loader, wrappers released when the form dies). No module-level name holds a widget.
 """
 
+import os
+
 import FreeCAD as App
 import FreeCADGui as Gui
 import Part
@@ -19,7 +22,9 @@ from PySide import QtCore, QtWidgets
 
 import FitSpec
 import Fitting
+import Harness
 import Mating
+import Nailboard
 import RouteGeom
 import RouteSource
 import RouteSpec
@@ -36,6 +41,8 @@ RUN_TITLE = "Fitted run"
 FITTING_TITLE = "Pipe fitting"
 CLASH_TITLE = "Clash check"
 BOM_TITLE = "Pipe list"
+NAILBOARD_TITLE = "Nailboard drawing"
+EXPORT_TITLE = "Export nailboard"
 NO_SOURCE = "Select a sketch, a Draft wire or at least two vertices first."
 DEFAULT_SIZE = "DN50 Sch 40"
 CLOSE_LEGS = "Warning: two legs of the path come closer than the outside diameter"
@@ -66,7 +73,11 @@ class _Relay(QtCore.QObject):
 
     @QtCore.Slot()
     def finished(self):
-        self._callback()
+        # the form can outlive its panel (a task dialog frees it later); the relay's Python object is then gone and the slot
+        # reaches a bare wrapper with no callback
+        callback = getattr(self, "_callback", None)
+        if callback is not None:
+            callback()
 
     @QtCore.Slot(int, int)
     def cell(self, row, column):
@@ -893,6 +904,227 @@ class BomPanel(_TablePanel):
     # ---- task dialog protocol
     def accept(self):
         return True
+
+
+class NailboardPanel(_Form):
+    """Task panel of the ``Nailboard drawing`` command: ``makeNailboard`` of the selected harness at a chosen root connector."""
+
+    TITLE = NAILBOARD_TITLE
+    PREFIX = "Routing_Nailboard"
+
+    def __init__(self, harness=None):
+        harness = Sel.resolve_harness() if harness is None else harness
+        if harness is None:
+            raise RoutingError("select a harness feature first")
+        self._key = (harness.Document.Name, harness.Name)
+        self.made = None
+        self._init_form()
+        self.harness_label = self._text(self.PREFIX + "Harness", self.layout_)
+        self._add_inputs()
+        self.root_box = self._combo(self.PREFIX + "Root", [(n, n) for n in self._connectors()], 14)
+        self._row("Root connector", self.root_box)
+        self.status = self._text(self.PREFIX + "Status", self.layout_)
+        self.layout_.addStretch()
+        self._busy = False
+        self.refresh()
+
+    # ---- inputs
+    def harness(self):
+        """The harness feature, or None when it was deleted."""
+        doc = App.listDocuments().get(self._key[0])
+        return None if doc is None else doc.getObject(self._key[1])
+
+    def _connectors(self):
+        harness = self.harness()
+        try:
+            model = Harness._load(harness.Model)
+            return [n["name"] for n in Harness.check_harness(model)["nodes"] if n["kind"] == "connector"]
+        except (RoutingError, AttributeError):
+            return []
+
+    def root(self):
+        return self.root_box.currentData()
+
+    # ---- status
+    def evaluate(self):
+        """The status text of the current inputs and whether it is a refusal: ``(text, refused)``."""
+        harness = self.harness()
+        if harness is None:
+            return _tr("the harness was deleted"), True
+        try:
+            layout = Nailboard.flatten(Harness._load(harness.Model), self.root())
+        except (RoutingError, TypeError, KeyError) as e:
+            return str(e), True
+        x0, y0, x1, y1 = layout["extent"]
+        r = 2 * Nailboard.NODE_RADIUS
+        return (
+            _tr("Board %.1f x %.1f mm, %d segments, %d nodes") % (x1 - x0 + r, y1 - y0 + r, len(layout["segments"]), len(layout["nodes"])),
+            False,
+        )
+
+    def refresh(self):
+        harness = self.harness()
+        self.harness_label.setText(_tr("Harness: ") + ("" if harness is None else harness.Label))
+        text, self.refused = self.evaluate()
+        self.say(text)
+
+    # ---- task dialog protocol
+    def accept(self):
+        harness = self.harness()
+        text, refused = self.evaluate()
+        if refused:
+            self.say(text)
+            return False
+        doc = harness.Document
+        gdoc = Gui.getDocument(doc.Name)
+        was_modified = gdoc.Modified
+        doc.openTransaction(self.TITLE)
+        try:
+            made = Nailboard.makeNailboard(harness, doc, root=self.root())
+            doc.recompute()
+            for value in made.values():
+                for obj in value if isinstance(value, list) else [value]:
+                    if not obj.isValid():
+                        raise RoutingError(obj.getStatusString() or _tr("The feature did not recompute"))
+        except Exception as e:
+            doc.abortTransaction()
+            try:
+                gdoc.Modified = was_modified  # an aborted transaction leaves the flag set
+            except Exception:
+                pass
+            self.say(str(e) or e.__class__.__name__)
+            return False
+        doc.commitTransaction()
+        self.made = made
+        made["page"].ViewObject.doubleClicked()
+        return True
+
+
+class ExportPanel(_Form):
+    """Task panel of the ``Export nailboard`` command: a nailboard page or its wire list as SVG, PDF or DXF. OK writes a file
+    and changes nothing in the document."""
+
+    TITLE = EXPORT_TITLE
+    PREFIX = "Routing_Export"
+    FORMATS = (("SVG", "svg", "SVG files (*.svg)"), ("PDF", "pdf", "PDF files (*.pdf)"), ("DXF", "dxf", "DXF files (*.dxf)"))
+
+    def __init__(self):
+        gdoc = Gui.ActiveDocument
+        if gdoc is None:
+            raise RoutingError("there is no open document")
+        self._doc_name = gdoc.Document.Name
+        flats = Sel.document_nailboards(gdoc.Document)
+        if not flats:
+            raise RoutingError("the document has no nailboard")
+        chosen = self._default_source(gdoc.Document, flats)
+        self._init_form()
+        self._add_inputs()
+        self.source_box = self._combo(self.PREFIX + "Source", [(f.Label, f.Name) for f in flats], 14)
+        self.source_box.setCurrentIndex(self.source_box.findData(chosen.Name))
+        self._row("Nailboard", self.source_box)
+        self.sheet_box = self._combo(self.PREFIX + "Sheet", [(_tr("Drawing"), "drawing"), (_tr("Wire list"), "wirelist")], 14)
+        self._row("Sheet", self.sheet_box)
+        self.format_box = self._combo(self.PREFIX + "Format", [(f[0], f[1]) for f in self.FORMATS], 14)
+        self._row("Format", self.format_box)
+        self.file_edit = QtWidgets.QLineEdit(self.form)
+        self.file_edit.setObjectName(self.PREFIX + "File")
+        self.file_edit.textChanged.connect(self._relay.changed)
+        self.browse_button = QtWidgets.QPushButton(_tr("Browse..."), self.form)
+        self.browse_button.setObjectName(self.PREFIX + "Browse")
+        self._browse_relay = _Relay(self._ask_path, self.form)
+        self.browse_button.clicked.connect(self._browse_relay.changed)
+        row = QtWidgets.QWidget(self.form)
+        box = QtWidgets.QHBoxLayout(row)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.addWidget(self.file_edit, 1)
+        box.addWidget(self.browse_button)
+        label = QtWidgets.QLabel(_tr("File"), self.form)
+        label.setObjectName(self.PREFIX + "File_Label")
+        label.setBuddy(self.file_edit)
+        self.inputs.addRow(label, row)
+        self._rows[self.file_edit] = label
+        self.status = self._text(self.PREFIX + "Status", self.layout_)
+        self.layout_.addStretch()
+        self._busy = False
+        self.refresh()
+
+    @staticmethod
+    def _default_source(doc, flats):
+        """The nailboard a selected object belongs to (the feature, a page, view, dimension, label or table), else the first."""
+        for _top, _name, leaf, _el in Sel._picks():
+            flat = Sel.nailboard_of(doc, leaf)
+            if flat is not None:
+                return flat
+        return flats[0]
+
+    # ---- inputs
+    def document(self):
+        return App.listDocuments().get(self._doc_name)
+
+    def source(self):
+        """The nailboard feature chosen, or None when it was deleted."""
+        doc = self.document()
+        return None if doc is None else doc.getObject(self.source_box.currentData())
+
+    def page(self):
+        """The page of the chosen sheet, or None when it was deleted."""
+        flat = self.source()
+        if flat is None:
+            return None
+        drawing, wirelist = Sel.nailboard_pages(flat.Document, flat)
+        return drawing if self.sheet_box.currentData() == "drawing" else wirelist
+
+    def format(self):
+        return self.format_box.currentData()
+
+    def _problem(self, path):
+        """The reason an export to ``path`` would be refused, or empty."""
+        flat = self.source()
+        if flat is None:
+            return _tr("the nailboard was deleted")
+        if self.page() is None:
+            which = "drawing" if self.sheet_box.currentData() == "drawing" else "wire-list"
+            return _tr("the %s page of %s was deleted") % (which, flat.Label)
+        if not path:
+            return _tr("choose a file")
+        try:
+            Nailboard.check_export_path(path)
+        except RoutingError as e:
+            return str(e)
+        return ""
+
+    def refresh(self):
+        path = self.file_edit.text()
+        problem = self._problem(path)
+        self.say(problem or _tr("Ready to write %s") % os.path.basename(path))
+
+    def _ask_path(self, *_args):
+        label, ext, flt = next(f for f in self.FORMATS if f[1] == self.format())
+        flat = self.source()
+        start = self.file_edit.text() or "%s.%s" % ("nailboard" if flat is None else flat.Label, ext)
+        path, _filter = QtWidgets.QFileDialog.getSaveFileName(self.form, _tr("Export nailboard"), start, _tr(flt))
+        if path:
+            self.file_edit.setText(path)
+
+    def export(self, path):
+        """What OK does with ``path``: write the chosen sheet in the chosen format. True on success; otherwise the reason
+        is in the status line and nothing is written."""
+        problem = self._problem(path)
+        if problem:
+            self.say(problem)
+            return False
+        writer = {"svg": Nailboard.export_nailboard_svg, "pdf": Nailboard.export_nailboard_pdf, "dxf": Nailboard.export_nailboard_dxf}
+        try:
+            writer[self.format()](self.page(), path)
+        except RoutingError as e:
+            self.say(str(e))
+            return False
+        self.say(_tr("Saved %s") % os.path.basename(path))
+        return True
+
+    # ---- task dialog protocol
+    def accept(self):
+        return self.export(self.file_edit.text())
 
 
 def show(panel):

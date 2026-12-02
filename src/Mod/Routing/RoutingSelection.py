@@ -12,6 +12,8 @@ import FreeCAD as App
 import FreeCADGui as Gui
 
 import RouteSource
+from Harness import is_harness
+from Nailboard import is_nailboard
 from Route import is_fitting, is_route
 from RouteSpec import RoutingError
 
@@ -182,6 +184,54 @@ def resolve_target():
         return None
     obj = next(iter(leaves.values()))
     return obj if is_pipe_feature(obj) else None
+
+
+def resolve_harness():
+    """The one harness feature the selection is (the whole object or any of its sub-elements), else None."""
+    leaves = {}
+    for _top, _name, leaf, _el in _picks():
+        leaves.setdefault(_key(leaf), leaf)
+    if len(leaves) != 1:
+        return None
+    obj = next(iter(leaves.values()))
+    return obj if is_harness(obj) else None
+
+
+def document_nailboards(doc):
+    """The nailboard features of ``doc`` in ``doc.Objects`` order."""
+    return [o for o in doc.Objects if is_nailboard(o)]
+
+
+def active_nailboards():
+    """The nailboard features of the active document (empty without one)."""
+    gdoc = Gui.ActiveDocument
+    return [] if gdoc is None else document_nailboards(gdoc.Document)
+
+
+def nailboard_pages(doc, flat):
+    """``(drawing page, wire-list page)`` of a nailboard feature, each None when it is gone.
+
+    The drawing page is the page whose views include a view part with the feature in its ``Source``; the wire-list page is the
+    page whose views include a spreadsheet view of the sheet named ``<feature name>WireList``."""
+    drawing = wirelist = None
+    for page in (o for o in doc.Objects if o.isDerivedFrom("TechDraw::DrawPage")):
+        for view in page.Views:
+            if view.isDerivedFrom("TechDraw::DrawViewPart") and any(s == flat for s in view.Source):
+                drawing = drawing or page
+            if view.isDerivedFrom("TechDraw::DrawViewSpreadsheet") and getattr(view.Source, "Name", None) == flat.Name + "WireList":
+                wirelist = wirelist or page
+    return drawing, wirelist
+
+
+def nailboard_of(doc, obj):
+    """The nailboard feature ``obj`` belongs to: itself, its harness-side sheet, its pages and everything on them; else None."""
+    for flat in document_nailboards(doc):
+        if obj == flat or obj.Name == flat.Name + "WireList":
+            return flat
+        for page in nailboard_pages(doc, flat):
+            if page is not None and (obj == page or obj == page.Template or obj in page.Views):
+                return flat
+    return None
 
 
 def selection_snapshot():

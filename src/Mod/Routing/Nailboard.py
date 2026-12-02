@@ -441,10 +441,8 @@ def export_nailboard_dxf(page, path):
 GUI_MESSAGE = "page exports need the FreeCAD GUI"
 
 
-def _check_page_export(page, path):
-    """The refusals the SVG and PDF exports share; the folder check comes before the GUI check so the message names the cause."""
-    if not (hasattr(page, "isDerivedFrom") and page.isDerivedFrom("TechDraw::DrawPage")):
-        raise RoutingError("%s is not a drawing page" % getattr(page, "Label", page))
+def check_export_path(path):
+    """Refuse a path an export cannot write to: not a non-empty string, in a missing folder, or a folder itself."""
     if not isinstance(path, str) or not path:
         raise RoutingError("path must be a non-empty string")
     folder = os.path.dirname(os.path.abspath(path))
@@ -452,6 +450,13 @@ def _check_page_export(page, path):
         raise RoutingError("the folder %s does not exist" % folder)
     if os.path.isdir(path):
         raise RoutingError("the path %s is a folder" % path)
+
+
+def _check_page_export(page, path):
+    """The refusals the SVG and PDF exports share; the GUI check comes last so the message names the cause."""
+    if not (hasattr(page, "isDerivedFrom") and page.isDerivedFrom("TechDraw::DrawPage")):
+        raise RoutingError("%s is not a drawing page" % getattr(page, "Label", page))
+    check_export_path(path)
     if not FreeCAD.GuiUp:
         raise RoutingError(GUI_MESSAGE)
 
