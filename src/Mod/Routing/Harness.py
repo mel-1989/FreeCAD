@@ -128,12 +128,16 @@ def _entries(model, key, fields):
     items = model.get(key)
     if not isinstance(items, list):
         raise _model_error()
+    what = {"nodes": "node", "segments": "segment", "wires": "wire"}[key]
     for i, it in enumerate(items):
         if not isinstance(it, dict):
             raise RoutingError("the model must be a dict with lists of dicts: %s %d is not a dict" % (key, i + 1))
+        name = it.get("name")
         for f in fields:
             if f not in it:
-                raise RoutingError("the model must name '%s' in every entry of '%s': entry %d has no '%s'" % (f, key, i + 1, f))
+                if isinstance(name, str) and name:
+                    raise RoutingError("%s '%s' has no '%s'" % (what, name, f))
+                raise RoutingError("%s entry %d has no '%s'" % (what, i + 1, f))
     return items
 
 
@@ -171,7 +175,13 @@ def _point(p, what):
 def _params(model):
     out = {}
     for key, default in DEFAULTS.items():
-        out[key] = default if key not in model or model[key] is None else _finite_number(model[key], key)
+        if key not in model:
+            out[key] = default
+            continue
+        v = model[key]
+        if not _is_number(v) or not math.isfinite(float(v) if abs(v) < 1e308 else math.inf):
+            raise RoutingError("%s must be a finite number, got %r" % (key, v))
+        out[key] = float(v)
     if out["k"] < K_RANGE[0] or out["k"] > K_RANGE[1]:
         raise RoutingError("k must be between %g and %g, got %.6g" % (K_RANGE[0], K_RANGE[1], out["k"]))
     lo, hi = BEND_MULTIPLE_RANGE

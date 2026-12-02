@@ -229,6 +229,21 @@ class TestChecks(unittest.TestCase):
                          ("min_straight", -1e-9), ("k", float("nan")), ("allowance", float("inf")), ("k", True)):
             self._refused(lambda m: m.update({key: bad}), key)
 
+    def test_missing_key_names_the_entry(self):
+        self._refused(lambda m: m["nodes"][1].pop("kind"), "node 'B' has no 'kind'")
+        self._refused(lambda m: m["segments"][2].pop("b"), "segment 's3' has no 'b'")
+        self._refused(lambda m: m["wires"][3].pop("od"), "wire 'W4' has no 'od'")
+        self._refused(lambda m: m["nodes"][2].pop("name"), "node entry 3 has no 'name'")
+        self._refused(lambda m: (m["wires"][0].update(name=""), m["wires"][0].pop("to")), "wire entry 1 has no 'to'")
+
+    def test_explicit_none_parameter_is_refused(self):
+        for key in ("k", "bend_multiple", "allowance", "min_straight"):
+            self._refused(lambda m: m.update({key: None}), "%s must be a finite number" % key)
+        m = y8()
+        for key in ("k", "bend_multiple", "allowance", "min_straight"):
+            m.pop(key, None)
+        self.assertEqual(check_harness(m)["k"], 1.25)
+
     def test_route_refusals_are_prefixed_and_ordered(self):
         text = self._refused(lambda m: m["segments"][1].update(via=[[330, 40, 30], [331, 40, 30]]), "segment 's2': ")
         self.assertIn("s2", text)
