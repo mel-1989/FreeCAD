@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<!-- Original geometric icon drawn for the cad-fork wire harness feature (cad-fork G17 slice 6c-1): a trunk that splits into three branches ending in connectors. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<path d="M10 34 H28 L44 14 M28 34 H50 M28 34 L44 54" fill="none" stroke="#2b4a6f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M10 34 H28 L44 14 M28 34 H50 M28 34 L44 54" fill="none" stroke="#e8892b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="4" y="27" width="8" height="14" rx="2" fill="#6c9bd1" stroke="#2b4a6f" stroke-width="2"/>
+<rect x="40" y="6" width="12" height="10" rx="2" fill="#6c9bd1" stroke="#2b4a6f" stroke-width="2"/>
+<rect x="48" y="28" width="12" height="12" rx="2" fill="#6c9bd1" stroke="#2b4a6f" stroke-width="2"/>
+<rect x="40" y="52" width="12" height="10" rx="2" fill="#6c9bd1" stroke="#2b4a6f" stroke-width="2"/>
+</svg>

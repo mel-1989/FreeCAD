@@ -44,6 +44,8 @@ from Harness import (  # noqa: F401
 from Nailboard import (  # noqa: F401
     Nailboard,
     export_nailboard_dxf,
+    export_nailboard_pdf,
+    export_nailboard_svg,
     flatten,
     is_nailboard,
     makeNailboard,

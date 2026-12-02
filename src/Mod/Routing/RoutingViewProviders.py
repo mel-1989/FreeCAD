@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""View providers of the Routing features (cad-fork G17 slice 5c-2a): an icon and, above all, a proxy.
+"""View providers of the Routing features (cad-fork G17 slices 5c-2a and 6c-1): an icon and, above all, a proxy.
 
-A route or fitting made in a live GUI session draws nothing until a view provider proxy is set, so ``makeRoute`` and
-``makeFitting`` call ``attach`` when the GUI is up. The proxies keep no state (``dumps`` and ``loads`` return nothing), so a
+A route or fitting made in a live GUI session draws nothing until a view provider proxy is set, so ``makeRoute``, ``makeFitting``,
+``makeHarness`` and ``makeNailboard`` call ``attach`` when the GUI is up. The proxies keep no state (``dumps`` and ``loads`` return nothing), so a
 saved document restores them from the class name alone, and a build without this module opens the document with the default
 provider. No Qt widget and no PySide import here: the workbench icon is read from this module while ``InitGui.py`` runs.
 
@@ -46,8 +46,16 @@ class VPFitting(_Base):
     icon = "Routing_Run"
 
 
+class VPHarness(_Base):
+    icon = "Routing_Harness"
+
+
+class VPNailboard(_Base):
+    icon = "Routing_Nailboard"
+
+
 #: object proxy class name -> view provider class
-BY_TYPE = {"Route": VPRoute, "Fitting": VPFitting}
+BY_TYPE = {"Route": VPRoute, "Fitting": VPFitting, "Harness": VPHarness, "Nailboard": VPNailboard}
 
 
 def attach(obj):

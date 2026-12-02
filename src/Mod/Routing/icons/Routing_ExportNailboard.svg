@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<!-- Original geometric icon drawn for the cad-fork Export nailboard command (cad-fork G17 slice 6c-1): a drawing sheet with an arrow leaving it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<path d="M10 6 H36 L48 18 V58 H10 Z" fill="#ffffff" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+<path d="M36 6 V18 H48" fill="#d6e4f5" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+<path d="M16 28 H30 L38 22 M20 28 L28 38 M20 28 L16 46" fill="none" stroke="#6c9bd1" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M30 46 H54 M46 38 L54 46 L46 54" fill="none" stroke="#e8892b" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

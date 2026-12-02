@@ -12,14 +12,19 @@ straight segments cannot cross whatever their lengths.
 with a full-scale view, one distance dimension per segment, one label per node and the wire list, and
 ``export_nailboard_dxf`` writes the page as DXF. TechDraw and Spreadsheet are imported inside the functions that use them.
 
+In a GUI process TechDraw computes a view's geometry on a worker thread whose result reaches the view only when Qt events
+are pumped, so every read of the view's edges waits for it (``VIEW_WAIT_S``, ``FreeCADGui.updateGui``); headless it is one
+try. ``export_nailboard_svg`` and ``export_nailboard_pdf`` write a page through the TechDraw GUI module and so need the GUI.
+
 Honest limits: dimensions and labels are made once and do not follow later harness edits (the flat feature and the view
-do); bundle widths are not drawn (centrelines only); labels may overlap a dimension on short segments; no page SVG or PDF
-without the GUI modules.
+do); bundle widths are not drawn (centrelines only); labels may overlap a dimension on short segments; page SVG and PDF
+need the GUI.
 """
 
 import json
 import math
 import os
+import time
 
 import FreeCAD
 import Part
@@ -34,6 +39,8 @@ SHEETS = ("A4", "A3", "A2", "A1", "A0")
 SCALES = (0.5, 0.2, 0.1, 0.05, 0.02, 0.01)
 ROOT_WEDGE = (-89.0, 89.0)
 POINT_TOL = 1e-6
+VIEW_WAIT_S = 10.0
+WAIT_STEP_S = 0.01
 
 V = FreeCAD.Vector
 
@@ -182,6 +189,24 @@ def _close(p, q, tol=POINT_TOL):
     return abs(p[0] - q[0]) <= tol and abs(p[1] - q[1]) <= tol
 
 
+def _waiting(read, *args):
+    """``read(*args)``; in a GUI process, a ``RoutingError`` pumps Qt events and tries again every 10 ms for ``VIEW_WAIT_S``.
+
+    TechDraw's hidden-line removal runs on a worker thread in a process with a ``QApplication`` and its result reaches the
+    view only when events are delivered; until then the view has no edges. Headless the result is there at once, so one try."""
+    start = time.monotonic()
+    while True:
+        try:
+            return read(*args)
+        except RoutingError:
+            if not FreeCAD.GuiUp or time.monotonic() - start >= VIEW_WAIT_S:
+                raise
+            import FreeCADGui
+
+            FreeCADGui.updateGui()
+            time.sleep(WAIT_STEP_S)
+
+
 def _view_frame(view, layout, scale):
     """Map layout points to the view's own geometry: ``(sy, tx, ty)`` with ``x' = scale x + tx`` and ``y' = sy scale y + ty``.
 
@@ -310,6 +335,10 @@ PIXELS_PER_MM = 96.0 / 25.4
 def _make(doc, harness, layout, name):
     flat = doc.addObject("Part::FeaturePython", name)
     Nailboard(flat)
+    RouteSpec.attach_view_provider(flat)
+    if FreeCAD.GuiUp:
+        flat.ViewObject.Visibility = False  # a drawing source lying at z 0 through the 3D harness; its TechDraw view still draws it
+    name = flat.Name  # FreeCAD may have suffixed it; every other object follows the actual name so the pages are found from it
     flat.Harness = harness
     flat.Root = layout["root"]
     doc.recompute([flat])
@@ -329,11 +358,11 @@ def _make(doc, harness, layout, name):
     view.X = width / 2.0
     view.Y = height / 2.0
     doc.recompute([page, view])
-    frame = _view_frame(view, layout, scale)
+    frame = _waiting(_view_frame, view, layout, scale)
 
     dims = []
     for s in layout["segments"]:
-        idx = _edge_for(view, _map(frame, scale, s["start"]), _map(frame, scale, s["end"]))
+        idx = _waiting(_edge_for, view, _map(frame, scale, s["start"]), _map(frame, scale, s["end"]))
         dim = doc.addObject("TechDraw::DrawViewDimension", "%sDim_%s" % (name, s["name"]))
         dim.Type = "Distance"
         dim.References2D = [(view, "Edge%d" % idx)]
@@ -408,6 +437,92 @@ def export_nailboard_dxf(page, path):
         raise RoutingError("the DXF export failed for %s: %s" % (path, e)) from e
     if not os.path.isfile(path) or os.path.getsize(path) == 0 or os.path.getmtime(path) < start:
         raise RoutingError("the DXF export did not write a file at %s" % path)
+
+
+GUI_MESSAGE = "page exports need the FreeCAD GUI"
+
+
+def check_export_path(path):
+    """Refuse a path an export cannot write to: not a non-empty string, in a missing folder, or a folder itself."""
+    if not isinstance(path, str) or not path:
+        raise RoutingError("path must be a non-empty string")
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(folder):
+        raise RoutingError("the folder %s does not exist" % folder)
+    if os.path.isdir(path):
+        raise RoutingError("the path %s is a folder" % path)
+
+
+def _check_page_export(page, path):
+    """The refusals the SVG and PDF exports share; the GUI check comes last so the message names the cause."""
+    if not (hasattr(page, "isDerivedFrom") and page.isDerivedFrom("TechDraw::DrawPage")):
+        raise RoutingError("%s is not a drawing page" % getattr(page, "Label", page))
+    check_export_path(path)
+    if not FreeCAD.GuiUp:
+        raise RoutingError(GUI_MESSAGE)
+
+
+def _page_views(page):
+    """The open MDI views of the page's own document that show ``page`` (empty when its view was never opened)."""
+    import FreeCADGui
+
+    gdoc = FreeCADGui.getDocument(page.Document.Name)
+    return [v for v in gdoc.mdiViewsOfType("Gui::MDIView") if _shows(v, page)]
+
+
+def _shows(view, page):
+    try:
+        return view.getPage().Name == page.Name
+    except Exception:
+        return False
+
+
+def _export_page(page, path, kind):
+    """Open the page's view when none is open (PDF export hangs without it, SVG draws less), write the file through
+    ``TechDrawGui``, check that this call wrote it, and close a view this call opened."""
+    _check_page_export(page, path)
+    import FreeCADGui
+    import TechDrawGui
+
+    opened = False
+    existed = os.path.exists(path)
+    begin = time.time()
+    try:
+        if not _page_views(page):
+            page.ViewObject.doubleClicked()
+            opened = True
+            start = time.monotonic()
+            while not _page_views(page):
+                if time.monotonic() - start >= VIEW_WAIT_S:
+                    raise RoutingError("the view of page %s did not open" % page.Label)
+                FreeCADGui.updateGui()
+                time.sleep(WAIT_STEP_S)
+            FreeCADGui.updateGui()
+        write = TechDrawGui.exportPageAsSvg if kind == "SVG" else TechDrawGui.exportPageAsPdf
+        try:
+            write(page, path)
+        except Exception as e:
+            raise RoutingError("the %s export failed for %s: %s" % (kind, path, e)) from e
+        if not os.path.isfile(path) or os.path.getsize(path) == 0 or os.path.getmtime(path) < begin:
+            raise RoutingError("the %s export did not write a file at %s" % (kind, path))
+    except RoutingError:
+        if not existed and os.path.isfile(path):
+            os.remove(path)  # a refused export leaves no file behind
+        raise
+    finally:
+        if opened:
+            page.ViewObject.hide()  # the page provider's hide() removes its MDI view
+            FreeCADGui.updateGui()
+
+
+def export_nailboard_svg(page, path):
+    """Write a nailboard page as SVG (GUI process)."""
+    _export_page(page, path, "SVG")
+
+
+def export_nailboard_pdf(page, path):
+    """Write a nailboard page as PDF (GUI process)."""
+    _export_page(page, path, "PDF")
 
 
 def is_nailboard(obj):

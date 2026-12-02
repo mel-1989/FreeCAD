@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""GUI commands of the Routing workbench (cad-fork G17 slices 5c-2a and 5c-2b). Imported only from ``InitGui``.
+"""GUI commands of the Routing workbench (cad-fork G17 slices 5c-2a, 5c-2b and 6c-1). Imported only from ``InitGui``.
 
 ``Routing_Route`` opens the Pipe route panel and ``Routing_Run`` the Fitted run panel, both on the selected sketch, Draft wire
 or picked vertices (``RoutingPanels.resolve_source``). A command is active with a document, no open task dialog and a usable
@@ -45,6 +45,18 @@ COMMANDS.update({
         "List the pipes and fittings with cut lengths and masses, and save it as CSV",
         "Open the pipe list panel",
         "Routing_Bom",
+    ),
+    "Routing_Nailboard": (
+        "Nailboard drawing",
+        "Lay a wire harness flat at full size on a drawing sheet with lengths, node names and a wire list",
+        "Open the nailboard drawing panel for the selected harness",
+        "Routing_Nailboard",
+    ),
+    "Routing_ExportNailboard": (
+        "Export nailboard",
+        "Save a nailboard drawing or its wire list as SVG, PDF or DXF",
+        "Open the export nailboard panel",
+        "Routing_ExportNailboard",
     ),
 })
 TOOLBAR = list(COMMANDS)
@@ -124,5 +136,25 @@ class _Bom(_Command):
         return self._panels().BomPanel()
 
 
-for _cls in (_Route, _Run, _Fitting, _Clash, _Bom):
+class _Nailboard(_Command):
+    name = "Routing_Nailboard"
+
+    def IsActive(self):
+        return Gui.ActiveDocument is not None and not Gui.Control.activeDialog() and S.resolve_harness() is not None
+
+    def _panel(self):
+        return self._panels().NailboardPanel()
+
+
+class _ExportNailboard(_Command):
+    name = "Routing_ExportNailboard"
+
+    def IsActive(self):
+        return not Gui.Control.activeDialog() and len(S.active_nailboards()) >= 1
+
+    def _panel(self):
+        return self._panels().ExportPanel()
+
+
+for _cls in (_Route, _Run, _Fitting, _Clash, _Bom, _Nailboard, _ExportNailboard):
     Gui.addCommand(_cls.name, _cls())

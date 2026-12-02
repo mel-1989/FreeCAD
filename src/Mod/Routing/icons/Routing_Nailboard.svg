@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<!-- Original geometric icon drawn for the cad-fork Nailboard drawing command (cad-fork G17 slice 6c-1): a drawing sheet with a flat harness laid out on nails. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<rect x="5" y="8" width="54" height="48" fill="#ffffff" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+<path d="M14 32 H30 L46 18 M30 32 H50 M30 32 L46 46" fill="none" stroke="#e8892b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<g fill="#6c9bd1" stroke="#2b4a6f" stroke-width="2">
+<circle cx="14" cy="32" r="4"/>
+<circle cx="30" cy="32" r="4"/>
+<circle cx="46" cy="18" r="4"/>
+<circle cx="50" cy="32" r="4"/>
+<circle cx="46" cy="46" r="4"/>
+</g>
+<path d="M12 50 H32 M12 47 V53 M32 47 V53" fill="none" stroke="#2b4a6f" stroke-width="1.5"/>
+</svg>

@@ -10,8 +10,9 @@ import FreeCADGui as Gui
 import Routing  # noqa: F401
 from RoutingGuiTests import fixture as F
 
-NAMES = ["Routing_Route", "Routing_Run", "Routing_Fitting", "Routing_Clash", "Routing_Bom"]
+NAMES = ["Routing_Route", "Routing_Run", "Routing_Fitting", "Routing_Clash", "Routing_Bom", "Routing_Nailboard", "Routing_ExportNailboard"]
 PATH_NAMES = NAMES[:2]
+NAILBOARD_NAMES = NAMES[5:]
 
 
 def activate():
@@ -39,6 +40,10 @@ class TestRegistration(unittest.TestCase):
         self.assertEqual(wb.getToolbarItems().get("Routing"), NAMES)
         self.assertEqual(Gui.Command.get("Routing_Bom").getInfo()["menuText"], "Pipe list")
         self.assertIn("Routing", wb.listMenus())
+        import RoutingCommands
+
+        self.assertEqual(RoutingCommands.TOOLBAR, NAMES)
+        self.assertEqual(RoutingCommands.MENU, NAMES)
 
     def test_the_test_suite_is_registered(self):
         self.assertIn("TestRoutingGui", FreeCAD.__unit_test__)
@@ -50,6 +55,8 @@ class TestRegistration(unittest.TestCase):
             "Routing_Fitting": "Pipe fitting",
             "Routing_Clash": "Clash check",
             "Routing_Bom": "Pipe list",
+            "Routing_Nailboard": "Nailboard drawing",
+            "Routing_ExportNailboard": "Export nailboard",
         }
         for name in NAMES:
             with self.subTest(name):
@@ -96,6 +103,8 @@ class TestRegistration(unittest.TestCase):
             self.assertTrue(Gui.Command.get("Routing_Fitting").isActive(), text)
             self.assertFalse(Gui.Command.get("Routing_Clash").isActive(), text)
             self.assertFalse(Gui.Command.get("Routing_Bom").isActive(), text)
+            for name in NAILBOARD_NAMES:
+                self.assertFalse(Gui.Command.get(name).isActive(), "%s: %s" % (name, text))
 
     def test_clash_and_list_follow_the_number_of_features(self):
         doc = F.new_doc()
