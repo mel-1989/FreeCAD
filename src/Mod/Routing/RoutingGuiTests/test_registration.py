@@ -10,9 +10,9 @@ import FreeCADGui as Gui
 import Routing  # noqa: F401
 from RoutingGuiTests import fixture as F
 
-NAMES = ["Routing_Route", "Routing_Run", "Routing_Fitting", "Routing_Clash", "Routing_Bom", "Routing_Nailboard", "Routing_ExportNailboard"]
+NAMES = ["Routing_Route", "Routing_Run", "Routing_Fitting", "Routing_Clash", "Routing_Bom", "Routing_Harness", "Routing_Nailboard", "Routing_ExportNailboard"]
 PATH_NAMES = NAMES[:2]
-NAILBOARD_NAMES = NAMES[5:]
+NAILBOARD_NAMES = NAMES[6:]
 
 
 def activate():
@@ -55,6 +55,7 @@ class TestRegistration(unittest.TestCase):
             "Routing_Fitting": "Pipe fitting",
             "Routing_Clash": "Clash check",
             "Routing_Bom": "Pipe list",
+            "Routing_Harness": "Wire harness",
             "Routing_Nailboard": "Nailboard drawing",
             "Routing_ExportNailboard": "Export nailboard",
         }
@@ -103,6 +104,7 @@ class TestRegistration(unittest.TestCase):
             self.assertTrue(Gui.Command.get("Routing_Fitting").isActive(), text)
             self.assertFalse(Gui.Command.get("Routing_Clash").isActive(), text)
             self.assertFalse(Gui.Command.get("Routing_Bom").isActive(), text)
+            self.assertEqual(Gui.Command.get("Routing_Harness").isActive(), text in ("sketch", "draft wire", "invalid sketch"), text)
             for name in NAILBOARD_NAMES:
                 self.assertFalse(Gui.Command.get(name).isActive(), "%s: %s" % (name, text))
 
