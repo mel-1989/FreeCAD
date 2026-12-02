@@ -287,6 +287,7 @@ class RoutePanel(_PanelBase):
         self.multiple_spin.setObjectName(self.PREFIX + "Multiple")
         self.multiple_spin.setDecimals(3)
         self.multiple_spin.setRange(0.0, 1000.0)
+        self.multiple_spin.setSuffix(_tr(" D"))
         self.multiple_spin.setValue(2.5)
         QtCore.QObject.connect(self.multiple_spin, QtCore.SIGNAL("valueChanged(double)"), self._relay, QtCore.SLOT("changed()"))
         self._row("Diameter multiple", self.multiple_spin)
