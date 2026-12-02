@@ -41,3 +41,11 @@ from Harness import (  # noqa: F401
     wire_list,
     wire_od,
 )
+from Nailboard import (  # noqa: F401
+    Nailboard,
+    export_nailboard_dxf,
+    flatten,
+    is_nailboard,
+    makeNailboard,
+    nailboard_shape,
+)
