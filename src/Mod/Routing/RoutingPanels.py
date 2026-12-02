@@ -473,7 +473,7 @@ class FittingPanel(_Form):
         self._init_form()
         self.target_label = self._text(self.PREFIX + "Target", self.layout_)
         self._add_inputs()
-        self.kind_box = self._combo(self.PREFIX + "Kind", [(_tr(label), data) for label, data in self.KINDS])
+        self.kind_box = self._combo(self.PREFIX + "Kind", [(_tr(label), data) for label, data in self.KINDS], 14)
         self._row("Kind", self.kind_box)
         self.size_box = self._combo(self.PREFIX + "Size", _size_items(), 14)
         self._row("Size", self.size_box)
