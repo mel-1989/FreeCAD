@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<!-- Original geometric icon drawn for the cad-fork Fitted run command (cad-fork G17 slice 5c-2a): straight pipes joined by an elbow. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<rect x="4" y="12" width="24" height="12" fill="#6c9bd1" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+<path d="M28 12 H40 A12 12 0 0 1 52 24 V36 H40 V24 H28 Z" fill="#e8892b" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+<rect x="40" y="36" width="12" height="24" fill="#6c9bd1" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+</svg>

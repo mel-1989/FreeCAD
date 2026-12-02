@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<!-- Original geometric icon drawn for the cad-fork Routing workbench (cad-fork G17 slice 5c-2a). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<path d="M10 50 H34 A10 10 0 0 0 44 40 V22" fill="none" stroke="#2b4a6f" stroke-width="16" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M10 50 H34 A10 10 0 0 0 44 40 V22" fill="none" stroke="#6c9bd1" stroke-width="11" stroke-linecap="butt" stroke-linejoin="round"/>
+<rect x="6" y="41" width="6" height="18" fill="#e8892b" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+<rect x="34" y="8" width="20" height="6" fill="#e8892b" stroke="#2b4a6f" stroke-width="2" stroke-linejoin="round"/>
+</svg>

@@ -36,6 +36,11 @@ def _is_draft_wire(obj):
     )
 
 
+def is_path_object(obj):
+    """True for a sketch or a Draft wire, the objects ``path_from_object`` reads (valid or not)."""
+    return _is_sketch(obj) or _is_draft_wire(obj)
+
+
 def _global(obj):
     return obj.getGlobalPlacement()
 
@@ -90,7 +95,7 @@ def path_from_object(obj):
         return _sketch_points(obj)
     if _is_draft_wire(obj):
         return _wire_points(obj)
-    _refuse(obj, "not a sketch or Draft wire")
+    return _refuse(obj, "not a sketch or Draft wire")
 
 
 def target_container(obj):
