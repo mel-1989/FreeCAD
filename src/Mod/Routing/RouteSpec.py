@@ -226,3 +226,20 @@ def check_target(doc, name, container):
         if doc is None:
             raise RoutingError("no document: open one or pass doc")
     return doc
+
+
+def attach_view_provider(obj):
+    """Give a new route or fitting feature its view provider when the GUI is up (``RoutingViewProviders``).
+
+    A feature made in a live GUI session draws nothing until a view provider proxy is set. Without the GUI, or when
+    the GUI modules are missing, nothing is attached (the second case sets the default provider)."""
+    import FreeCAD
+
+    if not FreeCAD.GuiUp:
+        return
+    try:
+        import RoutingViewProviders
+    except ImportError:
+        obj.ViewObject.Proxy = 0
+        return
+    RoutingViewProviders.attach(obj)

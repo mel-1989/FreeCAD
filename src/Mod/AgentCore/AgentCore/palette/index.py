@@ -24,7 +24,7 @@ WB_BY_PREFIX = {
     "MeshPart": "MeshWorkbench", "Assembly": "AssemblyWorkbench", "SheetMetal": "SMWorkbench",
     "Spreadsheet": "SpreadsheetWorkbench", "OpenSCAD": "OpenSCADWorkbench", "Robot": "RobotWorkbench",
     "Reen": "ReverseEngineeringWorkbench", "Test": "TestWorkbench", "Weldment": "WeldmentWorkbench",
-    "PDM": "PDMWorkbench", "Points": "PointsWorkbench", "Surface": "SurfaceWorkbench",
+    "PDM": "PDMWorkbench", "Routing": "RoutingWorkbench", "Points": "PointsWorkbench", "Surface": "SurfaceWorkbench",
     "Inspection": "InspectionWorkbench", "Materials": "MaterialWorkbench", "Material": "MaterialWorkbench",
     "Start": "StartWorkbench", "Std": "", "AgentCore": "",
 }
