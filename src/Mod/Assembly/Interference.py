@@ -3,9 +3,16 @@
 
 ``check(assembly, ...)`` walks every solid of an Assembly (through ``App::Link``, link
 arrays, nested parts and sub-assemblies, in the placement FreeCAD resolves for each one)
-and classifies each pair of visible solids as ``interfering`` (exact Boolean common above
-the volume tolerance), ``touching`` (common volume at or below it and minimum distance
-within the contact tolerance) or ``close`` (distance below the requested clearance).
+and classifies each pair of visible solids as ``interfering`` (a point witness finds a face sample of one
+solid inside the other, or the Boolean common is usable and above the volume tolerance), ``touching``
+(neither, and minimum distance within the contact tolerance) or ``close`` (distance below the requested
+clearance).
+
+The witness (``AgentCore.verify.witness``, repair R160) exists because the OCCT Boolean returns 0.0 or a
+wrong volume near toroidal faces: for an ``interfering`` pair in which either shape has a toroidal face
+``volume_mm3`` is ``None`` and the row carries a ``volume_note``; so does a pair whose Boolean is unusable
+(not finite, negative, larger than the smaller solid). Every other volume is the Boolean's. A pair that
+needs more witness samples than the per-pair budget falls back to the Boolean's answer and the distance rules.
 
 The pairwise primitives (bounding-box test, OCCT ``BRepAlgoAPI_Common``, OCCT
 ``BRepExtrema_DistShapeShape`` through ``Shape.distToShape``) are F2's, in
@@ -39,6 +46,7 @@ import FreeCAD as App
 import Part
 
 from AgentCore.verify import checks as _core
+from AgentCore.verify import witness as _witness
 from AgentCore.verify.entities import entity
 from AgentCore.verify.tolerances import resolve as _resolve_tol
 
@@ -59,7 +67,7 @@ _CLASS_ORDER = {"interfering": 0, "touching": 1, "close": 2}
 class Instance:
     """One solid occurrence in the assembly (a leaf of the walk)."""
 
-    __slots__ = ("key", "labels", "objs", "component", "hidden", "shape", "box", "idx")
+    __slots__ = ("key", "labels", "objs", "component", "hidden", "shape", "box", "idx", "torus")
 
     def __init__(self, key, labels, objs, component, hidden):
         self.key = key
@@ -70,6 +78,7 @@ class Instance:
         self.shape = None
         self.box = None
         self.idx = -1
+        self.torus = None
 
     @property
     def label(self):
@@ -345,13 +354,65 @@ def _broad_phase(insts, pairs_ok, margin):
 
 # ------------------------------------------------------------- exact stage
 
+TORUS_NOTE = "volume not reported: the kernel boolean is unreliable near toroidal faces"
+UNUSABLE_NOTE = "volume not reported: boolean unusable"
+
+
+def _has_torus(inst):
+    """True when the instance's placed shape has a toroidal face (cached on the instance)."""
+    if inst.torus is None:
+        inst.torus = _witness.has_toroidal_face(inst.shape)
+    return inst.torus
+
+
+def _usable(vol, a, b):
+    """A Boolean volume is usable when it is finite, not negative and at most the smaller shape's volume."""
+    if vol != vol or vol in (float("inf"), float("-inf")) or vol < 0.0:
+        return False
+    return vol <= min(abs(a.shape.Volume), abs(b.shape.Volume)) * (1.0 + 1e-9)
+
+
+def _witness_hit(a, b):
+    """True/False from the witness, or None when it cannot finish (over its sample budget): the caller then relies on the Boolean."""
+    try:
+        return _witness.witness(a.shape, b.shape)
+    except _witness.WitnessBudgetError:
+        return None
+
+
+def _boolean(a, b):
+    """The Boolean common volume when usable, else None (an OCCT failure is an error row, as before)."""
+    v = _core.common_volume(a.shape, b.shape)
+    return v if _usable(v, a, b) else None
+
+
 def _classify(a, b, clearance, contact, vol_tol):
-    """(class or None, volume, distance, points) for one candidate pair."""
+    """(class or None, volume or None, distance, points) for one candidate pair.
+
+    A pair with a toroidal face gets the point witness first (the Boolean is unreliable there). A pair without
+    one keeps the Boolean, which is exact and fast on analytic and planar faces (face-sharing large solids would
+    otherwise walk the whole shared face); the witness runs on it only when the Boolean is unusable. A witness
+    over its sample budget never loses a pair: the Boolean's answer, or the distance rules, decide.
+    """
     vol = 0.0
     if _core.bbox_overlap(a.box, b.box, contact):
-        vol = _core.common_volume(a.shape, b.shape)
-        if vol > vol_tol:
-            return "interfering", vol, 0.0, None
+        torus = _has_torus(a) or _has_torus(b)
+        if torus:
+            if _witness_hit(a, b):
+                return "interfering", None, 0.0, None
+            v = _boolean(a, b)
+            if v is not None:
+                vol = v
+                if vol > vol_tol:
+                    return "interfering", None, 0.0, None
+        else:
+            v = _boolean(a, b)
+            if v is not None:
+                vol = v
+                if vol > vol_tol:
+                    return "interfering", vol, 0.0, None
+            elif _witness_hit(a, b):
+                return "interfering", None, 0.0, None
     dist, pts, _info = _core.min_distance(a.shape, b.shape)
     pts_out = None
     if pts:
@@ -361,6 +422,20 @@ def _classify(a, b, clearance, contact, vol_tol):
     if dist < clearance:
         return "close", vol, dist, pts_out
     return None, vol, dist, pts_out
+
+
+def volume_text(row):
+    """Table text of a pair row's volume: three decimals, an em dash when the volume is absent (``None``) or not applicable."""
+    if row["class"] != "interfering" or row["volume_mm3"] is None:
+        return "-" if row["class"] != "interfering" else "\u2014"
+    return "%.3f" % row["volume_mm3"]
+
+
+def interfering_text(rec, names, tr=lambda ctx, s: s):
+    """Details line of an interfering pair: its volume, or the note when the volume is absent (``tr`` is the GUI translator)."""
+    if rec.get("volume_mm3") is None:
+        return tr("Assembly", "%s interfere (%s)") % (names, rec.get("volume_note", "volume not reported"))
+    return tr("Assembly", "%s share %.3f mm³") % (names, rec["volume_mm3"])
 
 
 def _normalise_ignore(ignore):
@@ -387,6 +462,8 @@ def check(assembly, contact_tol=None, clearance=0.0, ignore=None, ignore_names=N
     from every pair) or [a, b] selector pairs; a selector is an instance path, a label, or
     a path prefix. ``ignore_names``: regular expressions on labels (e.g. fastener threads).
     Pairs of solids inside one part (an App::Part or one plain link) are never reported.
+    ``volume_mm3`` is ``None`` (with a string ``volume_note``) on an interfering pair with a toroidal
+    face or an unusable Boolean; the schema string is unchanged.
     """
     t0 = time.perf_counter()
     tol = _resolve_tol(None)
@@ -429,14 +506,17 @@ def check(assembly, contact_tol=None, clearance=0.0, ignore=None, ignore_names=N
         if cls is None:
             clear += 1
             continue
-        reports.append({
+        row = {
             "class": cls,
             "a": a.describe(assembly),
             "b": b.describe(assembly),
-            "volume_mm3": float(vol) if cls in ("interfering", "touching") else 0.0,
+            "volume_mm3": (None if vol is None else float(vol)) if cls in ("interfering", "touching") else 0.0,
             "distance_mm": float(dist),
             "points": pts,
-        })
+        }
+        if vol is None:
+            row["volume_note"] = TORUS_NOTE if (_has_torus(a) or _has_torus(b)) else UNUSABLE_NOTE
+        reports.append(row)
     reports.sort(key=lambda r: (_CLASS_ORDER[r["class"]], r["a"]["path"], r["b"]["path"]))
     t3 = time.perf_counter()
 
