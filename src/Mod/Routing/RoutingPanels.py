@@ -716,7 +716,7 @@ class ClashPanel(_TablePanel):
         self._doc_name = Gui.ActiveDocument.Document.Name if Gui.ActiveDocument is not None else None
         self._add_inputs()
         self.scope_box = self._combo(
-            self.PREFIX + "Scope", [(_tr("Selected objects"), "selected"), (_tr("Whole document"), "document")]
+            self.PREFIX + "Scope", [(_tr("Selected objects"), "selected"), (_tr("Whole document"), "document")], 14
         )
         self.scope_box.setCurrentIndex(self.scope_box.findData("selected" if len(self._chosen) >= 2 else "document"))
         self._row("Scope", self.scope_box)
