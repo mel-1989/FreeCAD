@@ -71,3 +71,6 @@ from PartDesignTests.TestTopologicalNamingProblem import TestTopologicalNamingPr
 from PartDesignTests.TestReferenceRescue import TestReferenceRescue
 from PartDesignTests.TestElementReferenceEvents import TestElementReferenceEvents
 from PartDesignTests.TestNamePathRetarget import TestNamePathRetarget, TestNamePathBodyControl
+
+# Multibody split (cad-fork G15 slice 1)
+from PartDesignTests.TestMultibodySplit import TestMultibodySplit

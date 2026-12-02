@@ -11,6 +11,7 @@ set(PartDesign_Scripts
     __init__.py
     Init.py
     TestPartDesignApp.py
+    PartDesignMultibody.py
 )
 
 if(BUILD_GUI)
@@ -67,6 +68,7 @@ set(PartDesign_TestScripts
     PartDesignTests/TestNamePathRetarget.py
     PartDesignTests/TestTopologicalNamingProblem.py
     PartDesignTests/TestInvoluteGear.py
+    PartDesignTests/TestMultibodySplit.py
     PartDesignTests/TestSketch.py
 )
 
