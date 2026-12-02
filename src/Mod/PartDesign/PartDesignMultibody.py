@@ -50,6 +50,20 @@ def _ordered(solids):
     return sorted(solids, key=_order_key)
 
 
+def _bake(shape, placement=None):
+    """A copy of ``shape`` with ``placement`` (default: its own) built into the geometry.
+
+    The copy has an identity Placement, so it survives a ``fp.Shape = ...`` assignment on a
+    FeaturePython (which drops a non-identity Shape.Placement) and gives the same global geometry.
+    """
+    pl = placement if placement is not None else shape.Placement
+    out = shape.copy()
+    out.Placement = FreeCAD.Placement()
+    if not pl.isIdentity():
+        out = out.transformShape(pl.toMatrix(), True)
+    return out
+
+
 def _tool_faces(shape):
     """The tool geometry of one shape: the faces of solids and compsolids, the shape itself otherwise."""
     if shape.Solids:
@@ -200,11 +214,14 @@ def _base_shape(fp):
 
 
 def compute_pieces(fp):
-    """(local pieces in the order rule, frame placement) of a Split feature, ignoring Keep."""
+    """(pieces in the order rule, frame) of a Split feature, ignoring Keep.
+
+    The base shape is taken where it actually is in the body's coordinates: its own placement is built
+    into the geometry, so the pieces carry an identity placement and ``frame`` is the identity.
+    """
     base = _base_shape(fp)
-    frame = base.Placement
-    local = base.copy()
-    local.Placement = FreeCAD.Placement()
+    frame = FreeCAD.Placement()
+    local = _bake(base)
     entries = _link_entries(fp.Tools)
     if not entries:
         raise ValueError("the split has no tools")
@@ -273,8 +290,7 @@ class Split:
             if k < 1 or k > n:
                 _fail(fp, "Keep index %d is out of range: the tools cut %d piece(s), valid indices are 1 to %d" % (k, n, n))
         chosen = pieces if not keep else [pieces[k - 1] for k in sorted(set(keep))]
-        shape = Part.makeCompound([p.copy() for p in chosen])
-        shape.Placement = frame
+        shape = _bake(Part.makeCompound([p.copy() for p in chosen]), frame)
         fp.Shape = shape
 
 
@@ -337,10 +353,9 @@ class SplitPiece:
                 )
         except ValueError as e:
             _fail(fp, str(e))
-        shape = pieces[fp.Index - 1].copy()
         body = _body_of(split)
-        shape.Placement = (body.getGlobalPlacement() if body is not None else FreeCAD.Placement()).multiply(frame)
-        fp.Shape = shape
+        glob = (body.getGlobalPlacement() if body is not None else FreeCAD.Placement()).multiply(frame)
+        fp.Shape = _bake(pieces[fp.Index - 1], glob)
 
 
 def pieceToBody(split, index, name=None):

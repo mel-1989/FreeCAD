@@ -390,6 +390,133 @@ class TestMultibodySplit(BodyCase):
         self.assertEqual(len(b.Shape.Solids), 1)
         self.assertEqual(len(self.body.Shape.Solids), 2)
 
+    # ---- repair R1: placed bases, piece position, null shape on failure ----
+
+    def place_box(self, x):
+        self.box.AttachmentSupport = [(self.origin("XY_Plane"), "")]
+        self.box.MapMode = "FlatFace"
+        self.box.AttachmentOffset = FreeCAD.Placement(V(x, 0, 0), FreeCAD.Rotation())
+        self.doc.recompute()
+
+    def test_offset_additive_box_split_by_datum(self):
+        self.place_box(10)
+        self.assertTrue(near(self.body.Shape.BoundBox.XMin, 10.0))
+        sp = MB.makeSplit(self.body, [self.datum(30)])
+        self.assertEqual(sp.State.count("Invalid"), 0, sp.getStatusString())
+        self.assertEqual(sp.PieceCount, 2)
+        vols = [p.Volume for p in sp.Shape.Solids]
+        self.assertTrue(near(vols[0], 4000.0) and near(vols[1], 4000.0), vols)
+        bb = [(p.BoundBox.XMin, p.BoundBox.XMax) for p in sp.Shape.Solids]
+        self.assertTrue(near(bb[0][0], 10.0) and near(bb[0][1], 30.0) and near(bb[1][0], 30.0) and near(bb[1][1], 50.0), bb)
+
+    def test_offset_box_origin_plane_and_stored_shape(self):
+        self.place_box(-20)
+        sp = MB.makeSplit(self.body, [self.origin("YZ_Plane")])
+        self.assertEqual(sp.PieceCount, 2)
+        vols = [p.Volume for p in sp.Shape.Solids]
+        self.assertTrue(near(vols[0], 4000.0) and near(vols[1], 4000.0), vols)
+        self.assertTrue(near(self.body.Shape.BoundBox.XMin, -20.0) and near(self.body.Shape.BoundBox.XMax, 20.0))
+
+    def test_placed_part_box_base_feature_rotated(self):
+        pl = FreeCAD.Placement(V(20, 5, -4), FreeCAD.Rotation(V(0, 0, 1), 90))
+        doc = FreeCAD.newDocument("PlacedBase")
+        try:
+            bf = doc.addObject("Part::Box", "Base")
+            bf.Length, bf.Width, bf.Height = 40, 20, 10
+            bf.Placement = pl
+            body = doc.addObject("PartDesign::Body", "Body")
+            body.BaseFeature = bf
+            doc.recompute()
+            # box x 40 along global +y after the 90 degree turn: y 5..45, x 0..20
+            yz = [f for f in body.Origin.OriginFeatures if f.Role == "XZ_Plane"][0]
+            d = body.newObject("PartDesign::Plane", "D")
+            d.AttachmentSupport = [(yz, "")]
+            d.MapMode = "FlatFace"
+            d.AttachmentOffset = FreeCAD.Placement(V(0, 0, -25), FreeCAD.Rotation())  # XZ plane normal is -y: y = 25
+            doc.recompute()
+            sp = MB.makeSplit(body, [d])
+            self.assertEqual(sp.State.count("Invalid"), 0, sp.getStatusString())
+            self.assertEqual(sp.PieceCount, 2)
+            vols = sorted(p.Volume for p in sp.Shape.Solids)
+            self.assertTrue(near(vols[0], 4000.0) and near(vols[1], 4000.0), vols)
+            self.assertTrue(near(body.Shape.BoundBox.YMin, 5.0) and near(body.Shape.BoundBox.YMax, 45.0), body.Shape.BoundBox)
+        finally:
+            FreeCAD.closeDocument(doc.Name)
+
+    def test_placed_base_with_hole(self):
+        self.place_box(10)
+        cy = self.body.newObject("PartDesign::SubtractiveCylinder", "Hole")
+        cy.Radius, cy.Height = 2, 10
+        cy.AttachmentSupport = [(self.origin("XY_Plane"), "")]
+        cy.MapMode = "FlatFace"
+        cy.AttachmentOffset = FreeCAD.Placement(V(40, 10, 0), FreeCAD.Rotation())
+        self.doc.recompute()
+        hole = math.pi * 4 * 10
+        sp = MB.makeSplit(self.body, [self.datum(30)])
+        self.assertEqual(sp.PieceCount, 2)
+        vols = [p.Volume for p in sp.Shape.Solids]
+        self.assertTrue(near(vols[0], 4000.0) and near(vols[1], 4000.0 - hole), vols)
+
+    def test_piece_to_body_from_placed_body_keeps_global_position(self):
+        pl = FreeCAD.Placement(V(5, -3, 7), FreeCAD.Rotation(V(1, 2, 3), 143))
+        self.body.Placement = pl
+        self.doc.recompute()
+        sp = MB.makeSplit(self.body, [self.datum(15)])
+        glob = [p.copy() for p in sp.Shape.Solids]
+        for p in glob:
+            p.transformShape(pl.toMatrix())
+        for i in (1, 2):
+            nb = MB.pieceToBody(sp, i)
+            piece = nb.BaseFeature
+            self.assertEqual(piece.State.count("Invalid"), 0)
+            for shape in (piece.Shape, nb.Shape):
+                gb = shape.BoundBox
+                tb = glob[i - 1].BoundBox
+                for a in ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"):
+                    self.assertLess(abs(getattr(gb, a) - getattr(tb, a)), 1e-9, (i, a))
+                self.assertLess((shape.CenterOfMass - glob[i - 1].CenterOfMass).Length, 1e-9)
+
+    def test_tilted_datum_far_from_origin(self):
+        self.body.Placement = FreeCAD.Placement(V(5000, 0, 0), FreeCAD.Rotation())
+        self.doc.recompute()
+        o = self.origin("YZ_Plane")
+        d = self.body.newObject("PartDesign::Plane", "Tilt")
+        d.AttachmentSupport = [(o, "")]
+        d.MapMode = "FlatFace"
+        # a plane through the box's centre (20, 10, 5), tilted 30 degrees about the body z axis
+        d.AttachmentOffset = FreeCAD.Placement(V(10, 5, 20), FreeCAD.Rotation(V(0, 1, 0), 30))
+        self.doc.recompute()
+        sp = MB.makeSplit(self.body, [d])
+        self.assertEqual(sp.State.count("Invalid"), 0, sp.getStatusString())
+        self.assertEqual(sp.PieceCount, 2)
+        vols = [p.Volume for p in sp.Shape.Solids]
+        self.assertTrue(near(vols[0] + vols[1], 8000.0))
+        # a plane through the centre of a box halves it by symmetry
+        self.assertLess(abs(vols[0] - 4000.0), 1e-6, vols)
+
+    def test_failed_features_leave_null_shape(self):
+        sp = MB.makeSplit(self.body, [self.datum(15)])
+        self.assertFalse(sp.Shape.isNull())
+        sp.Keep = [3]
+        self.doc.recompute()
+        self.assertIn("Invalid", sp.State)
+        self.assertTrue(sp.Shape.isNull())
+        sp.Keep = []
+        self.doc.recompute()
+        self.assertFalse(sp.Shape.isNull())
+        b2 = MB.pieceToBody(sp, 2)
+        piece = b2.BaseFeature
+        self.assertFalse(piece.Shape.isNull())
+        piece.Index = 9
+        self.doc.recompute()
+        self.assertIn("Invalid", piece.State)
+        self.assertTrue(piece.Shape.isNull())
+        piece.Index = 1
+        sp.Tools = []
+        self.doc.recompute()
+        self.assertTrue(sp.Shape.isNull())
+        self.assertTrue(piece.Shape.isNull())
+
 
 if __name__ == "__main__":
     unittest.main()
