@@ -18,6 +18,9 @@ V = FreeCAD.Vector
 #: two points closer than this (mm) count as the same point when a Draft wire repeats its last point
 SAME_POINT = 1e-9
 
+#: a sketch line shorter than this (mm) is refused before the wire is formed
+SHORT_EDGE = 1e-6
+
 
 def _refuse(obj, text):
     raise RoutingError("%s: %s" % (getattr(obj, "Label", obj), text))
@@ -54,6 +57,8 @@ def _sketch_points(obj):
             continue
         if not isinstance(g, Part.LineSegment):
             _refuse(obj, "arcs are not supported")
+        if (g.EndPoint - g.StartPoint).Length < SHORT_EDGE:
+            _refuse(obj, "the path has an edge shorter than 0.000001 mm")
         lines += 1
     if lines == 0:
         _refuse(obj, "the path has no edges")

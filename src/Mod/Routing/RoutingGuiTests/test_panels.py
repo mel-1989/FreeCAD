@@ -196,12 +196,17 @@ class TestRunPanel(Base):
         self.assertFalse(panel.accept())
         self.assertEqual(F.snapshot(self.doc), before)
 
-    def test_tolerance_above_one_is_refused(self):
+    def test_the_tolerance_box_stops_at_one_degree(self):
         sk = F.sketch(self.doc, F.PLANAR)
         panel = self.open(P.RunPanel, sk)
+        self.assertEqual(panel.tolerance_spin.property("maximum"), 1.0)
         panel.tolerance_spin.setProperty("rawValue", 1.5)
-        self.assertTrue(panel.refused)
-        self.assertIn("turn_tol_deg", panel.status.text())
+        self.assertEqual(self._value(panel), 1.0)
+        self.assertFalse(panel.refused, panel.status.text())
+
+    @staticmethod
+    def _value(panel):
+        return float(panel.tolerance_spin.property("rawValue"))
 
     def test_run_in_a_part_and_cancel(self):
         part, body, sk = F.part_with_body_sketch(self.doc, F.PLANAR)
@@ -251,3 +256,66 @@ class TestCommandsAndViews(Base):
         for mod in (P, RoutingCommands, RoutingSelection, RoutingViewProviders):
             for name, value in vars(mod).items():
                 self.assertFalse(isinstance(value, QtCore.QObject), "%s.%s" % (mod.__name__, name))
+
+
+U_RUN = [(0, 0, 0), (500, 0, 0), (500, 152.401, 0), (0, 152.401, 0)]
+CROSSING = [(0, 0, 0), (500, 0, 0), (500, 500, 0), (250, 500, 0), (250, -100, 0)]
+WARNING = "Warning: two legs of the path come closer than the outside diameter"
+
+
+class TestLows(Base):
+    def test_a_self_crossing_path_warns_and_ok_still_builds(self):
+        sk = F.sketch(self.doc, CROSSING)
+        panel = self.open(P.RoutePanel, sk)
+        self.assertEqual(panel.warning.text(), WARNING)
+        self.assertEqual(panel.warning.objectName(), "Routing_RouteWarning")
+        self.assertTrue(panel.accept(), panel.status.text())
+        self.assertEqual(len(F.features(self.doc)), 1)
+
+    def test_a_u_run_with_a_thin_middle_straight_does_not_warn(self):
+        sk = F.sketch(self.doc, U_RUN)
+        panel = self.open(P.RunPanel, sk)
+        self.assertEqual(panel.warning.objectName(), "Routing_RunWarning")
+        self.assertEqual(panel.warning.text(), "")
+        self.assertFalse(panel.refused, panel.status.text())
+
+    def test_adjacent_legs_never_warn(self):
+        sk = F.sketch(self.doc, F.PLANAR)
+        self.assertEqual(self.open(P.RoutePanel, sk).warning.text(), "")
+
+    def test_a_tight_u_warns(self):
+        sk = F.sketch(self.doc, [(0, 0, 0), (500, 0, 0), (500, 40, 0), (0, 40, 0)])
+        self.assertEqual(self.open(P.RoutePanel, sk).warning.text(), WARNING)
+
+    def test_a_very_short_sketch_line_is_refused_with_the_frozen_text(self):
+        sk = F.sketch(self.doc, [(0, 0, 0), (500, 0, 0), (500, 1e-7, 0)])
+        panel = self.open(P.RoutePanel, sk)
+        self.assertEqual(panel.status.text(), "Path: the path has an edge shorter than 0.000001 mm")
+        self.assertTrue(panel.refused)
+
+    def test_deleting_the_source_refuses_ok_and_adds_nothing(self):
+        sk = F.sketch(self.doc, F.PLANAR)
+        panel = self.open(P.RunPanel, sk)
+        Gui.Control.showDialog(panel)
+        self.doc.removeObject(sk.Name)
+        before = F.snapshot(self.doc)
+        self.assertFalse(panel.accept())
+        self.assertEqual(panel.status.text(), "the source was deleted")
+        self.assertEqual(F.snapshot(self.doc), before)
+
+    def test_deleting_picked_objects_is_also_noticed(self):
+        a, b = F.box(self.doc, "A", (0, 0, 0)), F.box(self.doc, "B", (200, 0, 0))
+        panel = self.open(P.RoutePanel, (a, "Vertex1"), (b, "Vertex1"))
+        self.doc.removeObject(b.Name)
+        self.assertFalse(panel.accept())
+        self.assertEqual(panel.status.text(), "the source was deleted")
+
+    def test_editing_the_source_moves_the_status(self):
+        sk = F.sketch(self.doc, F.PLANAR)
+        panel = self.open(P.RoutePanel, sk)
+        first = panel.status.text()
+        sk.delGeometry(2)
+        self.doc.recompute()
+        panel.refresh()
+        self.assertNotEqual(panel.status.text(), first)
+        self.assertEqual(panel.start_label.text(), "Start: 0.000, 0.000, 0.000")

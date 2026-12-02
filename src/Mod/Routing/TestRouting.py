@@ -41,3 +41,9 @@ from RoutingTests.testSource import (  # noqa: F401
     TestPathFromObject,
     TestPlanRun,
 )
+from RoutingTests.testMating import (  # noqa: F401
+    TestBomCsv,
+    TestMatePlacement,
+    TestMatingHeadless,
+    TestPortsAndSizes,
+)

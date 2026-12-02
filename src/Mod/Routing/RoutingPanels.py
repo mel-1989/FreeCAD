@@ -14,6 +14,7 @@ Clean room: written from FreeCAD's Python task dialog protocol and the Qt public
 
 import FreeCAD as App
 import FreeCADGui as Gui
+import Part
 from PySide import QtCore, QtWidgets
 
 import Fitting
@@ -22,12 +23,13 @@ import RouteSource
 import RouteSpec
 from Route import makeRoute
 from RouteSpec import RoutingError
-from RoutingSelection import Source, resolve_source, source_is_active  # noqa: F401
+from RoutingSelection import Source, SourceDeleted, reread, resolve_source, source_is_active  # noqa: F401
 
 ROUTE_TITLE = "Pipe route"
 RUN_TITLE = "Fitted run"
 NO_SOURCE = "Select a sketch, a Draft wire or at least two vertices first."
 DEFAULT_SIZE = "DN50 Sch 40"
+CLOSE_LEGS = "Warning: two legs of the path come closer than the outside diameter"
 
 
 def _tr(text):
@@ -97,6 +99,7 @@ class _PanelBase:
 
     def _finish_common(self):
         self.status = self._text(self.PREFIX + "Status", self.layout_)
+        self.warning = self._text(self.PREFIX + "Warning", self.layout_)
         self.layout_.addStretch()
         self._busy = False
         self.refresh()
@@ -201,6 +204,10 @@ class _PanelBase:
 
     def evaluate(self):
         """The status text of the current inputs and whether it is a refusal: ``(text, refused)``."""
+        try:
+            self.source = reread(self.source)
+        except SourceDeleted as e:
+            return _tr(str(e)), True
         if self.source is None:
             return _tr(NO_SOURCE), True
         if self.source.points is None:
@@ -211,10 +218,30 @@ class _PanelBase:
             return str(e), True
 
     def refresh(self):
-        self._refresh_source()
         self.refused = True
         text, self.refused = self.evaluate()
+        self._refresh_source()
         self.say(text)
+        self.warning.setText(self._warning_text())
+
+    def _outside_diameter(self):
+        raise NotImplementedError
+
+    def _warning_text(self):
+        """``CLOSE_LEGS`` when two legs that are not neighbours come closer than the outside diameter, else empty."""
+        pts = self.points_global()
+        if not pts or len(pts) < 4:
+            return ""
+        try:
+            od = self._outside_diameter()
+            segments = [Part.makeLine(a, b) for a, b in zip(pts, pts[1:])]
+            for i in range(len(segments)):
+                for j in range(i + 2, len(segments)):
+                    if segments[i].distToShape(segments[j])[0] < od:
+                        return _tr(CLOSE_LEGS)
+        except Exception:
+            return ""
+        return ""
 
     # ---- task dialog protocol
     def getStandardButtons(self):
@@ -227,7 +254,7 @@ class _PanelBase:
         try:
             return self._accept()
         except ReferenceError:
-            self.say(_tr("The source was deleted."))
+            self.say(_tr("the source was deleted"))
             return False
 
     def _accept(self):
@@ -333,12 +360,17 @@ class RoutePanel(_PanelBase):
         self._show_row(self.custom_spin, self.bend_mode() == "custom")
         self._changed()
 
+    def _spec(self):
+        if self.kind() == "pipe":
+            return RouteSpec.spec_from_size(self.size_box.currentData())
+        return RouteSpec.tube_spec(self._value(self.od_spin), self._value(self.wall_spin))
+
+    def _outside_diameter(self):
+        return self._spec()["od"]
+
     def spec_and_radius(self):
         """The spec dict and the centreline radius in mm of the current inputs (``RoutingError`` when one refuses)."""
-        if self.kind() == "pipe":
-            spec = RouteSpec.spec_from_size(self.size_box.currentData())
-        else:
-            spec = RouteSpec.tube_spec(self._value(self.od_spin), self._value(self.wall_spin))
+        spec = self._spec()
         mode = self.bend_mode()
         if mode == "custom":
             return spec, self._value(self.custom_spin)
@@ -368,11 +400,14 @@ class RunPanel(_PanelBase):
         self.size_box = self._combo(self.PREFIX + "Size", _size_items(), 14)
         self.size_box.setCurrentIndex(self.size_box.findData(DEFAULT_SIZE))
         self._row("Size", self.size_box)
-        self.tolerance_spin = self._quantity(self.PREFIX + "Tolerance", "deg", 0.01, 0.0, 90.0)
+        self.tolerance_spin = self._quantity(self.PREFIX + "Tolerance", "deg", 0.01, 0.0, 1.0)
         self._row("Turn tolerance", self.tolerance_spin)
         self.straight_spin = self._quantity(self.PREFIX + "MinStraight", "mm", 0.001, 0.0, 1e6)
         self._row("Minimum straight", self.straight_spin)
         self._finish_common()
+
+    def _outside_diameter(self):
+        return RouteSpec.pipe_spec(self.size_box.currentData())["od"]
 
     def options(self):
         return {
