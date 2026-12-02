@@ -361,7 +361,7 @@ class TestRepairR164(DocCase):
         self.assertAlmostEqual(tw, 220.0, places=6)
         self.assertAlmostEqual(th, 8.0 * (len(wire_list(h)) + 1), places=6)
         self.assertIn("A3", os.path.basename(r["table_template"].Template))  # 32 rows x 8 mm + 40 = 296 mm high: not A4, A3 is 297
-        self.assertEqual(table.Scale, 1.0)
+        self.assertAlmostEqual(table.Scale, 96.0 / 25.4, places=9)
         self.assertAlmostEqual(table.X.Value, r["table_template"].Width.Value / 2, places=6)
         self.assertAlmostEqual(table.Y.Value, r["table_template"].Height.Value / 2, places=6)
         self.assertEqual(self.states(), [])
@@ -372,7 +372,7 @@ class TestRepairR164(DocCase):
         m["wires"] = [dict(base, name="W%d" % i, to="L%d" % (i % 2)) for i in range(130)]
         h, r = self.make(m)
         self.assertIn("A0", os.path.basename(r["table_template"].Template))
-        self.assertEqual(r["table"].Scale, 0.5)
+        self.assertAlmostEqual(r["table"].Scale, 0.5 * 96.0 / 25.4, places=9)
         self.assertEqual(self.states(), [])
 
     def test_failure_after_adding_objects_cleans_up(self):
@@ -394,6 +394,25 @@ class TestRepairR164(DocCase):
         m["nodes"][1]["point"] = [250, 0, 0]
         h2, r2 = self.make(m, name="Fits")
         self.assertIn("A4", os.path.basename(r2["template"].Template))
+
+    def test_node_circles_height_moves_the_sheet(self):
+        # two branches at +-44.5 degrees reach 168 mm in height: A4 holds that bare (208 of 210) but not with the 6 mm of circles
+        length = 84.0 / math.sin(math.radians(44.5))
+        m = {
+            "nodes": [
+                {"name": "J", "kind": "connector", "point": [0, 0, 0]},
+                {"name": "B", "kind": "breakout", "point": [1, 0, 0]},
+                {"name": "L0", "kind": "connector", "point": [1 + length, 0, 0]},
+                {"name": "L1", "kind": "connector", "point": [1, length, 0]},
+            ],
+            "segments": [{"name": "t", "a": "J", "b": "B"}, {"name": "b0", "a": "B", "b": "L0"}, {"name": "b1", "a": "B", "b": "L1"}],
+            "wires": [{"name": "W0", "from": "J", "to": "L0", "od": 1.4}, {"name": "W1", "from": "J", "to": "L1", "od": 1.4}],
+        }
+        ext = flatten(m)["extent"]
+        self.assertAlmostEqual(ext[3] - ext[1], 168.0, places=6)
+        self.assertLess(ext[2] - ext[0] + 6 + 40, 297.0)
+        h, r = self.make(m)
+        self.assertIn("A3", os.path.basename(r["template"].Template))
 
     def test_empty_name_refused(self):
         h = makeHarness(t6(), self.doc)

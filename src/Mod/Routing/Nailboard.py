@@ -290,6 +290,7 @@ def makeNailboard(harness, doc=None, root=None, name="Nailboard"):
 COLUMN_WIDTHS = (30, 30, 30, 25, 20, 25, 60)
 ROW_HEIGHT = 8
 TABLE_TEXT_SIZE = 4
+PIXELS_PER_MM = 96.0 / 25.4
 
 
 def _make(doc, harness, layout, name):
@@ -360,7 +361,7 @@ def _make(doc, harness, layout, name):
     tw, th = _symbol_extent(table.Symbol)
     _, table_scale, (pw, ph) = _choose(doc, table_tpl, tw, th)
     table.ScaleType = "Custom"
-    table.Scale = table_scale
+    table.Scale = table_scale * PIXELS_PER_MM  # the spreadsheet symbol is in pixels at 96 per inch
     table.X = pw / 2.0
     table.Y = ph / 2.0
     doc.recompute()
