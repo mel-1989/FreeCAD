@@ -48,3 +48,13 @@ from RoutingTests.testMating import (  # noqa: F401
     TestMatingHeadless,
     TestPortsAndSizes,
 )
+from RoutingTests.testHarness import (  # noqa: F401
+    TestBuild as TestHarnessBuild,
+    TestBundle,
+    TestChecks,
+    TestFeature as TestHarnessFeature,
+    TestHarnessHygiene,
+    TestPlan as TestHarnessPlan,
+    TestRows,
+    TestTables as TestHarnessTables,
+)
