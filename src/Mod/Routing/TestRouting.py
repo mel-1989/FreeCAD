@@ -58,3 +58,8 @@ from RoutingTests.testHarness import (  # noqa: F401
     TestRows,
     TestTables as TestHarnessTables,
 )
+from RoutingTests.testNailboard import (  # noqa: F401
+    TestDrawing,
+    TestLayout,
+    TestNailboardHygiene,
+)
