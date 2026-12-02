@@ -24,6 +24,7 @@ from RoutingTests.testFitting import (  # noqa: F401
 )
 from RoutingTests.testRepair2 import TestR149  # noqa: F401
 from RoutingTests.testRepair3 import TestR156  # noqa: F401
+from RoutingTests.testRepair4 import TestR162  # noqa: F401
 from RoutingTests.testClash import (  # noqa: F401
     TestClashErrors,
     TestClashHygiene,
@@ -46,4 +47,14 @@ from RoutingTests.testMating import (  # noqa: F401
     TestMatePlacement,
     TestMatingHeadless,
     TestPortsAndSizes,
+)
+from RoutingTests.testHarness import (  # noqa: F401
+    TestBuild as TestHarnessBuild,
+    TestBundle,
+    TestChecks,
+    TestFeature as TestHarnessFeature,
+    TestHarnessHygiene,
+    TestPlan as TestHarnessPlan,
+    TestRows,
+    TestTables as TestHarnessTables,
 )

@@ -194,6 +194,8 @@ def bom_rows(doc):
     only. A route or fitting whose shape is out of date raises ``RoutingError``. Identical fittings (same kind, family
     and size) are one row; a fitting row has no length and no angles, its mass is the nominal-wall solid's volume times
     the steel density."""
+    if doc is None:
+        raise RoutingError("no document")
     feats = [o for o in doc.Objects if is_route(o) or is_fitting(o)]
     bad = [o.Name for o in feats if "Invalid" in o.State or "Error" in o.State]
     if bad:
