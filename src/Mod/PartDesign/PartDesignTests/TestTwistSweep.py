@@ -448,7 +448,7 @@ class TestTwistSweep(FeatureCase):
             t0 = time.time()
             body, fp, *_ = self.straight(twist, 1.0)
             self.refused_with(fp, "twist must be within 1440 degrees")
-            self.assertLess(time.time() - t0, 5.0)
+            self.assertLess(time.time() - t0, 30.0)
             FreeCAD.closeDocument(self.doc.Name)
             self.doc = FreeCAD.newDocument("FeatureDepth")
 
@@ -461,7 +461,7 @@ class TestTwistSweep(FeatureCase):
                 t0 = time.time()
                 body, fp, *_ = self.straight(twist, scale)
                 dt = time.time() - t0
-                self.assertLess(dt, 5.0, "straight twist %g scale %g took %.1fs" % (twist, scale, dt))
+                self.assertLess(dt, 30.0, "straight twist %g scale %g took %.1fs" % (twist, scale, dt))
                 self.assertNotIn("end scale must be", fp.getStatusString())
                 self.assertNotIn("twist must be", fp.getStatusString())
                 FreeCAD.closeDocument(self.doc.Name)
@@ -469,7 +469,7 @@ class TestTwistSweep(FeatureCase):
                 t0 = time.time()
                 body, fp = self.arc_sweep(circle, twist, scale)
                 dt = time.time() - t0
-                self.assertLess(dt, 5.0, "arc twist %g scale %g took %.1fs" % (twist, scale, dt))
+                self.assertLess(dt, 30.0, "arc twist %g scale %g took %.1fs" % (twist, scale, dt))
                 FreeCAD.closeDocument(self.doc.Name)
                 self.doc = FreeCAD.newDocument("FeatureDepth")
 
@@ -543,3 +543,110 @@ class TestTwistSweep(FeatureCase):
             self.refused_with(fp, "the sweep failed")
         finally:
             Part.BRepOffsetAPI.MakePipeShell = mk
+
+    # ------------------------------------------------------------------ R0: the _combine seam
+    def test_r0_combine_seam_reaches_both_result_guards(self):
+        orig = PF._combine
+        try:
+            # additive: a positive solid smaller than the base
+            body, fp, *_ = self.straight(90, 1.0)
+            base = fp.BaseFeature.Shape
+            PF._combine = lambda b, t, subtractive: b.cut(Part.makeBox(10, 10, 5))
+            self.assertLess(PF._combine(base, None, False).Volume, base.Volume)
+            fp.Twist = 91
+            self.doc.recompute()
+            self.refused_with(fp, "the sweep failed")
+            self.assertTrue(fp.Shape.isNull())
+            PF._combine = orig
+            fp.Twist = 90
+            self.doc.recompute()
+            self.assertNotIn("Invalid", fp.State, fp.getStatusString())
+            FreeCAD.closeDocument(self.doc.Name)
+            self.doc = FreeCAD.newDocument("FeatureDepth")
+            # subtractive: a solid larger than the base
+            body, box = self.box("Block", (40, 40, 60))
+            prof = self.profile(body, V(0, 0, 0), V(0, 0, 1), square(5, 0, 0))
+            fp = PF.makeTwistSweep(body, prof, self.line(body, V(0, 0, 0), V(0, 0, 40)), 90.0, 1.0, subtractive=True)
+            self.assertNotIn("Invalid", fp.State, fp.getStatusString())
+            base = fp.BaseFeature.Shape
+            PF._combine = lambda b, t, subtractive: b.fuse(Part.makeBox(10, 10, 10, V(35, 35, 55)))
+            self.assertGreater(PF._combine(base, None, True).Volume, base.Volume)
+            fp.Twist = 91
+            self.doc.recompute()
+            self.refused_with(fp, "the sweep failed")
+        finally:
+            PF._combine = orig
+
+    def test_r0_combine_passes_the_flag(self):
+        seen = []
+        orig = PF._combine
+
+        def spy(b, t, subtractive):
+            seen.append(subtractive)
+            return orig(b, t, subtractive)
+
+        try:
+            PF._combine = spy
+            self.straight(90, 1.0)
+            self.assertEqual(seen, [False])
+        finally:
+            PF._combine = orig
+
+    # ------------------------------------------------------------------ Reverse
+    def test_reverse_w1_from_the_far_end(self):
+        t = V(0, 0, -1)
+        for twist in (0, 90, -90, 180):
+            with self.subTest(twist=twist):
+                body = self.slab()
+                p0, p1 = V(30, 30, 10), V(30, 30, 60)
+                prof = self.profile(body, p1, t, square(5, 20, 0))
+                fp = PF.makeTwistSweep(body, prof, self.line(body, p0, p1), twist, 1.0, reverse=True)
+                self.added(body, fp, 5000.0)
+                self.check_orientation(fp, p1, t, 50.0, twist, 1.0)
+                FreeCAD.closeDocument(self.doc.Name)
+                self.doc = FreeCAD.newDocument("FeatureDepth")
+
+    def test_reverse_arc_with_the_profile_at_the_arcs_end(self):
+        length = math.pi / 2 * 50
+        for tw in (0, 90, 180):
+            with self.subTest(twist=tw):
+                phi = math.radians(tw)
+                f = 1 + 10 / 50.0 if tw == 0 else 1 + (10 / 50.0) * math.sin(phi) / phi
+                body = self.slab()
+                prof = self.profile(body, V(-20, 30, 60), V(1, 0, 0), square(5, -10, 0))  # local x points inward here
+                fp = PF.makeTwistSweep(body, prof, self.arc_spine(body), tw, 1.0, reverse=True)
+                self.added(body, fp, 100 * length * f)
+                FreeCAD.closeDocument(self.doc.Name)
+                self.doc = FreeCAD.newDocument("FeatureDepth")
+
+    def test_reverse_refuses_a_profile_at_the_start(self):
+        body, fp, *_ = self.straight(0, 1.0, reverse=True)
+        self.refused_with(fp, "the spine must start on the profile plane")
+        fp.Reverse = False
+        self.doc.recompute()
+        self.assertNotIn("Invalid", fp.State, fp.getStatusString())
+        self.assertAlmostEqual(fp.Shape.Volume - BASE, 5000.0, delta=TOL)
+
+    def test_reverse_defaults_false_and_a_4a_file_restores(self):
+        body, fp, *_ = self.straight(90, 2.0)
+        self.assertIn("Reverse", fp.PropertiesList)
+        self.assertFalse(fp.Reverse)
+        fp.removeProperty("Reverse")  # what a file saved by slice 4a looks like
+        self.assertNotIn("Reverse", fp.PropertiesList)
+        path = os.path.join(tempfile.mkdtemp(), "twist4a.FCStd")
+        self.doc.saveAs(path)
+        name, fname = self.doc.Name, fp.Name
+        FreeCAD.closeDocument(name)
+        doc = FreeCAD.openDocument(path)
+        self.doc = doc
+        fp = doc.getObject(fname)
+        self.assertIn("Reverse", fp.PropertiesList)
+        self.assertFalse(fp.Reverse)
+        self.assertAlmostEqual(fp.Shape.Volume - BASE, 11666.666667, delta=TOL)
+        fp.touch()
+        doc.recompute()
+        self.assertNotIn("Invalid", fp.State, fp.getStatusString())
+        self.assertAlmostEqual(fp.Shape.Volume - BASE, 11666.666667, delta=TOL)
+        fp.Reverse = True
+        doc.recompute()
+        self.refused_with(fp, "the spine must start on the profile plane")

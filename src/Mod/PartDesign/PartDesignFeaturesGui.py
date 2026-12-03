@@ -189,7 +189,7 @@ class _Panel:
         self.visibility0 = _snapshot_visibility(self.doc)
 
         self._build_form()
-        self.doc.openTransaction("Edit " + self.title.lower() if self.edit else self.title)
+        self.doc.openTransaction(self._transaction_name())
         try:
             if self.edit:
                 self._load_feature()
@@ -205,11 +205,14 @@ class _Panel:
         self._busy = False
         self.refresh()
 
+    def _transaction_name(self):
+        return "Edit " + self.title.lower() if self.edit else self.title
+
     # ---- form helpers
     def _begin_form(self):
         form = QtWidgets.QWidget()
-        form.setObjectName("PartDesign_%sPanel" % self.title)
-        form.setWindowTitle(_tr("Edit " + self.title.lower()) if self.edit else _tr(self.title))
+        form.setObjectName("PartDesign_%sPanel" % self.title.replace(" ", ""))
+        form.setWindowTitle(_tr(self._transaction_name()))
         self.form = form
         self.layout = QtWidgets.QFormLayout(form)
         return form
@@ -230,11 +233,12 @@ class _Panel:
         self._add_row(label, edit)
         return edit
 
-    def _spin(self, name, label, tip, value, suffix=" mm"):
+    def _spin(self, name, label, tip, value, suffix=" mm", lo=-SPIN_RANGE, hi=SPIN_RANGE, step=1.0):
         spin = QtWidgets.QDoubleSpinBox(self.form)
         spin.setObjectName(name)
         spin.setDecimals(3)
-        spin.setRange(-SPIN_RANGE, SPIN_RANGE)
+        spin.setRange(lo, hi)
+        spin.setSingleStep(step)
         spin.setSuffix(suffix)
         spin.setValue(value)
         spin.setAccessibleName(_tr(label))
@@ -1136,6 +1140,273 @@ class IndentPanel(_Panel):
 
 
 # ----------------------------------------------------------------------------------------------
+# Twisted sweep panel
+# ----------------------------------------------------------------------------------------------
+
+PICK_FOR = ("Profile", "Spine", "Guide")
+TWIST_RANGE = 1440.0
+
+
+def _closed_profile(sketch):
+    """True when the sketch holds exactly one closed wire."""
+    try:
+        shape = sketch.Shape
+        return not shape.isNull() and len(shape.Wires) == 1 and len(shape.Edges) == len(shape.Wires[0].Edges) and shape.Wires[0].isClosed()
+    except Exception:
+        return False
+
+
+_INTERNAL_FACE = re.compile(r"^InternalFace\d+$")
+
+
+def _pick_ref(obj, sub):
+    """(object, element) of a pick on a sketch or feature: ``InternalFaceN`` counts as an element; a sketch's axes,
+    root point and any other named element give (None, "")."""
+    sub = sub or ""
+    path, elem = _split_sub(sub)
+    if not elem and sub:
+        last = sub.rsplit(".", 1)[-1]
+        if _INTERNAL_FACE.match(last):
+            path, elem = sub[: len(sub) - len(last)], last
+        elif last:
+            return None, ""
+    target = obj
+    if path:
+        try:
+            chain = obj.getSubObjectList(path)
+            target = chain[-1] if chain else None
+        except Exception:
+            target = None
+    return target, elem
+
+
+class TwistPanel(_Panel):
+    title = "Twisted sweep"
+    gate_reason = "Pick a sketch or an edge of this body for the field named in Pick for"
+    types = ("PartDesign::FeatureAdditivePython",)
+    subtractive = False
+
+    def __init__(self, body, feature=None):
+        self.profile = None  # the sketch
+        self.spine = None  # (object, element) with element "" for a whole sketch
+        self.guide = None
+        self._dirty = set()
+        super().__init__(body, feature)
+
+    def _transaction_name(self):
+        return "Edit twisted sweep" if self.edit else self.title
+
+    @property
+    def ref(self):
+        """The base class asks whether the first reference is set: here, whether the pair exists."""
+        return (self.profile, self.spine) if self.profile is not None and self.spine is not None else None
+
+    @ref.setter
+    def ref(self, value):
+        pass
+
+    @property
+    def ask(self):
+        return "select a closed sketch as the profile" if self.profile is None else "select a line or arc as the spine"
+
+    def _build_form(self):
+        self._begin_form()
+        self.w_pick = self._combo("pickFor", "Pick for", "Where the next pick in the 3D view or the tree goes", list(PICK_FOR))
+        self.w_profile = self._reference_field("profile", "Profile", "The closed sketch that is swept")
+        self.w_spine = self._reference_field("spine", "Spine", "The line or arc the profile follows: a sketch, a sketch edge or an edge of an earlier feature")
+        self.w_guide = self._reference_field("guide", "Guide", "Optional straight line beside a straight spine that sets the scale along it")
+        self.w_clear = QtWidgets.QPushButton(_tr("Clear guide"), self.form)
+        self.w_clear.setObjectName("clearGuide")
+        self.w_clear.setAccessibleName(_tr("Clear guide"))
+        self.w_clear.clicked.connect(self._clear_guide)
+        self.w_clear.setEnabled(False)
+        self.layout.addRow(self.w_clear)
+        self.w_twist = self._spin("twist", "Twist", "Total turn of the profile about the spine, right-handed about its direction", 0.0, suffix=" °", lo=-TWIST_RANGE, hi=TWIST_RANGE)
+        self.w_scale = self._spin("endScale", "End scale", "Scale of the profile at the spine's end", 1.0, suffix="", lo=0.01, hi=100.0, step=0.1)
+        self.w_reverse = self._check("reverse", "Reverse", "Take the spine in the opposite direction: the profile sits at its other end")
+        self._end_form()
+
+    # ---- loading
+    def _load_feature(self):
+        fp = self.feature
+        self.profile = fp.Profile
+        if fp.Spine and fp.Spine[0] is not None:
+            subs = list(fp.Spine[1] or [])
+            self.spine = (fp.Spine[0], subs[0] if subs else "")
+        if fp.Guide and fp.Guide[0] is not None:
+            subs = list(fp.Guide[1] or [])
+            self.guide = (fp.Guide[0], subs[0] if subs else "")
+        self._quiet(self.w_twist, self.w_twist.setValue, fp.Twist.Value)
+        self._quiet(self.w_scale, self.w_scale.setValue, fp.EndScale)
+        self._quiet(self.w_reverse, self.w_reverse.setChecked, bool(getattr(fp, "Reverse", False)))
+        self._quiet(self.w_pick, self.w_pick.setCurrentIndex, 0)
+        self._guide_widgets()
+
+    def _take_selection(self):
+        """The command's selection: a closed sketch becomes the profile, then the next admissible pick the spine."""
+        taken = False
+        for s in MG._selection():
+            for sub in list(s.SubElementNames) or [""]:
+                try:
+                    if self.profile is None:
+                        target, elem = _pick_ref(s.Object, sub)
+                        if target is None or not target.isDerivedFrom("Sketcher::SketchObject") or not _closed_profile(target):
+                            continue
+                    if self.admits(s.Object, sub):
+                        taken = self.take(s.Object, sub) or taken
+                except Exception:
+                    pass
+        if taken:
+            QtCore.QTimer.singleShot(0, self._clear_selection)
+
+    # ---- gate
+    def _pick_for(self):
+        return PICK_FOR[max(0, self.w_pick.currentIndex())]
+
+    def admits(self, obj, sub):
+        target, elem = _pick_ref(obj, sub)
+        if target is None:
+            return False
+        what = self._pick_for()
+        if what == "Profile":
+            if not target.isDerivedFrom("Sketcher::SketchObject") or MB._body_of(target) != self.body:
+                return False
+            return elem == "" or elem.startswith("Edge") or elem.startswith("InternalFace")
+        if elem and not elem.startswith("Edge"):
+            return False
+        if what == "Guide" and self.spine is None:
+            return False
+        if target == self.profile or (what == "Guide" and self.spine == (target, elem)):
+            return False
+        if target.isDerivedFrom("Sketcher::SketchObject"):
+            return MB._body_of(target) == self.body
+        if not elem or target == self.feature or target.isDerivedFrom("PartDesign::Body"):
+            return False
+        return MB._body_of(target) == self.body and self._before(target)
+
+    def take(self, obj, sub):
+        target, elem = _pick_ref(obj, sub)
+        if target is None:
+            return False
+        what = self._pick_for()
+        if what == "Profile":
+            if self.profile == target:
+                return False
+            self.profile = target
+            self._dirty.add("Profile")
+            self._quiet(self.w_pick, self.w_pick.setCurrentIndex, 1)
+            return True
+        ref = (target, elem if elem.startswith("Edge") else "")
+        if what == "Spine":
+            if self.spine == ref:
+                return False
+            self.spine = ref
+            self._dirty.add("Spine")
+            self._quiet(self.w_pick, self.w_pick.setCurrentIndex, 2)
+            return True
+        if self.guide == ref:
+            return False
+        self.guide = ref
+        self._dirty.add("Guide")
+        self._guide_widgets()
+        return True
+
+    def _guide_widgets(self):
+        on = self.guide is not None
+        if on:
+            self._quiet(self.w_scale, self.w_scale.setValue, 1.0)
+        self.w_scale.setEnabled(not on)
+        self.w_scale.setToolTip(_tr("a guide sets the scale") if on else _tr("Scale of the profile at the spine's end"))
+        self.w_clear.setEnabled(on)
+
+    def _clear_guide(self):
+        if self.done or self.guide is None:
+            return
+        self.guide = None
+        self._dirty.add("Guide")
+        self._guide_widgets()
+        self.refresh()
+
+    # ---- feature
+    @staticmethod
+    def _label(ref):
+        if ref is None:
+            return ""
+        obj, elem = ref
+        return "%s:%s" % (obj.Label, elem) if elem else obj.Label
+
+    @staticmethod
+    def _link(ref):
+        if ref is None:
+            return None
+        return (ref[0], [ref[1]] if ref[1] else [])
+
+    def _sync(self):
+        fp = self.feature
+        twist, scale, reverse = self.w_twist.value(), self.w_scale.value(), self.w_reverse.isChecked()
+        if fp is None:
+            if self.profile is None or self.spine is None:
+                return _tr(self.ask)
+            try:
+                fp = PF.makeTwistSweep(self.body, self.profile, self.spine[0] if not self.spine[1] else self.spine, twist, scale,
+                                       guide=(self.guide[0] if not self.guide[1] else self.guide) if self.guide else None,
+                                       subtractive=self.subtractive, reverse=reverse)
+            except ValueError as e:
+                return str(e)
+            self.feature = fp
+            self._dirty.clear()
+            _set_visible(fp, True)
+            return self._feature_message()
+        errors = []
+        if "Profile" in self._dirty:
+            errors.append(self._set("Profile", self.profile))
+        if "Spine" in self._dirty:
+            errors.append(self._set("Spine", self._link(self.spine)))
+        if "Guide" in self._dirty:
+            errors.append(self._set("Guide", self._link(self.guide) if self.guide else None))
+        self._dirty.clear()
+        errors.append(self._set("Twist", twist))
+        errors.append(self._set("EndScale", scale))
+        errors.append(self._set("Reverse", reverse))
+        self.doc.recompute()
+        return next((e for e in errors if e), "") or self._feature_message()
+
+    def _gone(self):
+        msg = super()._gone()
+        if msg:
+            return msg
+        fp = self.feature
+        try:
+            for ref in (self.profile, self.spine[0] if self.spine else None, self.guide[0] if self.guide else None):
+                if ref is not None and self.doc.getObject(ref.Name) != ref:
+                    return _tr("a sketch or feature the sweep uses no longer exists")
+            if fp.Profile is None or not fp.Spine or fp.Spine[0] is None:
+                return _tr("a sketch or feature the sweep uses no longer exists")
+        except Exception:
+            return _tr("a sketch or feature the sweep uses no longer exists")
+        return ""
+
+    def _show_fields(self):
+        self.w_profile.setText(self.profile.Label if self.profile is not None else "")
+        self.w_spine.setText(self._label(self.spine))
+        self.w_guide.setText(self._label(self.guide))
+
+    def _settle_visibility(self):
+        fp = self.feature
+        _set_visible(fp, True)
+        _set_visible(fp.BaseFeature, False)
+        for obj in (fp.Profile, fp.Spine[0] if fp.Spine else None, fp.Guide[0] if fp.Guide else None):
+            if obj is not None and obj.isDerivedFrom("Sketcher::SketchObject"):
+                _set_visible(obj, False)
+
+
+class TwistCutPanel(TwistPanel):
+    title = "Twisted sweep cut"
+    types = ("PartDesign::FeatureSubtractivePython",)
+    subtractive = True
+
+
+# ----------------------------------------------------------------------------------------------
 # Commands
 # ----------------------------------------------------------------------------------------------
 
@@ -1154,6 +1425,8 @@ def edit_feature(feature):
         cls = RibPanel
     elif isinstance(proxy, PF.Indent):
         cls = IndentPanel
+    elif isinstance(proxy, PF.TwistSweep):
+        cls = TwistCutPanel if feature.TypeId == "PartDesign::FeatureSubtractivePython" else TwistPanel
     else:
         return False
     cls(body, feature).show()
@@ -1212,15 +1485,48 @@ class _IndentCommand(_FeatureCommand):
         )
 
 
+class _TwistCommand(_FeatureCommand):
+    pixmap = "PartDesign_TwistSweep"
+    menu = "Twisted sweep"
+    tip = "Sweep a closed sketch along a line or arc while it turns and scales, and add the result to the body"
+    status = "Add a twisted, scaled sweep of a sketch along a line or arc"
+    panel_class = TwistPanel
+
+    def _target(self):
+        sel = MG._selection()
+        if sel:
+            body = MG._containing_body(sel[0].Object)
+            if body is not None:
+                return body
+        return _active_body()
+
+    def _rule(self):
+        return self._target() is not None
+
+
+class _TwistCutCommand(_TwistCommand):
+    pixmap = "PartDesign_SubtractiveTwistSweep"
+    menu = "Twisted sweep cut"
+    tip = "Sweep a closed sketch along a line or arc while it turns and scales, and cut the result out of the body"
+    status = "Cut a twisted, scaled sweep of a sketch along a line or arc out of the body"
+    panel_class = TwistCutPanel
+
+    def _rule(self):
+        body = self._target()
+        return body is not None and MG._tip_has_solid(body)
+
+
 COMMANDS = (
     ("PartDesign_Dome", _DomeCommand),
     ("PartDesign_Rib", _RibCommand),
     ("PartDesign_Indent", _IndentCommand),
+    ("PartDesign_TwistSweep", _TwistCommand),
+    ("PartDesign_SubtractiveTwistSweep", _TwistCutCommand),
 )
 
 
 class _Manipulator:
-    """Appends the three commands after PartDesign_InsertIntoNewPart in the Modeling Features toolbar and the Part Design menu."""
+    """Appends the commands after PartDesign_InsertIntoNewPart in the Modeling Features toolbar and the Part Design menu."""
 
     toolbar = "Part Design Modeling Features"
 

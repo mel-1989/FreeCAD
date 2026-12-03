@@ -46,6 +46,9 @@ from PartDesignTests.TestMultibodyGui import TestMultibodyGui
 # Dome, rib and indent GUI (cad-fork G15 slice 3b)
 from PartDesignTests.TestFeatureDepthGui import TestFeatureDepthGui
 
+# Twisted sweep GUI (cad-fork G15 slice 4b)
+from PartDesignTests.TestTwistSweepGui import TestTwistSweepGui
+
 
 # timer runs this class in order to access modal dialog
 class CallableCheckWorkflow:

@@ -612,21 +612,21 @@ def _bop_clean(shape):
     return True
 
 
+def _combine(base, tool, subtractive):
+    """The one place a sweep meets its base: the result-level guards in ``TwistSweep._execute`` run after it,
+    and tests patch it to reach them."""
+    return base.cut(tool) if subtractive else base.fuse(tool)
+
+
 class ViewProviderTwistSweep(ViewProviderFeature):
-    """Draws a twisted sweep; the task panel comes with slice 4b, so editing does nothing yet."""
+    """Draws a twisted sweep; editing (double click, ``setEdit``) opens its task panel."""
 
-    icon = "PartDesign_AdditivePipe"
+    icon = "PartDesign_TwistSweep"
     fallback = ":/icons/PartDesign_AdditivePipe.svg"
-
-    def getIcon(self):
-        return self.fallback
-
-    def setEdit(self, vobj, mode=0):
-        return False
 
 
 class ViewProviderTwistCut(ViewProviderTwistSweep):
-    icon = "PartDesign_SubtractivePipe"
+    icon = "PartDesign_SubtractiveTwistSweep"
     fallback = ":/icons/PartDesign_SubtractivePipe.svg"
 
 
@@ -688,8 +688,14 @@ class TwistSweep:
         fp.addProperty("App::PropertyFloat", "EndScale", "TwistSweep", "Scale of the profile at the spine's end about the spine point (linear in between)")
         fp.addProperty("App::PropertyLinkSub", "Guide", "TwistSweep", "Optional straight line beside a straight spine that sets the scale as a radius law")
         fp.addProperty("App::PropertyBool", "Subtractive", "TwistSweep", "Cut instead of add (fixed when the feature is made)", 0, True)
+        fp.addProperty("App::PropertyBool", "Reverse", "TwistSweep", "Take the spine edge in the opposite direction: the profile sits at its other end")
         fp.EndScale = 1.0
         fp.Proxy = self
+
+    def onDocumentRestored(self, fp):
+        """A file saved before ``Reverse`` existed gets it, False."""
+        if "Reverse" not in fp.PropertiesList:
+            fp.addProperty("App::PropertyBool", "Reverse", "TwistSweep", "Take the spine edge in the opposite direction: the profile sits at its other end")
 
     def execute(self, fp):
         try:
@@ -726,6 +732,9 @@ class TwistSweep:
         if len(edges) != 1:
             raise ValueError(MSG_SPINE)
         edge = _edge_in_body(edges[0], obj, body)
+        if getattr(fp, "Reverse", False):
+            edge = edge.copy()
+            edge.reverse()
         geo = _edge_geometry(edge)
         if geo is None:
             raise ValueError(MSG_SPINE)
@@ -876,13 +885,13 @@ class TwistSweep:
         if base is None:
             result = tool
         elif cut:
-            result = base.cut(tool)
+            result = _combine(base, tool, True)
             if result.Volume > base.Volume * (1 + 1e-9):
                 raise ValueError(MSG_SWEEP)
             if base.Volume - result.Volume < 1e-9 * base.Volume:
                 raise ValueError(MSG_SWEEP_UNTOUCHED)
         else:
-            result = base.fuse(tool)
+            result = _combine(base, tool, False)
             if result.Volume < base.Volume * (1 - 1e-9):
                 raise ValueError(MSG_SWEEP)
         if not result.Volume > 0:
@@ -892,14 +901,15 @@ class TwistSweep:
         _finish(fp, result)
 
 
-def makeTwistSweep(body, profile, spine, twist=0.0, end_scale=1.0, guide=None, subtractive=False, name="TwistSweep"):
+def makeTwistSweep(body, profile, spine, twist=0.0, end_scale=1.0, guide=None, subtractive=False, name="TwistSweep", reverse=False):
     """Sweep the closed wire of sketch ``profile`` along ``spine`` while it turns by ``twist`` degrees about the
     spine (right-handed about the spine's direction) and scales linearly to ``end_scale`` about the spine point;
     add it to ``body`` (cut it out when ``subtractive``) and return the feature.
 
     ``spine`` is a sketch with one edge, or ``(feature, "EdgeN")``: one line or one circular arc, starting on the
     profile's plane and perpendicular to it. ``guide`` (same forms) is a straight line beside a straight spine
-    that sets the scale as a radius law (then ``end_scale`` stays 1).
+    that sets the scale as a radius law (then ``end_scale`` stays 1). ``reverse`` takes the spine in the opposite
+    direction: the profile then sits at the edge's other end and the twist is right-handed about the reversed tangent.
     """
     typeid = "PartDesign::FeatureSubtractivePython" if subtractive else "PartDesign::FeatureAdditivePython"
     fp = _new_feature(body, typeid, name)
@@ -921,5 +931,6 @@ def makeTwistSweep(body, profile, spine, twist=0.0, end_scale=1.0, guide=None, s
     if guide is not None:
         fp.Guide = link(guide)
     fp.Subtractive = bool(subtractive)
+    fp.Reverse = bool(reverse)
     body.Document.recompute()
     return fp
