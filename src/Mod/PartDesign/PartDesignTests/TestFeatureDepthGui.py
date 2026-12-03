@@ -729,3 +729,101 @@ class TestFeatureDepthGui(FeatureCase):
         self.assertNotIn("Invalid", bx.State)
         self.assertAlmostEqual(bx.Length.Value, value, delta=1e-9)
         self.assertTrue(p.accept())
+
+    # ---- R0 of slice 4a: expressions on the dome survive a flip
+    def sheet_dome(self):
+        body, pad = self.cylinder(length=5.0)
+        self.activate(body)
+        sheet = self.doc.addObject("Spreadsheet::Sheet", "Sheet")
+        sheet.set("A1", "=3 mm")
+        sheet.setAlias("A1", "hh")
+        self.doc.recompute()
+        dome = PF.makeDome(body, (pad, self.face_at(pad, 5.0)), 3.0, False)
+        dome.setExpression("Height", "Sheet.hh")
+        self.doc.recompute()
+        pump()
+        return body, pad, dome, sheet
+
+    def set_cell(self, sheet, value):
+        sheet.set("A1", "=%g mm" % value)
+        self.doc.recompute()
+
+    def flip_via_panel(self, dome, on=True):
+        self.gdoc.setEdit(dome)
+        pump()
+        self.tick("reverse", on)
+        return self.panel()
+
+    def test_flip_keeps_a_height_expression_alive(self):
+        body, pad, dome, sheet = self.sheet_dome()
+        p = self.flip_via_panel(dome)
+        self.assertEqual(self.status(), "")
+        new = p.feature
+        self.assertEqual(new.TypeId, "PartDesign::FeatureSubtractivePython")
+        self.assertEqual([(str(a), str(b)) for a, b in new.ExpressionEngine], [("Height", "Sheet.hh")])
+        self.assertTrue(p.accept())
+        pump(5)
+        new = self.doc.getObject(new.Name)
+        self.set_cell(sheet, 1.0)
+        self.assertAlmostEqual(new.Height.Value, 1.0, delta=1e-9)
+        self.assertAlmostEqual(new.Shape.Volume, 1570.796327 - cap_volume(10.0, 1.0), delta=TOL)
+        self.assertNotIn("Invalid", new.State)
+
+    def test_flip_then_undo_keeps_the_expression_on_the_dome(self):
+        body, pad, dome, sheet = self.sheet_dome()
+        p = self.flip_via_panel(dome)
+        self.assertTrue(p.accept())
+        pump(5)
+        self.doc.undo()
+        old = self.doc.getObject("Dome")
+        self.assertEqual(old.TypeId, "PartDesign::FeatureAdditivePython")
+        self.assertEqual([(str(a), str(b)) for a, b in old.ExpressionEngine], [("Height", "Sheet.hh")])
+        self.set_cell(sheet, 2.0)
+        self.assertAlmostEqual(old.Height.Value, 2.0, delta=1e-9)
+
+    def test_two_flips_keep_the_expression(self):
+        body, pad, dome, sheet = self.sheet_dome()
+        p = self.flip_via_panel(dome)
+        self.assertTrue(p.accept())
+        pump(5)
+        again = self.doc.getObject(p.feature.Name)
+        p2 = self.flip_via_panel(again, False)
+        self.assertEqual(self.status(), "")
+        self.assertTrue(p2.accept())
+        pump(5)
+        last = self.doc.getObject(p2.feature.Name)
+        self.assertEqual(last.TypeId, "PartDesign::FeatureAdditivePython")
+        self.assertEqual([(str(a), str(b)) for a, b in last.ExpressionEngine], [("Height", "Sheet.hh")])
+        self.set_cell(sheet, 2.0)
+        self.assertAlmostEqual(last.Height.Value, 2.0, delta=1e-9)
+        self.assertNotIn("Invalid", last.State)
+
+    def test_flip_then_cancel_keeps_the_expression_on_the_original(self):
+        body, pad, dome, sheet = self.sheet_dome()
+        p = self.flip_via_panel(dome)
+        p.reject()
+        pump(5)
+        old = self.doc.getObject("Dome")
+        self.assertIsNotNone(old)
+        self.assertEqual(old.TypeId, "PartDesign::FeatureAdditivePython")
+        self.assertEqual([(str(a), str(b)) for a, b in old.ExpressionEngine], [("Height", "Sheet.hh")])
+        self.set_cell(sheet, 2.0)
+        self.assertAlmostEqual(old.Height.Value, 2.0, delta=1e-9)
+
+    def test_flip_refused_for_an_expression_on_reverse(self):
+        body, pad = self.cylinder(length=5.0)
+        self.activate(body)
+        sheet = self.doc.addObject("Spreadsheet::Sheet", "Sheet")
+        sheet.set("A1", "=0")
+        sheet.setAlias("A1", "rev")
+        self.doc.recompute()
+        dome = PF.makeDome(body, (pad, self.face_at(pad, 5.0)), 3.0, False)
+        dome.setExpression("Reverse", "Sheet.rev")
+        self.doc.recompute()
+        self.assertNotIn("Invalid", dome.State)
+        p = self.refused_flip(dome, body)
+        self.assertIn("Reverse", self.status())
+        self.assertTrue(p.accept())
+        pump(5)
+        self.assertEqual(dome.TypeId, "PartDesign::FeatureAdditivePython")
+        self.assertNotIn("Invalid", dome.State)
