@@ -77,3 +77,4 @@ from PartDesignTests.TestMultibodySplit import TestMultibodySplit, TestMultibody
 
 # Dome, rib and indent (cad-fork G15 slice 3a)
 from PartDesignTests.TestFeatureDepth import TestFeatureDepth
+from PartDesignTests.TestTwistSweep import TestTwistSweep

@@ -772,6 +772,7 @@ class DomePanel(_Panel):
         names0 = [o.Name for o in body.Group]
         old_name = old.Name
         face = old.Face
+        exprs = [(str(p), str(e)) for p, e in (old.ExpressionEngine or []) if str(p).lstrip(".") != "Reverse"]
         height, elliptical = old.Height.Value, bool(old.Elliptical)
         vis_old = getattr(old, "ViewObject", None) is not None and old.ViewObject.Visibility
         vis_prev = prev.ViewObject.Visibility if prev is not None and getattr(prev, "ViewObject", None) else None
@@ -780,6 +781,11 @@ class DomePanel(_Panel):
         body.Tip = prev
         new = PF.makeDome(body, (face[0], list(face[1])), height, elliptical, reverse)
         new.Label = label
+        for prop, expr in exprs:  # an expression on the dome (Height = Sheet.hh) keeps working on its replacement
+            try:
+                new.setExpression(prop, expr)
+            except Exception as e:
+                FreeCAD.Console.PrintWarning("%s: could not keep the expression on %s: %s\n" % (label, prop, e))
         self.feature = new
         bad = None
         for obj, prop, kind, entries in refs:
@@ -854,6 +860,8 @@ class DomePanel(_Panel):
 
     def _precheck(self, old, reverse, refs):
         """Refuse, before anything is removed or made, a flip that cannot keep every dependent right."""
+        if any(str(p).lstrip(".") == "Reverse" for p, _e in (old.ExpressionEngine or [])):
+            raise _FlipRefused("cannot flip: an expression on Reverse would fight the flip (Reverse is fixed when the feature is made)")
         name = re.compile(r"(?<![\w])%s(?![\w])" % re.escape(old.Name))
         labels = ("<<%s>>" % old.Label, "<<%s>>" % old.Name)
         for d in FreeCAD.listDocuments().values():
