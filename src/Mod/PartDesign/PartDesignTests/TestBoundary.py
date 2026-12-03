@@ -539,3 +539,204 @@ class TestBoundary(FeatureCase):
         self.doc.recompute()
         fp = self.make(body, p, [g[2], g[0], g[3], g[1]])
         self.added(body, fp, math.pi * 100 * H)
+
+    # ---- R0 (slice 5b): long arcs, curve-to-line pieces, square to circle, middle profiles, bad profiles
+    def flat(self, body, z, geometry, name="Fl"):
+        return self.sketch(body, FreeCAD.Placement(V(0, 0, z), FreeCAD.Rotation()), geometry, name)
+
+    def slot_geo(self, r, half, centre=(30.0, 30.0)):
+        """Two semicircles of radius ``r`` joined by straight sides of length 2 * half, the axis along x."""
+        cx, cy = centre
+        pi = math.pi
+        return [
+            Part.ArcOfCircle(Part.Circle(V(cx + half, cy, 0), V(0, 0, 1), r), -pi / 2, pi / 2),
+            Part.LineSegment(V(cx + half, cy + r, 0), V(cx - half, cy + r, 0)),
+            Part.ArcOfCircle(Part.Circle(V(cx - half, cy, 0), V(0, 0, 1), r), pi / 2, 3 * pi / 2),
+            Part.LineSegment(V(cx - half, cy - r, 0), V(cx + half, cy - r, 0)),
+        ]
+
+    def rrect_geo(self, a, b, r, centre=(30.0, 30.0)):
+        cx, cy = centre
+        ha, hb = a / 2.0, b / 2.0
+        pi = math.pi
+
+        def arc(x, y, t0, t1):
+            return Part.ArcOfCircle(Part.Circle(V(x, y, 0), V(0, 0, 1), r), t0, t1)
+
+        return [
+            Part.LineSegment(V(cx - ha + r, cy - hb, 0), V(cx + ha - r, cy - hb, 0)),
+            arc(cx + ha - r, cy - hb + r, -pi / 2, 0),
+            Part.LineSegment(V(cx + ha, cy - hb + r, 0), V(cx + ha, cy + hb - r, 0)),
+            arc(cx + ha - r, cy + hb - r, 0, pi / 2),
+            Part.LineSegment(V(cx + ha - r, cy + hb, 0), V(cx - ha + r, cy + hb, 0)),
+            arc(cx - ha + r, cy + hb - r, pi / 2, pi),
+            Part.LineSegment(V(cx - ha, cy + hb - r, 0), V(cx - ha, cy - hb + r, 0)),
+            arc(cx - ha + r, cy - hb + r, pi, 3 * pi / 2),
+        ]
+
+    def ellipse_geo(self, a, b, centre=(30.0, 30.0)):
+        e = Part.Ellipse()
+        e.Center = V(centre[0], centre[1], 0)
+        e.MajorRadius = a
+        e.MinorRadius = b
+        return [e]
+
+    def seg_guide(self, body, p0, p1, name="Gs"):
+        """A straight guide from ``p0`` to ``p1`` (body coordinates), drawn in the vertical plane through both."""
+        d = V(p1.x - p0.x, p1.y - p0.y, 0)
+        u = V(1, 0, 0) if d.Length < 1e-9 else d * (1.0 / d.Length)
+        ez = V(0, 0, 1)
+        pl = FreeCAD.Placement(V(p0.x, p0.y, 0), FreeCAD.Rotation(u, ez, u.cross(ez), "XYZ"))
+        line = Part.LineSegment(V(0, p0.z, 0), V(d.Length, p1.z, 0))
+        return self.sketch(body, pl, [line], name)
+
+    def tool_volume(self, fp, truth, rel=1e-6):
+        self.good(fp)
+        self.assertAlmostEqual(fp.AddSubShape.Volume / truth, 1.0, delta=rel)
+
+    def round_case(self, geo0, geo1, tips, truth, rel=1e-6):
+        """Profiles ``geo0`` at z0 and ``geo1`` at z1, straight guides from each (x, y) in ``tips`` (profile 0) to the
+        matching one in the other profile; the tool volume is judged against the closed form."""
+        body = self.slab()
+        p = [self.flat(body, Z0, geo0, "P0"), self.flat(body, Z1, geo1, "P1")]
+        g = [self.seg_guide(body, V(a[0], a[1], Z0), V(b[0], b[1], Z1), "Gq%d" % i) for i, (a, b) in enumerate(tips)]
+        fp = self.make(body, p, g)
+        self.tool_volume(fp, truth, rel)
+        self.assertAlmostEqual(body.Shape.Volume - BASE, truth, delta=max(TOL, truth * rel))
+        self.assert_on_boundary(fp, p, g)
+        return body, fp
+
+    @staticmethod
+    def polar(r, deg, centre=(30.0, 30.0)):
+        a = math.radians(deg)
+        return (centre[0] + r * math.cos(a), centre[1] + r * math.sin(a))
+
+    def test_r1_circle_with_two_and_three_guides(self):
+        truth = math.pi * 100 * H
+        for angles in ((0, 180), (0, 120, 240), (0, 30)):
+            body = self.slab()
+            p = [self.circle(body, 10, Z0), self.circle(body, 10, Z1)]
+            g = [self.guide(body, a, [(10, Z0), (10, Z1)], "Gr%d" % a) for a in angles]
+            fp = self.make(body, p, g)
+            self.tool_volume(fp, truth)
+            self.assertAlmostEqual(body.Shape.Volume - BASE, truth, delta=truth * 1e-6)
+            self.assert_on_boundary(fp, p, g)
+            for z in (20.0, 35.0, 50.0):
+                self.assertAlmostEqual(self.section_area(fp, z), math.pi * 100, delta=1e-3)
+            for v in fp.AddSubShape.slice(V(0, 0, 1), 35.0)[0].discretize(Number=60):
+                self.assertAlmostEqual(math.hypot(v.x - 30, v.y - 30), 10.0, delta=1e-6)
+
+    def test_r2_frustum_with_two_guides(self):
+        body = self.slab()
+        p = [self.circle(body, 10, Z0), self.circle(body, 5, Z1)]
+        g = [self.guide(body, a, [(10, Z0), (5, Z1)], "Gr%d" % a) for a in (0, 180)]
+        fp = self.make(body, p, g)
+        self.tool_volume(fp, math.pi * H * (100 + 50 + 25) / 3.0)
+        self.assertAlmostEqual(body.Shape.Volume - BASE, 9162.978573, delta=1e-3)
+        self.assert_on_boundary(fp, p, g)
+
+    def test_r3_slot(self):
+        truth = (100 * math.pi + 400) * H
+        tips = [((50, 30), (50, 30)), ((10, 30), (10, 30))]
+        sides = [((30, 40), (30, 40)), ((30, 20), (30, 20))]
+        for guides in (tips, sides, tips + sides):
+            self.round_case(self.slot_geo(10, 10), self.slot_geo(10, 10), guides, truth)
+
+    def test_r4_slot_to_half_scale_slot(self):
+        a0 = 100 * math.pi + 400
+        a1 = a0 / 4.0
+        truth = H / 3.0 * (a0 + math.sqrt(a0 * a1) + a1)
+        self.assertAlmostEqual(truth, 20829.645240, delta=1e-5)
+        self.round_case(self.slot_geo(10, 10), self.slot_geo(5, 5), [((50, 30), (40, 30)), ((10, 30), (20, 30))], truth)
+
+    def test_r5_rounded_rectangle(self):
+        area = 600 - (4 - math.pi) * 25
+        truth = area * H
+        long_sides = [((30, 40), (30, 40)), ((30, 20), (30, 20))]
+        short_sides = [((45, 30), (45, 30)), ((15, 30), (15, 30))]
+        for guides in (long_sides, short_sides, long_sides + short_sides):
+            self.round_case(self.rrect_geo(30, 20, 5), self.rrect_geo(30, 20, 5), guides, truth)
+        self.assertAlmostEqual(truth, 28926.990817, delta=1e-5)
+
+    def test_r6_ellipse(self):
+        truth = math.pi * 14 * 7 * H
+        self.round_case(self.ellipse_geo(14, 7), self.ellipse_geo(14, 7), [((44, 30), (44, 30)), ((16, 30), (16, 30))], truth)
+
+    # ---- R7: square to circle, judged against a stock ruled loft
+    def square_circle_loft_volume(self):
+        sq = Part.makePolygon([V(10, 10, 0), V(-10, 10, 0), V(-10, -10, 0), V(10, -10, 0), V(10, 10, 0)])
+        arcs = [Part.ArcOfCircle(Part.Circle(V(0, 0, H), V(0, 0, 1), 10), math.pi / 4 + k * math.pi / 2, math.pi / 4 + (k + 1) * math.pi / 2).toShape() for k in range(4)]
+        loft = Part.makeLoft([sq, Part.Wire(arcs)], True, True)
+        self.assertTrue(loft.isValid())
+        return abs(loft.Volume)
+
+    def square_geo(self, half, centre=(30.0, 30.0)):
+        c = centre
+        pts = [V(c[0] - half, c[1] - half, 0), V(c[0] + half, c[1] - half, 0), V(c[0] + half, c[1] + half, 0), V(c[0] - half, c[1] + half, 0)]
+        return [Part.LineSegment(pts[i], pts[(i + 1) % 4]) for i in range(4)]
+
+    def test_r7_square_to_circle_and_back(self):
+        truth = self.square_circle_loft_volume()
+        r = 10.0
+        corners = [(30 + 10 * sx, 30 + 10 * sy) for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+        on_circle_diag = [self.polar(r, a) for a in (45, 135, 225, 315)]
+        mids = [(40, 30), (30, 40), (20, 30), (30, 20)]
+        on_circle_axes = [self.polar(r, a) for a in (0, 90, 180, 270)]
+        circle_geo = [Part.Circle(V(30, 30, 0), V(0, 0, 1), r)]
+        for label, geo0, geo1, starts, ends in (
+            ("corners", self.square_geo(10), circle_geo, corners, on_circle_diag),
+            ("mid-sides", self.square_geo(10), circle_geo, mids, on_circle_axes),
+            ("circle to square", circle_geo, self.square_geo(10), on_circle_diag, corners),
+        ):
+            body, fp = self.round_case(geo0, geo1, list(zip(starts, ends)), truth, rel=1e-6)
+            self.assertAlmostEqual(fp.AddSubShape.Volume, truth, delta=1e-3, msg=label)
+            self.assertEqual(len(fp.Shape.Solids), 1)
+
+    def test_r7_square_to_circle_section(self):
+        corners = [(30 + 10 * sx, 30 + 10 * sy) for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+        diag = [self.polar(10, a) for a in (45, 135, 225, 315)]
+        _body, fp = self.round_case(self.square_geo(10), [Part.Circle(V(30, 30, 0), V(0, 0, 1), 10)], list(zip(corners, diag)), self.square_circle_loft_volume())
+        self.assertAlmostEqual(self.section_area(fp, 35.0), 358.603, delta=0.01)
+
+    # ---- R8: the slice 5a cases are the B tests above (unchanged); R9: middle profiles
+    def middle_distance(self, fp, profile):
+        shell = fp.AddSubShape.Shells[0]
+        worst = 0.0
+        for e in profile.Shape.Edges:
+            for p in e.discretize(Number=21):
+                worst = max(worst, shell.distToShape(Part.Vertex(p))[0])
+        return worst
+
+    def test_r9_middle_profiles(self):
+        for r_mid, ctrl in ((14.0, 18.0), (8.0, 6.0)):
+            body = self.slab()
+            p = [self.circle(body, 10, Z0), self.circle(body, r_mid, 35.0, "Cm"), self.circle(body, 10, Z1)]
+            g = [self.guide(body, a, [(10, Z0), (ctrl, 35.0), (10, Z1)], "Gb%d" % a) for a in (0, 90, 180, 270)]
+            fp = self.make(body, p, g)
+            self.good(fp)
+            self.assertLess(self.middle_distance(fp, p[1]), 1e-6)
+            self.assertAlmostEqual(self.section_area(fp, 35.0), math.pi * r_mid * r_mid, delta=1e-3)
+        body = self.slab()
+        pillow = [Part.ArcOfCircle(V(30 + a, 30 + b, 0), V(30 + m, 30 + n, 0), V(30 + c, 30 + d, 0)) for (a, b), (m, n), (c, d) in (
+            ((6, -6), (8, 0), (6, 6)), ((6, 6), (0, 8), (-6, 6)), ((-6, 6), (-8, 0), (-6, -6)), ((-6, -6), (0, -8), (6, -6)))]
+        p = [self.flat(body, Z0, self.square_geo(10), "S0"), self.flat(body, 35.0, pillow, "Pm"), self.flat(body, Z1, self.square_geo(10), "S1")]
+        g = self.corner_guides(body, 10, 10, mid=2.0)
+        fp = self.make(body, p, g)
+        self.good(fp)
+        self.assertLess(self.middle_distance(fp, p[1]), 1e-6)
+        self.assertAlmostEqual(self.section_area(fp, 35.0), 144 + 4 * (100 * math.asin(0.6) - 48), delta=1e-4)
+
+    # ---- R10: a profile that is not a document object
+    def test_r10_non_object_profiles_raise_and_leave_nothing(self):
+        body = self.slab()
+        sk = self.circle(body, 10, Z0)
+        other = self.circle(body, 10, Z1)
+        g = self.circle_guides(body, 10, 10)
+        group = list(body.Group)
+        tip = body.Tip
+        for bad in ([None, other], [sk, None], [(sk, "Edge1"), other], [sk, (other, "Edge1")], [None, None]):
+            with self.assertRaises(ValueError) as cm:
+                PF.makeBoundary(body, bad, g)
+            self.assertIn("each profile must be one closed planar wire", str(cm.exception))
+            self.assertEqual(list(body.Group), group)
+            self.assertEqual(body.Tip, tip)
