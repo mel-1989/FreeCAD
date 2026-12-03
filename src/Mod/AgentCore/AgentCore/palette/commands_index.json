@@ -544,6 +544,7 @@
 {"menu": "Fillet", "name": "PartDesign_Fillet", "tip": "Applies a fillet to the selected edges or faces", "wb": "PartDesignWorkbench"},
 {"menu": "Groove", "name": "PartDesign_Groove", "tip": "Revolves the sketch or profile around a line or axis and removes it from the body", "wb": "PartDesignWorkbench"},
 {"menu": "Hole", "name": "PartDesign_Hole", "tip": "Creates holes in the active body at the center points of circles or arcs of the selected sketch or profile", "wb": "PartDesignWorkbench"},
+{"menu": "Indent", "name": "PartDesign_Indent", "tip": "Press another body into this one: remove the tool body, offset by a clearance, from the solid", "wb": "PartDesignWorkbench"},
 {"menu": "Insert into new part", "name": "PartDesign_InsertIntoNewPart", "tip": "Save a new part file whose body is based on the solid of the selected body, kept in step with it", "wb": "PartDesignWorkbench"},
 {"menu": "Involute Gear", "name": "PartDesign_InvoluteGear", "tip": "Creates or edits the involute gear definition", "wb": "PartDesignWorkbench"},
 {"menu": "Datum Line", "name": "PartDesign_Line", "tip": "Creates a new datum line", "wb": "PartDesignWorkbench"},

@@ -18,7 +18,7 @@ import PartDesignMultibody as MB
 from PartDesignTests.TestFeatureDepth import FeatureCase, TOL, cap_volume
 
 V = FreeCAD.Vector
-COMMANDS = ("PartDesign_Dome", "PartDesign_Rib")
+COMMANDS = ("PartDesign_Dome", "PartDesign_Rib", "PartDesign_Indent")
 
 
 def pump(n=3):
@@ -119,7 +119,7 @@ class TestFeatureDepthGui(FeatureCase):
         FreeCADGui.activateWorkbench("PartDesignWorkbench")
         pump()
         mw = FreeCADGui.getMainWindow()
-        names = ["Insert into new part", "Dome", "Rib"]
+        names = ["Insert into new part", "Dome", "Rib", "Indent"]
         bars = [t for t in mw.findChildren(QtWidgets.QToolBar) if all(any(a.text() == n for a in t.actions()) for n in names)]
         self.assertEqual([t.windowTitle() for t in bars], ["Part Design Modeling Features"])
         self.assertEqual([a.text() for a in bars[0].actions() if a.text() in names], names)
@@ -134,11 +134,14 @@ class TestFeatureDepthGui(FeatureCase):
         body, pad = self.cylinder()
         self.activate(body)
         self.assertTrue(self.active("PartDesign_Dome") and self.active("PartDesign_Rib"))
+        self.assertFalse(self.active("PartDesign_Indent"))  # no other body
         empty = self.doc.addObject("PartDesign::Body", "Empty")
+        self.assertFalse(self.active("PartDesign_Indent"))  # the other body has no solid
         self.activate(empty)
         self.assertFalse(self.active("PartDesign_Dome"))  # no solid at the tip
         self.activate(body)
         other, _ = self.box("Other")
+        self.assertTrue(self.active("PartDesign_Indent"))
         self.select((other.Name + "Box", "Face1"))
         self.assertTrue(self.active("PartDesign_Dome"))  # the selection's body is the target, and it has a solid
         self.command("PartDesign_Dome")
@@ -438,6 +441,87 @@ class TestFeatureDepthGui(FeatureCase):
         self.activate(target)
         return target, tool
 
+    def test_indent_with_the_tool_picked_as_a_face_of_its_feature(self):
+        target, tool = self.indent_case()
+        self.command("PartDesign_Indent")
+        p = self.panel()
+        self.assertIn("select a tool body", self.status())
+        self.assertFalse(p.accept())
+        self.select(("ToolBodyBox", "Face3"))  # a face of the tool body's feature: the panel climbs to the body
+        self.assertEqual(self.text("tool"), tool.Label)
+        self.spin("clearance", 0.5)
+        self.assertTrue(p.accept())
+        pump(5)
+        ind = target.Tip
+        self.assertAlmostEqual(8000.0 - target.Shape.Volume, 665.5, delta=TOL)
+        self.assertTrue(ind.Tool.isDerivedFrom("PartDesign::SubShapeBinder"))
+        self.assertEqual(MB._body_of(ind.Tool), target)
+        self.assertFalse(tool.ViewObject.Visibility)
+        self.assertFalse(ind.Tool.ViewObject.Visibility)
+        self.assertEqual(self.doc.UndoNames[0], "Indent")
+        self.assertIsInstance(ind.ViewObject.Proxy, PF.ViewProviderIndent)
+
+    def test_indent_arc_and_wrap_with_the_tool_picked_in_the_tree(self):
+        target, tool = self.indent_case()
+        self.select((tool.Name,))
+        self.command("PartDesign_Indent")
+        self.assertEqual(self.text("tool"), tool.Label)
+        self.spin("clearance", 1)
+        combo = self.widget(QtWidgets.QComboBox, "join")
+        combo.setCurrentIndex(combo.findText("Arc"))
+        self.assertAlmostEqual(8000.0 - self.panel().feature.Shape.Volume, 849.218285, delta=TOL)
+        combo.setCurrentIndex(combo.findText("Intersection"))
+        self.spin("clearance", 0.5)
+        self.spin("thickness", 1)
+        self.assertAlmostEqual(self.panel().feature.Shape.Volume, 7767.5, delta=TOL)
+        self.assertTrue(self.panel().accept())
+
+    def test_indent_refusals_gate_and_cancel(self):
+        target, tool = self.indent_case()
+        before = self.state()
+        self.command("PartDesign_Indent")
+        self.select((tool.Name,))
+        self.spin("clearance", -1)
+        self.assertIn("must not be negative", self.status())
+        self.assertFalse(self.panel().accept())
+        self.spin("clearance", 0)
+        self.select(("TargetBox", "Face1"))  # a feature of the target body
+        self.assertEqual(self.text("tool"), tool.Label)
+        tool.Placement = FreeCAD.Placement(V(100, 0, 0), FreeCAD.Rotation())
+        self.doc.recompute()
+        self.panel().refresh()
+        self.assertIn("the tool does not touch the target", self.status())
+        self.assertFalse(self.panel().accept())
+        self.panel().reject()
+        pump(5)
+        tool.Placement = FreeCAD.Placement(V(15, 5, 5), FreeCAD.Rotation())
+        self.doc.recompute()
+        after = self.state()
+        self.assertEqual(after[0], before[0])
+        self.assertEqual(after[1], before[1])
+
+    def test_indent_edit_changes_the_tool_and_leaves_no_orphan_binder(self):
+        target, tool = self.indent_case()
+        third, _ = self.box("Third", (6, 6, 6), at=(17, 7, 5))
+        ind = PF.makeIndent(target, tool, clearance=0.5)
+        pump()
+        ind.ViewObject.doubleClicked()
+        pump()
+        p = self.panel()
+        self.assertIs(p.feature, ind)
+        self.assertEqual(self.text("tool"), tool.Label)
+        self.select((third.Name,))
+        self.assertEqual(self.text("tool"), third.Label)
+        self.assertAlmostEqual(8000.0 - ind.Shape.Volume, 269.5, delta=TOL)
+        self.assertTrue(p.accept())
+        pump(5)
+        binders = [o for o in target.Group if o.isDerivedFrom("PartDesign::SubShapeBinder")]
+        self.assertEqual(len(binders), 1)
+        self.assertEqual(binders[0].Support[0][0], third)
+        self.assertIs(ind.Tool, binders[0])
+        self.assertEqual(self.doc.UndoNames[0], "Edit indent")
+        self.assertIsNone(self.gdoc.getInEdit())
+
     # ---- document and persistence
     def test_closing_the_document_closes_the_panel(self):
         body, pad = self.cylinder()
@@ -454,7 +538,9 @@ class TestFeatureDepthGui(FeatureCase):
         dbody, pad, dome = self.dome_body()
         rbody = self.pocketed()
         rib = PF.makeRib(rbody, self.sketch_y12(rbody), 3, reverse=True)
-        volumes = {o.Name: o.Shape.Volume for o in (dome, rib)}
+        target, tool = self.two_boxes()
+        ind = PF.makeIndent(target, tool, clearance=0.5)
+        volumes = {o.Name: o.Shape.Volume for o in (dome, rib, ind)}
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "features.FCStd")
             self.doc.saveAs(path)
@@ -464,7 +550,7 @@ class TestFeatureDepthGui(FeatureCase):
             self.gdoc = FreeCADGui.getDocument(doc.Name)
             FreeCADGui.ActiveDocument = self.gdoc
             pump()
-            for name, cls in (("Dome", PF.ViewProviderDome), ("Rib", PF.ViewProviderRib)):
+            for name, cls in (("Dome", PF.ViewProviderDome), ("Rib", PF.ViewProviderRib), ("Indent", PF.ViewProviderIndent)):
                 fp = doc.getObject(name)
                 self.assertIsInstance(fp.ViewObject.Proxy, cls, name)
                 self.assertTrue(os.path.isfile(fp.ViewObject.Proxy.getIcon()), name)

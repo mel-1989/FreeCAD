@@ -842,6 +842,139 @@ class RibPanel(_Panel):
 
 
 # ----------------------------------------------------------------------------------------------
+# Indent panel
+# ----------------------------------------------------------------------------------------------
+
+
+def _binder_body(binder):
+    """The body a shape binder of the target body wraps, else None."""
+    for item in binder.Support or []:
+        body = _owner_body(item[0])
+        if body is not None:
+            return body
+    return None
+
+
+class IndentPanel(_Panel):
+    title = "Indent"
+    ask = "select a tool body"
+    gate_reason = "Pick another body that has a solid, or a shape binder of this body"
+    types = ("PartDesign::FeatureSubtractivePython",)
+
+    def _build_form(self):
+        self._begin_form()
+        self.w_tool = self._reference_field("tool", "Tool", "The body whose shape is pressed into this body; pick it in the 3D view or the tree")
+        self.w_clearance = self._spin("clearance", "Clearance", "Offset of the tool before it is removed", 0.0)
+        self.w_thickness = self._spin("thickness", "Thickness", "Wrap: material added outside the body around the cut", 0.0)
+        self.w_join = self._combo("join", "Join", "Intersection keeps corners, Arc rounds them", list(PF.JOINS))
+        self._created = set()
+        self._end_form()
+
+    def _load_feature(self):
+        fp = self.feature
+        self.ref = fp.Tool
+        self._quiet(self.w_clearance, self.w_clearance.setValue, fp.Clearance.Value)
+        self._quiet(self.w_thickness, self.w_thickness.setValue, fp.Thickness.Value)
+        self._quiet(self.w_join, self.w_join.setCurrentText, fp.Join)
+
+    def _tool_of(self, obj, sub):
+        """The tool a pick stands for: a shape binder of the target body, or the other body it belongs to."""
+        target, _ = _resolve(obj, sub)
+        if target is None:
+            return None
+        if target.isDerivedFrom("PartDesign::SubShapeBinder") and MB._body_of(target) == self.body:
+            grp = list(self.body.Group)
+            limit = grp.index(self.feature) if self.feature in grp else len(grp)
+            return target if grp.index(target) < limit else None
+        owner = _owner_body(target)
+        if owner is None or owner == self.body or not MG._has_solid(owner.Shape):
+            return None
+        return owner
+
+    def admits(self, obj, sub):
+        return self._tool_of(obj, sub) is not None
+
+    def take(self, obj, sub):
+        tool = self._tool_of(obj, sub)
+        if tool is None or tool == self.ref:
+            return False
+        if self.feature is not None and self.feature.Tool is not None:
+            current = self.feature.Tool
+            if tool == current or (tool.isDerivedFrom("PartDesign::Body") and _binder_body(current) == tool):
+                self.ref = tool
+                return False
+        self.ref = tool
+        self._ref_dirty = True
+        return True
+
+    def _values(self):
+        return self.w_clearance.value(), self.w_thickness.value(), self.w_join.currentText()
+
+    def _sync(self):
+        clearance, thickness, join = self._values()
+        fp = self.feature
+        if fp is None:
+            try:
+                fp = PF.makeIndent(self.body, self.ref, clearance, thickness, join)
+            except ValueError as e:
+                return str(e)
+            self.feature = fp
+            self._ref_dirty = False
+            self._created.add(fp.Tool.Name)
+            return self._feature_message()
+        errors = []
+        if self._ref_dirty:
+            errors.append(self._repoint_tool())
+            self._ref_dirty = False
+        errors.append(self._set("Clearance", clearance))
+        errors.append(self._set("Thickness", thickness))
+        errors.append(self._set("Join", join))
+        self.doc.recompute()
+        return next((e for e in errors if e), "") or self._feature_message()
+
+    def _removable(self, binder):
+        """A binder the indent (or this panel) made and nothing else uses."""
+        if binder is None or not binder.isDerivedFrom("PartDesign::SubShapeBinder"):
+            return False
+        others = [o for o in binder.InList if o not in (self.body, self.feature)]
+        return not others and (binder.Name in self._created or binder.Name.startswith("IndentTool"))
+
+    def _repoint_tool(self):
+        fp, old = self.feature, self.feature.Tool
+        try:
+            if self.ref.isDerivedFrom("PartDesign::Body"):
+                binder = self.body.newObject("PartDesign::SubShapeBinder", "IndentTool")
+                binder.Support = [(self.ref, "")]
+                self._created.add(binder.Name)
+            else:
+                binder = self.ref
+            fp.Tool = binder
+            self.doc.recompute()
+            if old is not None and old != binder and self._removable(old):
+                self.body.removeObject(old)
+                self.doc.removeObject(old.Name)
+        except Exception as e:
+            return str(e)
+        return ""
+
+    def _show_fields(self):
+        ref = self.ref
+        if ref is not None and ref.isDerivedFrom("PartDesign::SubShapeBinder"):
+            ref = _binder_body(ref) or ref
+        self.w_tool.setText(ref.Label if ref is not None else "")
+
+    def _settle_visibility(self):
+        fp = self.feature
+        binder = fp.Tool
+        _set_visible(fp, True)
+        if binder is not None:
+            source = _binder_body(binder)
+            _set_visible(binder, False)
+            if source is not None and source != self.body:
+                _set_visible(source, False)
+
+
+# ----------------------------------------------------------------------------------------------
 # Commands
 # ----------------------------------------------------------------------------------------------
 
@@ -858,6 +991,8 @@ def edit_feature(feature):
         cls = DomePanel
     elif isinstance(proxy, PF.Rib):
         cls = RibPanel
+    elif isinstance(proxy, PF.Indent):
+        cls = IndentPanel
     else:
         return False
     panel = cls(body, feature)
@@ -907,9 +1042,29 @@ class _RibCommand(_FeatureCommand):
     panel_class = RibPanel
 
 
+class _IndentCommand(_FeatureCommand):
+    pixmap = "PartDesign_Indent"
+    menu = "Indent"
+    tip = "Press another body into this one: remove the tool body, offset by a clearance, from the solid"
+    status = "Indent the body with the shape of another body"
+    panel_class = IndentPanel
+
+    def _target(self):
+        return _active_body() or _selected_body()
+
+    def _rule(self):
+        body = self._target()
+        if body is None or not MG._tip_has_solid(body):
+            return False
+        return any(
+            o.isDerivedFrom("PartDesign::Body") and o != body and MG._has_solid(o.Shape) for o in body.Document.Objects
+        )
+
+
 COMMANDS = (
     ("PartDesign_Dome", _DomeCommand),
     ("PartDesign_Rib", _RibCommand),
+    ("PartDesign_Indent", _IndentCommand),
 )
 
 
