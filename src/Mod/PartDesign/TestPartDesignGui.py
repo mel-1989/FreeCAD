@@ -43,6 +43,9 @@ from PartDesignTests.TestSuppressed import TestSuppressedStrikethrough
 # Multibody GUI (cad-fork G15 slice 2)
 from PartDesignTests.TestMultibodyGui import TestMultibodyGui
 
+# Dome, rib and indent GUI (cad-fork G15 slice 3b)
+from PartDesignTests.TestFeatureDepthGui import TestFeatureDepthGui
+
 
 # timer runs this class in order to access modal dialog
 class CallableCheckWorkflow:

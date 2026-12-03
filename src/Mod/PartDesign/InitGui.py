@@ -70,6 +70,9 @@ class PartDesignWorkbench(Workbench):
         # multibody split, piece to body, bodies folder, insert into new part (cad-fork G15 slice 2)
         import PartDesignMultibodyGui  # noqa: F401
 
+        # dome, rib and indent commands and panels (cad-fork G15 slice 3b)
+        import PartDesignFeaturesGui  # noqa: F401
+
     def GetClassName(self):
         return "PartDesignGui::Workbench"
 

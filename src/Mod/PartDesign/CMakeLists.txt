@@ -20,11 +20,13 @@ set(PartDesign_MultibodyIcons
     MultibodyIcons/PartDesign_PieceToBody.svg
     MultibodyIcons/PartDesign_BodiesFolder.svg
     MultibodyIcons/PartDesign_InsertIntoNewPart.svg
+    MultibodyIcons/PartDesign_Dome.svg
 )
 
 if(BUILD_GUI)
     list (APPEND PartDesign_Scripts
           PartDesignMultibodyGui.py
+          PartDesignFeaturesGui.py
           InitGui.py
           TestPartDesignGui.py
           TestPartDesignPatternLabelsGui.py
@@ -87,6 +89,7 @@ if(BUILD_GUI)
         PartDesignTests/TestMaterial.py
         PartDesignTests/TestSuppressed.py
         PartDesignTests/TestMultibodyGui.py
+        PartDesignTests/TestFeatureDepthGui.py
     )
 endif(BUILD_GUI)
 

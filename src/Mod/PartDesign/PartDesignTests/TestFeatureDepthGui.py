@@ -1,0 +1,417 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""GUI tests of the dome, rib and indent commands and panels (cad-fork G15 slice 3b).
+
+Run from TestPartDesignGui. Truth is by construction (the slice 3a volumes, closed forms) or a direct call of
+``PartDesignFeatures`` on the same inputs, never the panel's own output.
+"""
+
+import os
+import tempfile
+
+import FreeCAD
+import FreeCADGui
+from PySide import QtWidgets
+
+import PartDesignFeatures as PF
+import PartDesignFeaturesGui as G
+import PartDesignMultibody as MB
+from PartDesignTests.TestFeatureDepth import FeatureCase, TOL, cap_volume
+
+V = FreeCAD.Vector
+COMMANDS = ("PartDesign_Dome",)
+
+
+def pump(n=3):
+    for _ in range(n):
+        QtWidgets.QApplication.processEvents()
+
+
+class TestFeatureDepthGui(FeatureCase):
+    def setUp(self):
+        super().setUp()
+        self.gdoc = FreeCADGui.getDocument(self.doc.Name)
+        FreeCADGui.ActiveDocument = self.gdoc
+        pump()
+
+    def tearDown(self):
+        if G.active_panel is not None:
+            G.active_panel.reject()
+        if FreeCADGui.Control.activeDialog():
+            FreeCADGui.Control.closeDialog()
+        pump()
+        FreeCADGui.Selection.clearSelection()
+        for name in list(FreeCAD.listDocuments()):
+            FreeCAD.closeDocument(name)
+
+    # ---- helpers
+    def activate(self, body):
+        self.gdoc.ActiveView.setActiveObject("pdbody", body)
+        pump()
+
+    def select(self, *items):
+        FreeCADGui.Selection.clearSelection()
+        for item in items:
+            FreeCADGui.Selection.addSelection(self.doc.Name, *item)
+        pump()
+
+    def command(self, name):
+        FreeCADGui.runCommand(name)
+        pump()
+
+    def active(self, name):
+        return FreeCADGui.Command.get(name).isActive()
+
+    def panel(self):
+        self.assertIsNotNone(G.active_panel, "no panel is open")
+        return G.active_panel
+
+    def widget(self, cls, name):
+        w = self.panel().form.findChild(cls, name)
+        self.assertIsNotNone(w, name)
+        return w
+
+    def status(self):
+        return self.widget(QtWidgets.QLabel, "status").text()
+
+    def spin(self, name, value):
+        self.widget(QtWidgets.QDoubleSpinBox, name).setValue(value)
+        pump()
+
+    def tick(self, name, on=True):
+        self.widget(QtWidgets.QCheckBox, name).setChecked(on)
+        pump()
+
+    def text(self, name):
+        return self.widget(QtWidgets.QLineEdit, name).text()
+
+    def face_at(self, feature, z):
+        """The planar face of ``feature`` whose centroid is at height ``z``, as 'FaceN'."""
+        for i, f in enumerate(feature.Shape.Faces, 1):
+            if type(f.Surface).__name__ == "Plane" and abs(f.CenterOfMass.z - z) < 1e-6:
+                return "Face%d" % i
+        self.fail("no face at z=%g" % z)
+
+    def state(self):
+        return (
+            sorted(o.Name for o in self.doc.Objects),
+            {o.Name: o.ViewObject.Visibility for o in self.doc.Objects if getattr(o, "ViewObject", None)},
+            list(self.doc.UndoNames),
+        )
+
+    def dome_body(self, height=3.0, length=5.0, elliptical=False):
+        body, pad = self.cylinder(length=length)
+        self.activate(body)
+        dome = PF.makeDome(body, (pad, self.face_at(pad, length)), height, elliptical)
+        pump()
+        return body, pad, dome
+
+    # ---- commands
+    def test_commands_have_texts_icons_and_no_shortcut(self):
+        texts = {"PartDesign_Dome": "Dome", "PartDesign_Rib": "Rib", "PartDesign_Indent": "Indent"}
+        for name in COMMANDS:
+            info = FreeCADGui.Command.get(name).getInfo()
+            self.assertEqual(info["menuText"], texts[name])
+            self.assertTrue(info["toolTip"] and info["statusTip"], name)
+            self.assertFalse(info.get("shortcut"), name)
+            self.assertFalse(FreeCADGui.getIcon(info["pixmap"]).isNull(), name)
+
+    def test_commands_sit_after_insert_into_new_part(self):
+        FreeCADGui.activateWorkbench("PartDesignWorkbench")
+        pump()
+        mw = FreeCADGui.getMainWindow()
+        names = ["Insert into new part", "Dome"]
+        bars = [t for t in mw.findChildren(QtWidgets.QToolBar) if all(any(a.text() == n for a in t.actions()) for n in names)]
+        self.assertEqual([t.windowTitle() for t in bars], ["Part Design Modeling Features"])
+        self.assertEqual([a.text() for a in bars[0].actions() if a.text() in names], names)
+        found = []
+        for top in mw.menuBar().actions():
+            menu = top.menu()
+            if menu is not None and all(any(a.text() == n for a in menu.actions()) for n in names):
+                found.append((top.text().replace("&", ""), [a.text() for a in menu.actions() if a.text() in names]))
+        self.assertEqual(found, [("Part Design", names)])
+
+    def test_command_activity_rules(self):
+        body, pad = self.cylinder()
+        self.activate(body)
+        self.assertTrue(self.active("PartDesign_Dome"))
+        empty = self.doc.addObject("PartDesign::Body", "Empty")
+        self.activate(empty)
+        self.assertFalse(self.active("PartDesign_Dome"))  # no solid at the tip
+        self.activate(body)
+        other, _ = self.box("Other")
+        self.select((other.Name + "Box", "Face1"))
+        self.assertTrue(self.active("PartDesign_Dome"))  # the selection's body is the target, and it has a solid
+        self.command("PartDesign_Dome")
+        self.assertIsNotNone(G.active_panel)
+        for name in COMMANDS:
+            self.assertFalse(self.active(name), name)  # a task dialog is open
+
+    # ---- dome
+    def test_dome_from_a_selected_face(self):
+        body, pad = self.cylinder()
+        self.activate(body)
+        n0, tip0 = len(self.doc.Objects), body.Tip
+        self.select((pad.Name, self.face_at(pad, 5)))
+        self.command("PartDesign_Dome")
+        p = self.panel()
+        self.assertIsNotNone(p.feature)
+        self.assertEqual(self.text("face"), "BodyPad:Face3")
+        self.assertAlmostEqual(self.widget(QtWidgets.QDoubleSpinBox, "height").value(), 5.0)  # half the radius
+        self.assertEqual(self.status(), "")
+        self.spin("height", 3)
+        self.assertTrue(p.accept())
+        pump(5)
+        self.assertIsNone(G.active_panel)
+        self.assertFalse(FreeCADGui.Control.activeDialog())
+        self.assertAlmostEqual(body.Shape.Volume, 2056.172392, delta=TOL)
+        direct = cap_volume(10, 3) + pad.Shape.Volume
+        self.assertAlmostEqual(body.Shape.Volume, direct, delta=1e-9 * direct)
+        self.assertEqual(self.doc.UndoNames[0], "Dome")
+        self.assertFalse(pad.ViewObject.Visibility)
+        self.assertTrue(body.Tip.ViewObject.Visibility)
+        self.assertIsInstance(body.Tip.ViewObject.Proxy, PF.ViewProviderDome)
+        self.doc.undo()
+        self.assertEqual(len(self.doc.Objects), n0)
+        self.assertEqual(body.Tip, tip0)
+
+    def test_dome_picked_after_the_panel_opens_and_elliptical(self):
+        body, pad = self.cylinder()
+        self.activate(body)
+        self.command("PartDesign_Dome")
+        p = self.panel()
+        self.assertIsNone(p.feature)
+        self.assertIn("select a circular planar face", self.status())
+        self.assertFalse(p.accept())
+        self.assertIsNotNone(G.active_panel)
+        self.select((pad.Name, self.face_at(pad, 5)))
+        self.assertIsNotNone(p.feature)
+        self.tick("elliptical")
+        self.spin("height", 10)
+        self.assertEqual(self.status(), "")
+        self.assertTrue(p.accept())
+        pump(5)
+        self.assertAlmostEqual(body.Shape.Volume, 3665.191429, delta=TOL)
+        self.assertEqual(self.doc.UndoNames[0], "Dome")
+
+    def test_dome_reverse_in_a_creation_panel_makes_a_dent(self):
+        body, pad = self.cylinder(length=15)
+        self.activate(body)
+        self.select((pad.Name, self.face_at(pad, 15)))
+        self.command("PartDesign_Dome")
+        self.spin("height", 3)
+        self.tick("reverse")
+        p = self.panel()
+        self.assertEqual(p.feature.TypeId, "PartDesign::FeatureSubtractivePython")
+        self.assertEqual(p.feature.Label, "Dome")
+        self.assertTrue(p.accept())
+        pump(5)
+        self.assertAlmostEqual(body.Shape.Volume, 4227.012915, delta=TOL)
+        self.assertEqual(self.doc.UndoNames[0], "Dome")
+        self.assertEqual(len([o for o in self.doc.Objects if o.Name.startswith("Dome")]), 1)
+
+    def test_dome_refusals_keep_the_panel_open(self):
+        body, pad = self.cylinder()
+        self.activate(body)
+        self.select((pad.Name, self.face_at(pad, 5)))
+        self.command("PartDesign_Dome")
+        n = len(self.doc.Objects)
+        self.spin("height", 0)
+        self.assertIn("dome height must be positive", self.status())
+        self.assertFalse(self.panel().accept())
+        self.assertIsNotNone(G.active_panel)
+        self.spin("height", 12)
+        self.assertIn("exceeds the face radius", self.status())
+        self.assertFalse(self.panel().accept())
+        self.assertEqual(len(self.doc.Objects), n)
+        self.panel().reject()
+        pump(5)
+        self.select((pad.Name, "Face1"))  # the side face
+        self.command("PartDesign_Dome")
+        self.assertIn("the face is not planar", self.status())
+        self.panel().reject()
+        pump(5)
+        tbody, box = self.box("Slab")
+        self.activate(tbody)
+        self.select((box.Name, self.face_at(box, 10)))
+        self.command("PartDesign_Dome")
+        self.assertIn("the face is not a single circle", self.status())
+        self.assertFalse(self.panel().accept())
+
+    def test_dome_gate_refuses_the_dome_later_features_and_other_bodies(self):
+        body, pad, dome = self.dome_body()
+        later = body.newObject("PartDesign::AdditiveBox", "Later")
+        later.Length, later.Width, later.Height = 2, 2, 2
+        later.Placement = FreeCAD.Placement(V(30, 30, 0), FreeCAD.Rotation())
+        other, obox = self.box("Other")
+        self.doc.recompute()
+        body.Tip = dome  # the later box stays in the group, after the dome
+        self.doc.recompute()
+        self.gdoc.setEdit(dome)
+        pump()
+        p = self.panel()
+        self.assertEqual(self.text("face"), "BodyPad:Face3")
+        before = tuple(dome.Face[1])
+        for item in ((dome.Name, "Face1"), (later.Name, "Face1"), (obox.Name, "Face1"), (pad.Name, "Edge1")):
+            self.select(item)
+            self.assertEqual(self.text("face"), "BodyPad:Face3", item)
+            self.assertEqual(tuple(dome.Face[1]), before, item)
+        self.select((pad.Name, "Face2"))  # the bottom face: before the dome, admitted
+        self.assertEqual(self.text("face"), "BodyPad:Face2")
+        p.reject()
+        pump(5)
+        self.assertEqual(tuple(dome.Face[1]), before)
+
+    def test_cancel_restores_objects_tip_visibility_and_modified_flag(self):
+        body, pad = self.cylinder()
+        self.activate(body)
+        for modified in (True, False):
+            self.gdoc.Modified = modified
+            before, tip = self.state(), body.Tip
+            self.select((pad.Name, self.face_at(pad, 5)))
+            self.command("PartDesign_Dome")
+            self.spin("height", 2)
+            self.assertNotEqual(self.state(), before)
+            self.panel().reject()
+            pump(5)
+            self.assertIsNone(G.active_panel)
+            self.assertEqual(self.state(), before)
+            self.assertEqual(body.Tip, tip)
+            self.assertEqual(self.gdoc.Modified, modified)
+            self.assertTrue(pad.ViewObject.Visibility)
+
+    def test_reverse_flip_repairs_a_fillet_and_a_sketch_support(self):
+        body, pad, dome = self.dome_body()
+        edge = [i for i, e in enumerate(dome.Shape.Edges, 1) if abs(e.CenterOfMass.z) < 1e-6 and e.Length > 60][0]
+        fillet = body.newObject("PartDesign::Fillet", "Fillet")
+        fillet.Base = (dome, ["Edge%d" % edge])
+        fillet.Radius = 1
+        self.doc.recompute()
+        sk = body.newObject("Sketcher::SketchObject", "OnBottom")
+        sk.AttachmentSupport = [(dome, self.face_at(dome, 0))]
+        sk.MapMode = "FlatFace"
+        self.doc.recompute()
+        removed = dome.Shape.Volume - fillet.Shape.Volume
+        centre = fillet.Base[0].Shape.getElement(fillet.Base[1][0]).CenterOfMass
+        place = sk.Placement
+        self.assertNotIn("Invalid", fillet.State)
+        names = sorted(o.Name for o in self.doc.Objects)
+        self.gdoc.setEdit(dome)
+        pump()
+        self.tick("reverse")
+        p = self.panel()
+        self.assertEqual(self.status(), "")
+        self.assertEqual(p.feature.TypeId, "PartDesign::FeatureSubtractivePython")
+        self.assertTrue(p.accept())
+        pump(5)
+        new = self.doc.getObject(p.feature.Name)
+        self.assertEqual(new.Label, "Dome")
+        self.assertEqual(body.Tip, fillet)
+        self.assertEqual(list(body.Group).index(new), list(body.Group).index(pad) + 1)
+        self.assertAlmostEqual(new.Shape.Volume, 1570.796327 - 485.376065, delta=TOL)
+        self.assertNotIn("Invalid", fillet.State, fillet.getStatusString())
+        self.assertAlmostEqual(new.Shape.Volume - fillet.Shape.Volume, removed, delta=TOL)
+        self.assertLess((fillet.Base[0].Shape.getElement(fillet.Base[1][0]).CenterOfMass - centre).Length, 1e-9)
+        self.assertLess((sk.Placement.Base - place.Base).Length, 1e-9)
+        self.assertLess(abs(sk.Placement.Rotation.Angle - place.Rotation.Angle), 1e-9)
+        self.assertEqual(self.doc.UndoNames[0], "Edit dome")
+        self.doc.undo()
+        old = self.doc.getObject("Dome")
+        self.assertEqual(old.TypeId, "PartDesign::FeatureAdditivePython")
+        self.assertEqual(sorted(o.Name for o in self.doc.Objects), names)
+        self.doc.recompute()
+        self.assertNotIn("Invalid", fillet.State)
+        self.assertAlmostEqual(old.Shape.Volume - fillet.Shape.Volume, removed, delta=TOL)
+        self.assertEqual(sk.AttachmentSupport[0][0], old)
+
+    def test_reverse_flip_refuses_a_reference_without_a_unique_match(self):
+        body, pad, dome = self.dome_body()
+        cap = [i for i, f in enumerate(dome.Shape.Faces, 1) if type(f.Surface).__name__ == "Sphere"][0]
+        binder = body.newObject("PartDesign::ShapeBinder", "CapBinder")
+        binder.Support = [(dome, "Face%d" % cap)]
+        self.doc.recompute()
+        self.gdoc.setEdit(dome)
+        pump()
+        self.tick("reverse")
+        p = self.panel()
+        self.assertTrue(self.status().startswith("cannot flip: CapBinder"), self.status())
+        self.assertFalse(self.widget(QtWidgets.QCheckBox, "reverse").isChecked())
+        self.assertEqual(p.feature.TypeId, "PartDesign::FeatureAdditivePython")
+        self.assertEqual(p.feature.Label, "Dome")
+        self.assertEqual(binder.Support[0][0], p.feature)
+        self.assertAlmostEqual(p.feature.Shape.Volume, 1570.796327 + cap_volume(10, 3), delta=TOL)
+
+    def test_dome_edit_mode_ok_then_cancel(self):
+        body, pad, dome = self.dome_body()
+        self.assertIsInstance(dome.ViewObject.Proxy, PF.ViewProviderDome)
+        dome.ViewObject.doubleClicked()
+        pump()
+        p = self.panel()
+        self.assertIs(p.feature, dome)
+        self.assertEqual(self.text("face"), "BodyPad:Face3")
+        self.assertAlmostEqual(self.widget(QtWidgets.QDoubleSpinBox, "height").value(), 3.0)
+        self.spin("height", 8)
+        self.assertTrue(p.accept())
+        pump(5)
+        self.assertEqual(self.doc.UndoNames[0], "Edit dome")
+        self.assertAlmostEqual(body.Shape.Volume, 1570.796327 + cap_volume(10, 8), delta=TOL)
+        self.assertIsNone(self.gdoc.getInEdit())
+        self.gdoc.setEdit(dome)
+        pump()
+        self.spin("height", 4)
+        self.panel().reject()
+        pump(5)
+        self.assertAlmostEqual(dome.Height.Value, 8.0)
+        self.assertAlmostEqual(body.Shape.Volume, 1570.796327 + cap_volume(10, 8), delta=TOL)
+        self.assertIsNone(self.gdoc.getInEdit())
+
+    # ---- rib
+    def rib_case(self):
+        rbody = self.pocketed()
+        self.activate(rbody)
+        return rbody, self.sketch_y12(rbody)
+
+    # ---- indent
+    def indent_case(self):
+        target, tool = self.two_boxes()
+        self.activate(target)
+        return target, tool
+
+    # ---- document and persistence
+    def test_closing_the_document_closes_the_panel(self):
+        body, pad = self.cylinder()
+        self.activate(body)
+        self.select((pad.Name, self.face_at(pad, 5)))
+        self.command("PartDesign_Dome")
+        self.assertIsNotNone(G.active_panel)
+        FreeCAD.closeDocument(self.doc.Name)
+        pump(5)
+        self.assertIsNone(G.active_panel)
+        self.assertFalse(FreeCADGui.Control.activeDialog())
+
+    def test_save_and_reopen_restores_the_view_providers(self):
+        dbody, pad, dome = self.dome_body()
+        volumes = {o.Name: o.Shape.Volume for o in (dome,)}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "features.FCStd")
+            self.doc.saveAs(path)
+            FreeCAD.closeDocument(self.doc.Name)
+            doc = FreeCAD.openDocument(path)
+            self.doc = doc
+            self.gdoc = FreeCADGui.getDocument(doc.Name)
+            FreeCADGui.ActiveDocument = self.gdoc
+            pump()
+            for name, cls in (("Dome", PF.ViewProviderDome),):
+                fp = doc.getObject(name)
+                self.assertIsInstance(fp.ViewObject.Proxy, cls, name)
+                self.assertTrue(os.path.isfile(fp.ViewObject.Proxy.getIcon()), name)
+            doc.recompute()
+            for o in doc.Objects:
+                self.assertNotIn("Invalid", o.State, o.Name)
+            for name, vol in volumes.items():
+                self.assertAlmostEqual(doc.getObject(name).Shape.Volume, vol, delta=1e-12 * vol)
+            doc.getObject("Dome").ViewObject.doubleClicked()
+            pump()
+            self.assertIsInstance(self.panel(), G.DomePanel)
+            self.panel().reject()
+            pump(5)
+            self.assertIsNone(self.gdoc.getInEdit())

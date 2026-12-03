@@ -538,6 +538,7 @@
 {"menu": "Create Datum", "name": "PartDesign_CompSketches", "tip": "Creates a datum object or local coordinate system", "wb": "PartDesignWorkbench"},
 {"menu": "Local Coordinate System", "name": "PartDesign_CoordinateSystem", "tip": "Creates a new local coordinate system", "wb": "PartDesignWorkbench"},
 {"menu": "Defeaturing", "name": "PartDesign_Defeaturing", "tip": "Removes selected faces from a solid", "wb": "PartDesignWorkbench"},
+{"menu": "Dome", "name": "PartDesign_Dome", "tip": "Raise a spherical or elliptical dome on a circular planar face, or press it in as a dent with Reverse", "wb": "PartDesignWorkbench"},
 {"menu": "Draft", "name": "PartDesign_Draft", "tip": "Applies a draft to the selected faces", "wb": "PartDesignWorkbench"},
 {"menu": "Duplicate Object", "name": "PartDesign_DuplicateSelection", "tip": "Duplicates the selected object and adds it to the active body", "wb": "PartDesignWorkbench"},
 {"menu": "Fillet", "name": "PartDesign_Fillet", "tip": "Applies a fillet to the selected edges or faces", "wb": "PartDesignWorkbench"},

@@ -1,0 +1,869 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""Dome, rib and indent commands and task panels for PartDesign (cad-fork G15 slice 3b).
+
+Three commands (registered when this module is imported, placed after ``PartDesign_InsertIntoNewPart`` by a
+workbench manipulator, no C++): ``PartDesign_Dome``, ``PartDesign_Rib`` and ``PartDesign_Indent``. Each opens a
+task panel on the target body; double-clicking a feature made by ``PartDesignFeatures`` opens the same panel in
+edit mode (the view providers there call ``edit_feature``).
+
+A panel is one undo transaction (``Dome``, ``Rib``, ``Indent``; ``Edit dome``, ``Edit rib``, ``Edit indent``).
+The feature is made by ``makeDome``, ``makeRib`` or ``makeIndent`` once the panel holds its reference (the face,
+the sketch or the tool body), and every later change or pick writes the property, recomputes the document and
+shows the feature's message in the status line. OK with an invalid feature is refused; Cancel aborts the
+transaction and restores the modified flag and every visibility. While a panel is open a selection gate admits
+only the references the panel can use. Dome's ``reverse`` recreates the feature as the other type in place and
+repairs the references to its elements by geometry. Test seams: ``active_panel`` is the open panel (None
+otherwise) with ``.form``, ``.feature``, ``.accept()`` and ``.reject()``.
+
+Public sources (no software read): generic dome, rib and indent practice from public CAD documentation;
+FreeCAD's own Python task panel, selection gate and workbench manipulator code
+(``Gui.Control.showDialog``, ``Gui.Selection.addSelectionGate``, ``Gui.addWorkbenchManipulator``) and the Qt
+documentation.
+"""
+
+import re
+
+import FreeCAD
+import FreeCADGui as Gui
+from PySide import QtCore, QtWidgets
+
+import PartDesignFeatures as PF
+import PartDesignMultibody as MB
+import PartDesignMultibodyGui as MG
+
+active_panel = None
+
+TOL_MATCH = 1.0e-6
+SPIN_RANGE = 1000.0
+
+_ELEMENT = re.compile(r"^(Face|Edge|Vertex)\d+$")
+
+
+def _tr(text):
+    return QtCore.QCoreApplication.translate("PartDesign_Features", text)
+
+
+# ----------------------------------------------------------------------------------------------
+# Selection helpers
+# ----------------------------------------------------------------------------------------------
+
+
+def _split_sub(sub):
+    """(path, element) of a sub-name: the element is its last segment when that names a face, edge or vertex."""
+    sub = sub or ""
+    last = sub.rsplit(".", 1)[-1] if sub else ""
+    if _ELEMENT.match(last):
+        return sub[: len(sub) - len(last)], last
+    return sub, ""
+
+
+def _resolve(obj, sub):
+    """(object, element) of a pick: the object the sub-name leads to (``obj`` itself when it has no path)."""
+    path, elem = _split_sub(sub)
+    target = obj
+    if path:
+        try:
+            chain = obj.getSubObjectList(path)
+            target = chain[-1] if chain else None
+        except Exception:
+            target = None
+    return target, elem
+
+
+def _owner_body(obj):
+    """The body that is ``obj`` or holds it, else None."""
+    if obj is None:
+        return None
+    if obj.isDerivedFrom("PartDesign::Body"):
+        return obj
+    return MB._body_of(obj)
+
+
+def _active_body():
+    try:
+        return Gui.ActiveDocument.ActiveView.getActiveObject("pdbody")
+    except Exception:
+        return None
+
+
+def _selected_body():
+    for s in MG._selection():
+        body = MG._containing_body(s.Object)
+        if body is not None:
+            return body
+    return None
+
+
+def _snapshot_visibility(doc):
+    out = {}
+    for o in doc.Objects:
+        vo = getattr(o, "ViewObject", None)
+        if vo is not None and hasattr(vo, "Visibility"):
+            out[o.Name] = vo.Visibility
+    return out
+
+
+def _set_visible(obj, on):
+    vo = getattr(obj, "ViewObject", None) if obj is not None else None
+    if vo is not None and vo.Visibility != on:
+        vo.Visibility = on
+
+
+# ----------------------------------------------------------------------------------------------
+# Panel plumbing
+# ----------------------------------------------------------------------------------------------
+
+
+class _Relay(QtCore.QObject):
+    """Receiver of a widget's change signal (a real QObject slot, as in the Surface panels)."""
+
+    def __init__(self, callback, parent):
+        super().__init__(parent)
+        self._callback = callback
+
+    @QtCore.Slot(float)
+    def on_float(self, value):
+        self._callback()
+
+    @QtCore.Slot(int)
+    def on_int(self, value):
+        self._callback()
+
+    @QtCore.Slot(bool)
+    def on_bool(self, value):
+        self._callback()
+
+
+class _Gate:
+    def __init__(self, panel):
+        self.panel = panel
+        self.notAllowedReason = panel.gate_reason
+
+    def allow(self, doc, obj, sub):
+        try:
+            if obj is None or isinstance(obj, str):
+                return False
+            return bool(self.panel.admits(obj, sub))
+        except Exception:
+            return False
+
+
+class _Observer:
+    def __init__(self, panel):
+        self.panel = panel
+
+    def addSelection(self, doc, obj, sub, pnt):
+        self.panel.picked()
+
+    def setSelection(self, doc):
+        self.panel.picked()
+
+
+class _Panel:
+    """Base of the three panels: transaction, gate, status, OK and Cancel."""
+
+    title = ""  # "Dome": the transaction of a creation panel; "Edit dome" is derived
+    ask = ""  # the status line before the first pick
+    gate_reason = ""
+    types = ()  # TypeIds of the feature this panel edits
+
+    def __init__(self, body, feature=None):
+        global active_panel
+        self.body = body
+        self.doc = body.Document
+        self.docname = self.doc.Name
+        self.gdoc = Gui.getDocument(self.doc.Name)
+        self.edit = feature is not None
+        self.feature = feature
+        self.done = False
+        self.valid = False
+        self.message = ""
+        self.ref = None  # what the first pick chose; panels define its form
+        self._ref_dirty = False
+        self._busy = True
+        self._relays = []
+        self._pending_clear = False
+        self._gate = None
+        self._observer = None
+        self.modified0 = self.gdoc.Modified
+        self.visibility0 = _snapshot_visibility(self.doc)
+
+        self._build_form()
+        self.doc.openTransaction("Edit " + self.title.lower() if self.edit else self.title)
+        try:
+            if self.edit:
+                self._load_feature()
+            else:
+                self._take_selection()
+            active_panel = self
+            self._register()
+        except Exception:
+            self._abort()
+            self._unregister()
+            if active_panel is self:
+                active_panel = None
+            raise
+        self._busy = False
+        self.refresh()
+
+    # ---- form helpers
+    def _begin_form(self):
+        form = QtWidgets.QWidget()
+        form.setObjectName("PartDesign_%sPanel" % self.title)
+        form.setWindowTitle(_tr("Edit " + self.title.lower()) if self.edit else _tr(self.title))
+        self.form = form
+        self.layout = QtWidgets.QFormLayout(form)
+        return form
+
+    def _end_form(self):
+        self.status = QtWidgets.QLabel(self.form)
+        self.status.setObjectName("status")
+        self.status.setAccessibleName(_tr("Status"))
+        self.status.setWordWrap(True)
+        self.layout.addRow(self.status)
+
+    def _reference_field(self, name, label, tip):
+        edit = QtWidgets.QLineEdit(self.form)
+        edit.setObjectName(name)
+        edit.setReadOnly(True)
+        edit.setAccessibleName(_tr(label))
+        edit.setToolTip(_tr(tip))
+        self._add_row(label, edit)
+        return edit
+
+    def _spin(self, name, label, tip, value, suffix=" mm"):
+        spin = QtWidgets.QDoubleSpinBox(self.form)
+        spin.setObjectName(name)
+        spin.setDecimals(3)
+        spin.setRange(-SPIN_RANGE, SPIN_RANGE)
+        spin.setSuffix(suffix)
+        spin.setValue(value)
+        spin.setAccessibleName(_tr(label))
+        spin.setToolTip(_tr(tip))
+        spin.setKeyboardTracking(False)
+        relay = _Relay(self._changed, spin)
+        spin.valueChanged.connect(relay.on_float)
+        self._relays.append(relay)
+        self._add_row(label, spin)
+        return spin
+
+    def _combo(self, name, label, tip, items):
+        combo = QtWidgets.QComboBox(self.form)
+        combo.setObjectName(name)
+        combo.addItems(items)
+        combo.setAccessibleName(_tr(label))
+        combo.setToolTip(_tr(tip))
+        relay = _Relay(self._changed, combo)
+        combo.currentIndexChanged.connect(relay.on_int)
+        self._relays.append(relay)
+        self._add_row(label, combo)
+        return combo
+
+    def _check(self, name, label, tip, checked=False, callback=None):
+        box = QtWidgets.QCheckBox(_tr(label), self.form)
+        box.setObjectName(name)
+        box.setChecked(checked)
+        box.setAccessibleName(_tr(label))
+        box.setToolTip(_tr(tip))
+        relay = _Relay(callback or self._changed, box)
+        box.toggled.connect(relay.on_bool)
+        self._relays.append(relay)
+        self.layout.addRow(box)
+        return box
+
+    def _add_row(self, label, widget):
+        lab = QtWidgets.QLabel(_tr(label), self.form)
+        lab.setBuddy(widget)
+        self.layout.addRow(lab, widget)
+
+    @staticmethod
+    def _quiet(widget, setter, value):
+        widget.blockSignals(True)
+        try:
+            setter(value)
+        finally:
+            widget.blockSignals(False)
+
+    # ---- selection gate and picks
+    def _register(self):
+        self._gate = _Gate(self)
+        self._observer = _Observer(self)
+        Gui.Selection.addSelectionGate(self._gate, 1)
+        Gui.Selection.addObserver(self._observer, 1)
+
+    def _unregister(self):
+        try:
+            Gui.Selection.removeSelectionGate()
+        except Exception:
+            pass
+        if self._observer is not None:
+            try:
+                Gui.Selection.removeObserver(self._observer)
+            except Exception:
+                pass
+        self._gate = self._observer = None
+
+    def _group_limit(self):
+        """Index in the body's group below which a feature counts as coming before the edited one."""
+        grp = list(self.body.Group)
+        if self.feature is not None and self.feature in grp:
+            return grp.index(self.feature)
+        tip = self.body.Tip
+        return grp.index(tip) + 1 if tip in grp else len(grp)
+
+    def _before(self, obj):
+        grp = list(self.body.Group)
+        return obj in grp and grp.index(obj) < self._group_limit()
+
+    def _picks(self):
+        """The admitted (object, sub) pairs of the current selection, in order."""
+        out = []
+        for s in MG._selection():
+            for sub in list(s.SubElementNames) or [""]:
+                try:
+                    if self.admits(s.Object, sub):
+                        out.append((s.Object, sub))
+                except Exception:
+                    pass
+        return out
+
+    def _take_selection(self):
+        for obj, sub in self._picks():
+            if self.take(obj, sub):
+                break
+
+    def picked(self):
+        if self.done or self._busy:
+            return
+        changed = False
+        for obj, sub in self._picks():
+            changed = self.take(obj, sub) or changed
+        if changed:
+            self.refresh()
+            if not self._pending_clear:
+                self._pending_clear = True
+                QtCore.QTimer.singleShot(0, self._clear_selection)
+
+    def _clear_selection(self):
+        self._pending_clear = False
+        if not self.done:
+            Gui.Selection.clearSelection()
+
+    # ---- state
+    def _changed(self):
+        if self._busy or self.done:
+            return
+        self.refresh()
+
+    def _feature_message(self):
+        fp = self.feature
+        if fp is None:
+            return ""
+        if "Invalid" in fp.State:
+            return fp.getStatusString() or _tr("The feature did not recompute")
+        return ""
+
+    def _set(self, name, value):
+        """Write a property; return an error message or ""."""
+        fp = self.feature
+        try:
+            current = getattr(fp, name)
+            current = getattr(current, "Value", current)
+            try:
+                same = bool(current == value)
+            except Exception:
+                same = False
+            if not same:
+                setattr(fp, name, value)
+        except Exception as e:
+            return str(e)
+        return ""
+
+    def refresh(self, override=None):
+        """Create or update the feature from the widgets, recompute and show the status."""
+        if self.done:
+            return
+        self._busy = True
+        try:
+            if self.ref is None and self.feature is None:
+                message = _tr(self.ask)
+                ok = False
+            else:
+                message = self._sync()
+                ok = self.feature is not None and not message
+            self._show_fields()
+            self.valid = ok
+            self.message = message
+            self.say(override if override is not None else message)
+        finally:
+            self._busy = False
+
+    def say(self, text):
+        self.status.setText(text or "")
+
+    # ---- task panel protocol
+    def getStandardButtons(self):
+        return QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+
+    def isAllowedAlterDocument(self):
+        return True
+
+    def accept(self):
+        if self.done:
+            return True
+        if self.feature is None:
+            self.say(_tr(self.ask))
+            return False
+        if not self.valid or "Invalid" in self.feature.State:
+            self.say(self.message or self._feature_message() or _tr(self.ask))
+            return False
+        try:
+            self._settle_visibility()
+        except Exception as e:
+            FreeCAD.Console.PrintError("%s: %s\n" % (self.title, e))
+        self.doc.commitTransaction()
+        self._finish()
+        return True
+
+    def reject(self):
+        if self.done:
+            return True
+        self._abort()
+        self._finish()
+        return True
+
+    def _abort(self):
+        try:
+            self.doc.abortTransaction()
+        except Exception:
+            pass
+        try:
+            self.doc.recompute()
+        except Exception:
+            pass
+        for name, vis in self.visibility0.items():
+            _set_visible(self.doc.getObject(name), vis)
+        try:
+            self.gdoc.Modified = self.modified0
+        except Exception:
+            pass
+
+    def _finish(self):
+        global active_panel
+        self.done = True
+        self._unregister()
+        if active_panel is self:
+            active_panel = None
+        try:
+            self.gdoc.resetEdit()
+        except Exception:
+            pass
+        QtCore.QTimer.singleShot(0, self._close_dialog)
+
+    def abandon(self):
+        """The document is gone: nothing to abort or restore, only the gate, the observer and the dialog."""
+        global active_panel
+        if self.done:
+            return
+        self.done = True
+        self._unregister()
+        if active_panel is self:
+            active_panel = None
+        QtCore.QTimer.singleShot(0, self._close_dialog)
+
+    def _close_dialog(self):
+        # a direct call of accept() or reject() leaves the dialog on screen; the framework removes it first
+        if active_panel is None and Gui.Control.activeDialog():
+            try:
+                Gui.Control.closeDialog()
+            except Exception:
+                pass
+
+    # ---- hooks of the three panels
+    def _build_form(self):
+        raise NotImplementedError
+
+    def _load_feature(self):
+        raise NotImplementedError
+
+    def admits(self, obj, sub):
+        raise NotImplementedError
+
+    def take(self, obj, sub):
+        raise NotImplementedError
+
+    def _sync(self):
+        raise NotImplementedError
+
+    def _show_fields(self):
+        raise NotImplementedError
+
+    def _settle_visibility(self):
+        pass
+
+
+# ----------------------------------------------------------------------------------------------
+# Dome panel
+# ----------------------------------------------------------------------------------------------
+
+
+class _FlipRefused(Exception):
+    pass
+
+
+class DomePanel(_Panel):
+    title = "Dome"
+    ask = "select a circular planar face"
+    gate_reason = "Pick a face of a feature of this body that comes before the dome"
+    types = ("PartDesign::FeatureAdditivePython", "PartDesign::FeatureSubtractivePython")
+
+    def _build_form(self):
+        self._begin_form()
+        self.w_face = self._reference_field("face", "Face", "The circular planar face the dome stands on; pick it in the 3D view or the tree")
+        self.w_height = self._spin("height", "Height", "Height of the dome above the face (depth of the dent)", 1.0)
+        self.w_elliptical = self._check("elliptical", "Elliptical", "A half ellipsoid of revolution instead of a spherical cap")
+        self.w_reverse = self._check("reverse", "Reverse", "A dent into the solid instead of a dome", callback=self._reverse_changed)
+        self._height_touched = False
+        self._default_height = 1.0
+        self._end_form()
+
+    def _changed(self):
+        if self._busy or self.done:
+            return
+        if self.w_height.value() != self._default_height:
+            self._height_touched = True
+        self.refresh()
+
+    def _load_feature(self):
+        fp = self.feature
+        link = fp.Face
+        if link and link[0] is not None and link[1]:
+            self.ref = (link[0], link[1][0])
+        self._height_touched = True
+        self._quiet(self.w_height, self.w_height.setValue, fp.Height.Value)
+        self._quiet(self.w_elliptical, self.w_elliptical.setChecked, bool(fp.Elliptical))
+        self._quiet(self.w_reverse, self.w_reverse.setChecked, bool(fp.Reverse))
+
+    # ---- picks
+    def admits(self, obj, sub):
+        target, elem = _resolve(obj, sub)
+        if target is None or not elem.startswith("Face"):
+            return False
+        if not target.isDerivedFrom("PartDesign::Feature") or MB._body_of(target) != self.body:
+            return False
+        return self._before(target)
+
+    def take(self, obj, sub):
+        target, elem = _resolve(obj, sub)
+        if self.ref == (target, elem):
+            return False
+        self.ref = (target, elem)
+        self._ref_dirty = True
+        if not self._height_touched and self.feature is None:
+            try:
+                radius = PF._circle_of(target.Shape.getElement(elem)).Radius
+                self._default_height = radius / 2.0
+                self._quiet(self.w_height, self.w_height.setValue, self._default_height)
+            except Exception:
+                pass
+        return True
+
+    # ---- state
+    def _values(self):
+        return self.w_height.value(), self.w_elliptical.isChecked(), self.w_reverse.isChecked()
+
+    def _sync(self):
+        height, elliptical, reverse = self._values()
+        fp = self.feature
+        if fp is None:
+            try:
+                fp = PF.makeDome(self.body, self.ref, height, elliptical, reverse)
+            except ValueError as e:
+                return str(e)
+            self.feature = fp
+            self._ref_dirty = False
+            return self._feature_message()
+        errors = []
+        if self._ref_dirty:
+            errors.append(self._set("Face", (self.ref[0], [self.ref[1]])))
+            self._ref_dirty = False
+        errors.append(self._set("Height", height))
+        errors.append(self._set("Elliptical", elliptical))
+        self.doc.recompute()
+        return next((e for e in errors if e), "") or self._feature_message()
+
+    def _show_fields(self):
+        if self.ref is not None:
+            self.w_face.setText("%s:%s" % (self.ref[0].Label, self.ref[1]))
+        else:
+            self.w_face.setText("")
+
+    # ---- reverse: recreate the feature as the other type and repair the references to its elements
+    def _reverse_changed(self):
+        if self._busy or self.done:
+            return
+        want = self.w_reverse.isChecked()
+        if self.feature is None or bool(self.feature.Reverse) == want:
+            self.refresh()
+            return
+        self._busy = True
+        try:
+            self._height_and_flags_to_feature()
+            try:
+                self._flip(want)
+                note = None
+            except _FlipRefused as e:
+                note = str(e)
+            except Exception as e:  # keep the panel usable: the transaction is still open
+                FreeCAD.Console.PrintError("Dome: could not flip: %s\n" % e)
+                note = "cannot flip: %s" % e
+        finally:
+            self._busy = False
+        if note is not None:
+            self._quiet(self.w_reverse, self.w_reverse.setChecked, bool(self.feature.Reverse))
+        self.refresh(override=note)
+
+    def _height_and_flags_to_feature(self):
+        height, elliptical, _ = self._values()
+        self._set("Height", height)
+        self._set("Elliptical", elliptical)
+
+    @staticmethod
+    def _measure(el):
+        """(kind, geometry type, centre, size) of a face, edge or vertex; None for a degenerate edge."""
+        try:
+            if el.ShapeType == "Face":
+                return ("Face", type(el.Surface).__name__, el.CenterOfMass, el.Area)
+            if el.ShapeType == "Edge":
+                return ("Edge", type(el.Curve).__name__, el.CenterOfMass, el.Length)
+            return ("Vertex", "", el.Point, 0.0)
+        except Exception:  # a degenerate edge (the pole of a sphere) has no curve
+            return None
+
+    @classmethod
+    def _fingerprint(cls, shape, sub):
+        if not _ELEMENT.match(sub or ""):
+            return None
+        return cls._measure(shape.getElement(sub))
+
+    @classmethod
+    def _match(cls, shape, fp):
+        kind, typ, centre, size = fp
+        pool = {"Face": shape.Faces, "Edge": shape.Edges, "Vertex": shape.Vertexes}[kind]
+        hits = []
+        for i, el in enumerate(pool, 1):
+            m = cls._measure(el)
+            if m is None:
+                continue
+            _, t, c, s = m
+            if t == typ and (c - centre).Length <= TOL_MATCH and abs(s - size) <= TOL_MATCH * max(size, 1.0):
+                hits.append("%s%d" % (kind, i))
+        return hits[0] if len(hits) == 1 else None
+
+    def _gather_refs(self, old):
+        """Every link of another object into an element of ``old``, with the geometry of the element."""
+        refs = []
+        for obj in old.InList:
+            if obj == self.body:
+                continue
+            for prop in obj.PropertiesList:
+                typ = obj.getTypeIdOfProperty(prop)
+                if not typ.startswith("App::PropertyLinkSub"):
+                    continue
+                value = getattr(obj, prop)
+                multi = typ.startswith("App::PropertyLinkSubList")
+                items = list(value) if multi and value else ([value] if value else [])
+                entries, hit = [], False
+                for target, subs in items:
+                    subs = [subs] if isinstance(subs, str) else list(subs)
+                    if target != old:
+                        entries.append((target, subs, None))
+                        continue
+                    hit = True
+                    prints = []
+                    for sub in subs:
+                        if sub == "":
+                            prints.append(None)
+                            continue
+                        try:
+                            fp = self._fingerprint(old.Shape, sub)
+                        except Exception:
+                            fp = None
+                        if fp is None:
+                            raise _FlipRefused("cannot flip: %s" % obj.Label)
+                        prints.append(fp)
+                    entries.append((target, subs, prints))
+                if hit:
+                    refs.append((obj, prop, multi, entries))
+        return refs
+
+    def _rebuild(self, reverse, refs):
+        """Replace the feature by one of the other type in the same place; return the first object whose
+        reference has no unique match on the new shape, else None."""
+        old, body, doc = self.feature, self.body, self.doc
+        label, prev, tip0 = old.Label, old.BaseFeature, body.Tip
+        tip_was_old = tip0 == old
+        face = old.Face
+        height, elliptical = old.Height.Value, bool(old.Elliptical)
+        vis_old = getattr(old, "ViewObject", None) is not None and old.ViewObject.Visibility
+        vis_prev = prev.ViewObject.Visibility if prev is not None and getattr(prev, "ViewObject", None) else None
+        body.removeObject(old)
+        doc.removeObject(old.Name)
+        body.Tip = prev
+        new = PF.makeDome(body, (face[0], list(face[1])), height, elliptical, reverse)
+        new.Label = label
+        self.feature = new
+        bad = None
+        for obj, prop, multi, entries in refs:
+            value = []
+            for target, subs, prints in entries:
+                if prints is None:
+                    value.append((target, subs))
+                    continue
+                names = []
+                for sub, fp in zip(subs, prints):
+                    if fp is None:
+                        names.append(sub)
+                        continue
+                    name = None if new.Shape.isNull() else self._match(new.Shape, fp)
+                    if name is None:
+                        bad = bad or obj
+                        name = sub
+                    names.append(name)
+                value.append((new, names))
+            try:
+                setattr(obj, prop, value if multi else value[0])
+            except Exception:
+                bad = bad or obj
+        body.Tip = new if tip_was_old else tip0
+        doc.recompute()
+        _set_visible(new, vis_old)
+        if prev is not None and vis_prev is not None:
+            _set_visible(prev, vis_prev)
+        return bad
+
+    def _flip(self, reverse):
+        old = self.feature
+        was = bool(old.Reverse)
+        refs = self._gather_refs(old)
+        bad = self._rebuild(reverse, refs)
+        if bad is None:
+            return
+        self._rebuild(was, refs)  # put the feature back as it was, references repaired from the same prints
+        raise _FlipRefused("cannot flip: %s (no matching element on the %s)" % (bad.Label, _tr("dome" if was else "dent")))
+
+
+# ----------------------------------------------------------------------------------------------
+# Commands
+# ----------------------------------------------------------------------------------------------
+
+
+def edit_feature(feature):
+    """Open the panel in edit mode on ``feature`` (a dome, dent, rib or indent); False when it cannot open."""
+    if Gui.Control.activeDialog():
+        return False
+    proxy = getattr(feature, "Proxy", None)
+    body = MB._body_of(feature)
+    if body is None:
+        return False
+    if isinstance(proxy, PF.Dome):
+        cls = DomePanel
+    else:
+        return False
+    panel = cls(body, feature)
+    try:
+        Gui.Control.showDialog(panel)
+    except Exception:
+        panel.reject()
+        raise
+    return True
+
+
+class _FeatureCommand(MG._Command):
+    panel_class = None
+
+    def _target(self):
+        return _selected_body() or _active_body()
+
+    def _rule(self):
+        body = self._target()
+        return body is not None and MG._tip_has_solid(body)
+
+    def Activated(self):
+        body = self._target()
+        if body is None:
+            return
+        panel = self.panel_class(body)
+        try:
+            Gui.Control.showDialog(panel)
+        except Exception:
+            panel.reject()
+            raise
+
+
+class _DomeCommand(_FeatureCommand):
+    pixmap = "PartDesign_Dome"
+    menu = "Dome"
+    tip = "Raise a spherical or elliptical dome on a circular planar face, or press it in as a dent with Reverse"
+    status = "Add a dome to a circular face of the body"
+    panel_class = DomePanel
+
+
+COMMANDS = (
+    ("PartDesign_Dome", _DomeCommand),
+)
+
+
+class _Manipulator:
+    """Appends the three commands after PartDesign_InsertIntoNewPart in the Modeling Features toolbar and the Part Design menu."""
+
+    toolbar = "Part Design Modeling Features"
+
+    def modifyToolBars(self):
+        return [{"append": name, "toolBar": self.toolbar} for name, _cls in COMMANDS]
+
+    def modifyMenuBar(self):
+        out, anchor = [], "PartDesign_InsertIntoNewPart"
+        for name, _cls in COMMANDS:
+            out.append({"insert": name, "menuItem": anchor, "after": ""})
+            anchor = name
+        return out
+
+
+class _DocumentWatcher:
+    """Closes the open panel when its document is closed under it (checked one turn of the event loop later)."""
+
+    def slotDeletedDocument(self, doc):
+        if active_panel is not None:
+            QtCore.QTimer.singleShot(0, self._check)
+
+    @staticmethod
+    def _check():
+        panel = active_panel
+        if panel is None:
+            return
+        try:
+            gone = panel.docname not in FreeCAD.listDocuments() or panel.doc.Name != panel.docname
+        except Exception:  # the document object is already deleted
+            gone = True
+        if gone:
+            panel.abandon()
+
+
+_document_watcher = None
+_manipulator = None
+
+
+def register():
+    global _manipulator, _document_watcher
+    for name, cls in COMMANDS:
+        Gui.addCommand(name, cls())
+    if _document_watcher is None:
+        _document_watcher = _DocumentWatcher()
+        FreeCAD.addDocumentObserver(_document_watcher)
+    if _manipulator is None:
+        _manipulator = _Manipulator()
+        Gui.addWorkbenchManipulator(_manipulator)
+
+
+register()
