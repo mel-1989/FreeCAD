@@ -274,7 +274,143 @@ class TestFeatureDepth(FeatureCase):
         self.refused(PF.makeIndent(target, empty, name="E"), "tool has no solid")
 
     # ------------------------------------------------------------------ rib
-    # (rib tests below)
+    def added(self, rib):
+        """The material the rib adds: its result minus the base."""
+        return rib.Shape.cut(rib.BaseFeature.Shape)
+
+    def test_rib_parallel_wall_to_wall(self):
+        body = self.pocketed()
+        sk = self.sketch_y12(body)
+        rib = PF.makeRib(body, sk, 3, reverse=True)
+        self.good(rib, 4672 + 600.0)
+        self.assertEqual(rib.TypeId, "PartDesign::FeatureAdditivePython")
+        self.assertEqual(body.Tip, rib)
+        self.assertGreaterEqual(rib.AddSubShape.Volume, 600.0)  # the tool also holds the part inside the walls
+        bb = self.added(rib).BoundBox  # x 2..42 (the pocket), z 2..7, y 10.5..13.5
+        self.assertAlmostEqual(bb.ZMin, 2.0, delta=1e-6)
+        self.assertAlmostEqual(bb.ZMax, 7.0, delta=1e-6)
+        self.assertAlmostEqual(bb.YMin, 10.5, delta=1e-6)
+        self.assertAlmostEqual(bb.YMax, 13.5, delta=1e-6)
+
+    def test_rib_ends_not_extended(self):
+        body = self.pocketed()
+        rib = PF.makeRib(body, self.sketch_y12(body), 3, reverse=True, extend_ends=False)
+        self.good(rib, 4672 + 300.0)
+
+    def test_rib_draft(self):
+        body = self.pocketed()
+        rib = PF.makeRib(body, self.sketch_y12(body), 3, reverse=True)
+        for deg, truth in ((2, 634.920769), (5, 687.488664), (10, 776.326981)):
+            rib.Draft = deg
+            self.doc.recompute()
+            self.good(rib, 4672 + truth)
+            self.assertAlmostEqual(truth, 40 * 5 * (3 + 5 * math.tan(math.radians(deg))), delta=1e-6)
+
+    def test_rib_thickness_and_sides(self):
+        body = self.pocketed()
+        sk = self.sketch_y12(body)
+        rib = PF.makeRib(body, sk, 4, reverse=True)
+        self.good(rib, 4672 + 800.0)
+        rib.Thickness = 6
+        self.doc.recompute()
+        self.good(rib, 4672 + 1200.0)
+        rib.Thickness = 3
+        n = sk.Placement.Rotation.multVec(V(0, 0, 1))  # -Y
+        self.assertAlmostEqual(n.y, -1.0, delta=1e-12)
+        for side, lo, hi in (("One", 9.0, 12.0), ("Other", 12.0, 15.0), ("Both", 10.5, 13.5)):
+            rib.Side = side
+            self.doc.recompute()
+            self.good(rib, 4672 + 600.0)
+            bb = self.added(rib).BoundBox
+            self.assertAlmostEqual(bb.YMin, lo, delta=1e-6, msg=side)
+            self.assertAlmostEqual(bb.YMax, hi, delta=1e-6, msg=side)
+
+    def test_rib_normal_direction(self):
+        body = self.pocketed()
+        rib = PF.makeRib(body, self.sketch_z12(body), 3, direction="Normal", reverse=True)
+        self.good(rib, 4672 + 1200.0)
+        bb = self.added(rib).BoundBox
+        self.assertAlmostEqual(bb.YMin, 10.5, delta=1e-6)
+        self.assertAlmostEqual(bb.ZMin, 2.0, delta=1e-6)
+        rib.Side = "One"  # d = +Y for this sketch
+        self.doc.recompute()
+        self.good(rib, 4672 + 1200.0)
+        self.assertAlmostEqual(self.added(rib).BoundBox.YMin, 12.0, delta=1e-6)
+
+    def test_rib_reverse_toward_the_open_top_is_refused(self):
+        body = self.pocketed()
+        rib = PF.makeRib(body, self.sketch_y12(body), 3)  # grows toward +Z
+        self.refused(rib, "rib does not meet the body")
+
+    def test_rib_refusals(self):
+        body = self.pocketed()
+        sk = self.sketch_y12(body)
+        cases = []
+        far = self.line_sketch(body, FreeCAD.Placement(V(0, 100, 0), FreeCAD.Rotation(V(1, 0, 0), 90)), (10, 7, 0), (30, 7, 0), "Far")
+        two = self.sketch_y12(body)
+        two.addGeometry(Part.LineSegment(V(10, 9, 0), V(30, 9, 0)))
+        arc = self.line_sketch(body, sk.Placement, (0, 0, 0), (1, 0, 0), "ArcSketch")
+        arc.delGeometry(0)
+        arc.addGeometry(Part.ArcOfCircle(Part.Circle(V(20, 7, 0), V(0, 0, 1), 5), 0, 3.0))
+        empty = body.newObject("Sketcher::SketchObject", "EmptySketch")
+        self.doc.recompute()
+        for sketch, kw, message in (
+            (two, {}, "single straight line"),
+            (arc, {}, "single straight line"),
+            (empty, {}, "single straight line"),
+            (sk, {"thickness": 0}, "thickness must be positive"),
+            (sk, {"draft": 45}, "draft angle"),
+            (sk, {"draft": -1}, "draft angle"),
+            (sk, {"draft": 5, "direction": "Normal"}, "draft angle"),
+            (far, {}, "rib is outside the body"),
+        ):
+            kw.setdefault("thickness", 3)
+            kw.setdefault("reverse", True)
+            thick = kw.pop("thickness")
+            rib = PF.makeRib(body, sketch, thick, **kw)
+            self.refused(rib, message)
+            self.doc.removeObject(rib.Name)
+            self.doc.recompute()
+
+    def test_rib_on_a_body_of_two_solids_is_refused_as_not_connected(self):
+        body, box = self.box("Two", (30, 20, 10))
+        gap = body.newObject("PartDesign::SubtractiveBox", "Gap")
+        gap.Length, gap.Width, gap.Height = 10, 20, 10
+        gap.Placement = FreeCAD.Placement(V(10, 0, 0), FreeCAD.Rotation())
+        self.doc.recompute()
+        self.assertEqual(len(body.Shape.Solids), 2)
+        sk = self.line_sketch(body, FreeCAD.Placement(V(0, 10, 0), FreeCAD.Rotation(V(1, 0, 0), 90)), (1, 5, 0), (9, 5, 0), "Side")
+        rib = PF.makeRib(body, sk, 2, reverse=True, extend_ends=False)
+        self.refused(rib, "rib is not connected to the body")
+
+    def test_rib_edit_and_placement(self):
+        place = FreeCAD.Placement(V(5, -3, 12), FreeCAD.Rotation(V(1, 2, 3), 50))
+        body = self.pocketed()
+        body.Placement = place
+        rib = PF.makeRib(body, self.sketch_y12(body), 3, reverse=True)
+        self.good(rib, 4672 + 600.0, 1e-9 * 5272)
+        rib.Thickness = 6
+        self.doc.recompute()
+        self.good(rib, 4672 + 1200.0, 1e-9 * 5872)
+
+    def test_rib_save_and_reopen(self):
+        body = self.pocketed()
+        PF.makeRib(body, self.sketch_y12(body), 3, reverse=True, draft=5)
+        path = os.path.join(tempfile.mkdtemp(), "rib.FCStd")
+        self.doc.saveAs(path)
+        FreeCAD.closeDocument(self.doc.Name)
+        doc = FreeCAD.openDocument(path)
+        try:
+            for o in doc.Objects:
+                o.touch()
+            doc.recompute()
+            rib = doc.getObject("Rib")
+            self.assertIsInstance(rib.Proxy, PF.Rib)
+            self.assertNotIn("Invalid", rib.State)
+            self.assertAlmostEqual(rib.Shape.Volume - 4672.0, 687.488664, delta=TOL)
+        finally:
+            FreeCAD.closeDocument(doc.Name)
+            self.doc = FreeCAD.newDocument("FeatureDepth")
 
     # ------------------------------------------------------------------ general
     def test_placement_of_the_target_body(self):
@@ -336,11 +472,16 @@ class TestFeatureDepth(FeatureCase):
 
     def test_features_use_the_view_proxy_only_in_the_gui(self):
         body, pad = self.cylinder()
-        d = PF.makeDome(body, (pad, self.top_face(pad, 5)), 3)
-        if FreeCAD.GuiUp:
-            self.assertIsInstance(d.ViewObject.Proxy, PF.ViewProviderDome)
-        else:
-            self.assertIsNone(getattr(d, "ViewObject", None))
+        dome = PF.makeDome(body, (pad, self.top_face(pad, 5)), 3)
+        rbody = self.pocketed()
+        rib = PF.makeRib(rbody, self.sketch_y12(rbody), 3, reverse=True)
+        target, tool = self.two_boxes()
+        ind = PF.makeIndent(target, tool, clearance=1)
+        for fp, cls in ((dome, PF.ViewProviderDome), (rib, PF.ViewProviderRib), (ind, PF.ViewProviderIndent)):
+            if FreeCAD.GuiUp:
+                self.assertIsInstance(fp.ViewObject.Proxy, cls)
+            else:
+                self.assertIsNone(getattr(fp, "ViewObject", None))
 
 
 if __name__ == "__main__":

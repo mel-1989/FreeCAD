@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Dome and indent for PartDesign (cad-fork G15 slice 3a).
+"""Dome, rib and indent for PartDesign (cad-fork G15 slice 3a).
 
-Python features of a body, each a ``PartDesign::FeatureAdditivePython`` or
+Three Python features of a body, each a ``PartDesign::FeatureAdditivePython`` or
 ``PartDesign::FeatureSubtractivePython`` whose proxy computes the shape itself (the C++ side only
 stores ``AddSubShape``): ``AddSubShape`` is the tool solid and ``Shape`` the fused or cut base,
 refined when ``Refine`` is set, with the element map of the boolean kept. A refusal raises, so the
@@ -11,12 +11,13 @@ is never presented as a result.
 ``makeDome``: the cap of the sphere through a circular face (volume pi h^2 (3R - h) / 3, with
 R = (r^2 + h^2) / (2 h)) or the half ellipsoid of revolution with semi-axes r and h (volume
 2/3 pi r^2 h), built by revolving an arc about the face axis; ``reverse`` removes the same cap from
-inside the solid. ``makeIndent``: the
+inside the solid. ``makeRib``: a straight line of a sketch thickened into a wall that grows until it
+meets the body (generic rib practice), trimmed against the body's bounding box. ``makeIndent``: the
 tool body offset outward by a clearance (OCCT ``BRepOffsetAPI_MakeOffsetShape``) removed from the
 body, with an optional wrap of material outside the base.
 
 Distances in mm, angles in degrees. Public sources (no software read): the volume formulas of the
-spherical cap and the ellipsoid, the generic descriptions of dome and indent in public CAD
+spherical cap and the ellipsoid, the generic descriptions of dome, rib and indent in public CAD
 documentation, the OCCT and FreeCAD API documentation.
 """
 
@@ -25,7 +26,7 @@ import math
 import FreeCAD
 import Part
 
-from PartDesignMultibody import _bake, _body_of
+from PartDesignMultibody import _body_of, _bake, _to_local
 
 V = FreeCAD.Vector
 
@@ -37,6 +38,12 @@ MSG_NOT_CIRCLE = "the face is not a single circle: a dome needs a circular face 
 MSG_OVERHANG = "spherical dome height %g exceeds the face radius %g: use an elliptical dome or a lower height"
 MSG_HEIGHT = "dome height must be positive"
 MSG_DENT = "the dent leaves the solid: it is deeper than the material or wider than the face"
+MSG_LINE = "the profile must be a single straight line"
+MSG_THICKNESS = "rib thickness must be positive"
+MSG_DRAFT = "draft angle must be from 0 up to (not including) 45 degrees, and 0 for a Normal rib"
+MSG_OUTSIDE = "rib is outside the body"
+MSG_MEET = "rib does not meet the body: it reaches the bounding box"
+MSG_CONNECTED = "rib is not connected to the body"
 MSG_NO_SOLID = "tool has no solid"
 MSG_NEGATIVE = "clearance and thickness must not be negative"
 MSG_UNTOUCHED = "the tool does not touch the target"
@@ -118,6 +125,10 @@ class ViewProviderDome(ViewProviderFeature):
 
 class ViewProviderDent(ViewProviderFeature):
     icon = ":/icons/PartDesign_SubtractiveSphere.svg"
+
+
+class ViewProviderRib(ViewProviderFeature):
+    icon = ":/icons/PartDesign_Pad.svg"
 
 
 class ViewProviderIndent(ViewProviderFeature):
@@ -252,6 +263,136 @@ def makeDome(body, face_ref, height, elliptical=False, reverse=False, name="Dome
     fp.Height = height
     fp.Elliptical = bool(elliptical)
     fp.Reverse = bool(reverse)
+    body.Document.recompute()
+    return fp
+
+
+# ----------------------------------------------------------------------------------------------
+# Rib
+# ----------------------------------------------------------------------------------------------
+
+
+def _profile_line(sketch, body):
+    """(start, end, normal) of the single straight segment of ``sketch`` in the body's coordinates."""
+    if sketch is None or not sketch.isDerivedFrom("Sketcher::SketchObject"):
+        raise ValueError(MSG_LINE)
+    edges = sketch.Shape.Edges
+    if len(edges) != 1 or type(edges[0].Curve).__name__ not in ("Line", "LineSegment"):
+        raise ValueError(MSG_LINE)
+    e = edges[0]
+    to_local = _to_local(sketch, body)
+    p0 = to_local.multVec(e.valueAt(e.FirstParameter))
+    p1 = to_local.multVec(e.valueAt(e.LastParameter))
+    if (p1 - p0).Length < 1e-9:
+        raise ValueError(MSG_LINE)
+    n = to_local.Rotation.multVec(sketch.Placement.Rotation.multVec(V(0, 0, 1)))
+    return p0, p1, n
+
+
+class Rib:
+    """Proxy of a ``Rib`` (PartDesign::FeatureAdditivePython)."""
+
+    SIDES = ("Both", "One", "Other")
+    DIRECTIONS = ("Parallel", "Normal")
+
+    def __init__(self, fp):
+        fp.addProperty("App::PropertyLink", "Profile", "Rib", "A sketch of the body holding one straight line")
+        fp.addProperty("App::PropertyLength", "Thickness", "Rib", "Thickness of the wall")
+        fp.addProperty("App::PropertyEnumeration", "Side", "Rib", "Both: centred on the profile; One: toward the positive side; Other: the negative side")
+        fp.addProperty("App::PropertyEnumeration", "Direction", "Rib", "Parallel: thickness across the sketch plane; Normal: thickness in the plane")
+        fp.addProperty("App::PropertyBool", "Reverse", "Rib", "Grow the rib the other way")
+        fp.addProperty("App::PropertyAngle", "Draft", "Rib", "Draft of the long faces (Parallel only)")
+        fp.addProperty("App::PropertyBool", "ExtendEnds", "Rib", "Extend the line along itself until it meets the body")
+        fp.Side = list(self.SIDES)
+        fp.Direction = list(self.DIRECTIONS)
+        fp.Thickness = 1
+        fp.ExtendEnds = True
+        fp.Proxy = self
+
+    def execute(self, fp):
+        try:
+            self._execute(fp)
+        except ValueError as e:
+            _fail(fp, str(e))
+
+    def _execute(self, fp):
+        base = _base_solid(fp)
+        body = _body_of(fp)
+        p0, p1, n = _profile_line(fp.Profile, body)
+        thick = fp.Thickness.Value
+        if not thick > 0:
+            raise ValueError(MSG_THICKNESS)
+        draft = fp.Draft.Value
+        parallel = fp.Direction == "Parallel"
+        if draft < 0 or draft >= 45 or (not parallel and abs(draft) > 1e-12):
+            raise ValueError(MSG_DRAFT)
+        length = (p1 - p0).Length
+        t = (p1 - p0) * (1.0 / length)
+        n = n * (1.0 / n.Length)
+        d = n.cross(t)
+        if parallel:
+            u, grow = n, d
+        else:
+            u, grow = d, n
+        if fp.Reverse:
+            grow = grow * -1
+        lo, hi = {"Both": (-thick / 2, thick / 2), "One": (0.0, thick), "Other": (-thick, 0.0)}[fp.Side]
+        slope = math.tan(math.radians(draft))
+        bb = base.BoundBox
+        # long enough to reach past the body from the profile, short enough to keep the booleans accurate
+        far = 2.0 * (bb.DiagonalLength + (p0 - bb.Center).Length + length) + 10.0
+        l0, l1 = (-far, far) if fp.ExtendEnds else (0.0, length)
+
+        def rect(dist):
+            g = slope * dist
+            corners = [(l0, lo - g), (l1, lo - g), (l1, hi + g), (l0, hi + g)]
+            pts = [p0 + t * a + u * b + grow * dist for a, b in corners]
+            return Part.makePolygon(pts + [pts[0]])
+
+        reach = far
+        if slope > 0:
+            raw = Part.makeLoft([rect(0.0), rect(reach)], True, True)
+        else:
+            raw = Part.Face(rect(0.0)).extrude(grow * reach)
+        env = Part.makeBox(bb.XLength, bb.YLength, bb.ZLength, V(bb.XMin, bb.YMin, bb.ZMin))
+        rib = raw.common(env)
+        if rib.isNull() or rib.Volume < TOL_VOL:
+            raise ValueError(MSG_OUTSIDE)
+        air = rib.cut(base)
+        if not air.isNull() and air.Volume > TOL_VOL:
+            ends = [grow] + ([t, t * -1] if fp.ExtendEnds else [])
+            for f in env.Faces:
+                nf = f.normalAt(0, 0)
+                if any(nf.dot(x) > 1e-6 for x in ends) and air.distToShape(f)[0] < 1e-6:
+                    raise ValueError(MSG_MEET)
+        fp.AddSubShape = rib
+        result = base.fuse(rib)
+        if fp.Refine:
+            result = result.removeSplitter()
+        if len(result.Solids) != 1:
+            raise ValueError(MSG_CONNECTED)
+        fp.Shape = result
+
+
+def makeRib(body, sketch, thickness, side="Both", direction="Parallel", reverse=False, draft=0.0,
+            extend_ends=True, name="Rib"):
+    """Add a rib: the single straight line of ``sketch`` thickened into a wall that grows until it meets ``body``.
+
+    n is the sketch's normal, t the unit vector of the line, d = n x t. ``direction`` Parallel: thickness
+    ``thickness`` across the sketch plane (along n; side One is the +n side), growing along d (-d when
+    ``reverse``). Normal: thickness in the plane (along d; One is the +d side), growing along n (-n when
+    ``reverse``). ``draft`` (degrees, Parallel only) widens the rib away from the line.
+    """
+    fp = _new_feature(body, "PartDesign::FeatureAdditivePython", name)
+    Rib(fp)
+    _attach_view(fp, ViewProviderRib)
+    fp.Profile = sketch
+    fp.Thickness = thickness
+    fp.Side = side
+    fp.Direction = direction
+    fp.Reverse = bool(reverse)
+    fp.Draft = draft
+    fp.ExtendEnds = bool(extend_ends)
     body.Document.recompute()
     return fp
 
