@@ -44,6 +44,9 @@ MSG_DRAFT = "draft angle must be from 0 up to (not including) 45 degrees, and 0 
 MSG_OUTSIDE = "rib is outside the body"
 MSG_MEET = "rib does not meet the body: it reaches the bounding box"
 MSG_CONNECTED = "rib is not connected to the body"
+MSG_DOME_DETACHED = "the dome is not connected to the body"
+MSG_DOME_NOTHING = "the dome adds nothing"
+MSG_SPLITS = "the indent splits the target"
 MSG_NO_SOLID = "tool has no solid"
 MSG_NEGATIVE = "clearance and thickness must not be negative"
 MSG_UNTOUCHED = "the tool does not touch the target"
@@ -242,11 +245,15 @@ class Dome:
             inside = cap.common(base)
             if inside.isNull() or abs(inside.Volume - cap.Volume) > TOL_VOL * 100 + 1e-9 * cap.Volume:
                 raise ValueError(MSG_DENT)
-            fp.AddSubShape = cap
-            _finish(fp, base.cut(cap))
+            result = base.cut(cap)
         else:
-            fp.AddSubShape = cap
-            _finish(fp, base.fuse(cap))
+            result = base.fuse(cap)
+        if abs(result.Volume - base.Volume) < 1e-9 * base.Volume:
+            raise ValueError(MSG_DOME_NOTHING)
+        if len(base.Solids) == 1 and len(result.Solids) != 1:
+            raise ValueError(MSG_DOME_DETACHED)
+        fp.AddSubShape = cap
+        _finish(fp, result)
 
 
 def makeDome(body, face_ref, height, elliptical=False, reverse=False, name="Dome"):
@@ -477,7 +484,16 @@ class Indent:
             bump = shell.cut(base)  # the part of the shell outside the original solid
             if not bump.isNull() and bump.Volume > TOL_VOL:
                 result = result.fuse(bump)
+        if len(base.Solids) == 1 and len(result.Solids) != 1:
+            raise ValueError(MSG_SPLITS)
         _finish(fp, result)
+
+
+def _binder_sources(binder):
+    out = []
+    for item in binder.Support or []:
+        out.append((item[0], item[1]))
+    return out
 
 
 def makeIndent(body, tool, clearance=0.0, thickness=0.0, join="Intersection", name="Indent"):
@@ -489,6 +505,11 @@ def makeIndent(body, tool, clearance=0.0, thickness=0.0, join="Intersection", na
     """
     if join not in JOINS:
         raise ValueError("join must be one of %s" % ", ".join(JOINS))
+    if body is None or not body.isDerivedFrom("PartDesign::Body"):
+        raise ValueError("the first argument must be a PartDesign::Body")
+    if tool is not None and (tool == body or (tool.isDerivedFrom("PartDesign::SubShapeBinder")
+                                              and any(o == body for o, _ in _binder_sources(tool)))):
+        raise ValueError("the tool is the target body")
     if tool is not None and tool.isDerivedFrom("PartDesign::Body"):
         binder = body.newObject("PartDesign::SubShapeBinder", name + "Tool")
         binder.Support = [(tool, "")]

@@ -412,6 +412,63 @@ class TestFeatureDepth(FeatureCase):
             FreeCAD.closeDocument(doc.Name)
             self.doc = FreeCAD.newDocument("FeatureDepth")
 
+    # ------------------------------------------------------------------ repair R1
+    def circle_pocket_pad(self, depth=2):
+        """Pad r10 L5 with a pocket r12 `depth` from the top: the pad's old top face is cut away."""
+        body, pad = self.cylinder()
+        face = (pad, self.top_face(pad, 5))
+        sk = body.newObject("Sketcher::SketchObject", "PocketSketch")
+        sk.Placement = FreeCAD.Placement(V(0, 0, 5), FreeCAD.Rotation())
+        sk.addGeometry(Part.Circle(V(0, 0, 0), V(0, 0, 1), 12))
+        return body, pad, face, sk
+
+    def test_dome_on_a_face_that_leaves_two_solids_is_refused(self):
+        body, pad, face, sk = self.circle_pocket_pad()
+        pocket = body.newObject("PartDesign::Pocket", "Pocket")
+        pocket.Profile = sk
+        pocket.Length = 2
+        self.doc.recompute()
+        self.assertEqual(len(pocket.Shape.Solids), 1)
+        dome = PF.makeDome(body, face, 3)
+        self.refused(dome, "the dome is not connected to the body")
+
+    def test_dome_that_adds_nothing_is_refused(self):
+        body, pad = self.cylinder()
+        face = (pad, self.top_face(pad, 5))
+        sk = body.newObject("Sketcher::SketchObject", "Top")
+        sk.Placement = FreeCAD.Placement(V(0, 0, 5), FreeCAD.Rotation())
+        sk.addGeometry(Part.Circle(V(0, 0, 0), V(0, 0, 1), 10))
+        pad2 = body.newObject("PartDesign::Pad", "Pad2")
+        pad2.Profile = sk
+        pad2.Length = 5
+        self.doc.recompute()
+        self.refused(PF.makeDome(body, face, 3), "the dome adds nothing")
+
+    def test_indent_that_splits_the_target_is_refused(self):
+        target, _ = self.box("Target", (40, 20, 10))
+        tool, _ = self.box("Slot", (4, 20, 10))
+        tool.Placement = FreeCAD.Placement(V(18, 0, 0), FreeCAD.Rotation())
+        self.doc.recompute()
+        self.refused(PF.makeIndent(target, tool), "the indent splits the target")
+
+    def test_indent_refuses_the_target_itself_and_a_non_body(self):
+        target, tool = self.two_boxes()
+        n = len(self.doc.Objects)
+        with self.assertRaises(ValueError) as cm:
+            PF.makeIndent(target, target)
+        self.assertIn("the tool is the target body", str(cm.exception))
+        binder = target.newObject("PartDesign::SubShapeBinder", "Self")
+        binder.Support = [(target, "")]
+        n = len(self.doc.Objects)
+        with self.assertRaises(ValueError) as cm:
+            PF.makeIndent(target, binder)
+        self.assertIn("the tool is the target body", str(cm.exception))
+        self.assertEqual(len(self.doc.Objects), n)
+        with self.assertRaises(ValueError):
+            PF.makeIndent(self.doc.addObject("App::Part", "NotABody"), tool)
+        with self.assertRaises(ValueError):
+            PF.makeIndent(None, tool)
+
     # ------------------------------------------------------------------ general
     def test_placement_of_the_target_body(self):
         place = FreeCAD.Placement(V(13, -8, 21), FreeCAD.Rotation(V(1, 2, 3), 41))
