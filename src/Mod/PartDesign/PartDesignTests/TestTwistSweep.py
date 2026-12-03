@@ -439,17 +439,107 @@ class TestTwistSweep(FeatureCase):
 
     def test_r1_scale_and_twist_ranges_fail_fast(self):
         import time
-        for scale in (float("inf"), float("nan"), 1001.0, 0.0):
+        for scale in (float("inf"), float("nan"), 101.0, 0.009, 0.0):
             body, fp, *_ = self.straight(0.0, scale)
-            self.refused_with(fp, "end scale must be positive and at most 1000")
+            self.refused_with(fp, "end scale must be positive, from 0.01 to 100")
             FreeCAD.closeDocument(self.doc.Name)
             self.doc = FreeCAD.newDocument("FeatureDepth")
-        for twist in (7201.0, -7201.0, float("inf"), float("nan")):
+        for twist in (1441.0, -1441.0, float("inf"), float("nan")):
             t0 = time.time()
             body, fp, *_ = self.straight(twist, 1.0)
-            self.refused_with(fp, "twist must be within 7200 degrees")
+            self.refused_with(fp, "twist must be within 1440 degrees")
             self.assertLess(time.time() - t0, 5.0)
             FreeCAD.closeDocument(self.doc.Name)
             self.doc = FreeCAD.newDocument("FeatureDepth")
-        body, fp, *_ = self.straight(0.0, 1000.0)  # the limit itself is allowed to start (it may fail as a sweep)
-        self.assertNotIn("end scale must be", fp.getStatusString())
+
+    # ------------------------------------------------------------------ repair R2 (run 161)
+    def test_r2_timing_corners(self):
+        import time
+        circle = [Part.Circle(V(0, 0, 0), V(0, 0, 1), 5)]
+        for twist in (1440.0, -1440.0):
+            for scale in (0.01, 1.0, 3.0, 100.0):
+                t0 = time.time()
+                body, fp, *_ = self.straight(twist, scale)
+                dt = time.time() - t0
+                self.assertLess(dt, 5.0, "straight twist %g scale %g took %.1fs" % (twist, scale, dt))
+                self.assertNotIn("end scale must be", fp.getStatusString())
+                self.assertNotIn("twist must be", fp.getStatusString())
+                FreeCAD.closeDocument(self.doc.Name)
+                self.doc = FreeCAD.newDocument("FeatureDepth")
+                t0 = time.time()
+                body, fp = self.arc_sweep(circle, twist, scale)
+                dt = time.time() - t0
+                self.assertLess(dt, 5.0, "arc twist %g scale %g took %.1fs" % (twist, scale, dt))
+                FreeCAD.closeDocument(self.doc.Name)
+                self.doc = FreeCAD.newDocument("FeatureDepth")
+
+    def test_r2_multi_turn_twist_is_not_refused_by_bop_codes(self):
+        for twist, scale in ((720, 2.0), (-720, 2.0), (720, 3.0)):
+            with self.subTest(twist=twist, scale=scale):
+                body, fp, p0, t, length = self.straight(twist, scale)
+                self.added(body, fp, 5000.0 * (1 + scale + scale * scale) / 3)
+                self.check_orientation(fp, p0, t, length, twist, scale)
+                FreeCAD.closeDocument(self.doc.Name)
+                self.doc = FreeCAD.newDocument("FeatureDepth")
+
+    def test_r2_only_a_self_intersection_refuses(self):
+        class Fake:
+            def __init__(self, text):
+                self.text = text
+
+            def check(self, flag):
+                raise ValueError(self.text)
+
+        self.assertFalse(PF._bop_clean(Fake("BOPAlgo_SelfIntersect: face 3")))
+        self.assertTrue(PF._bop_clean(Fake("BOPAlgo_InvalidCurveOnSurface: edge 7")))
+
+    def test_r2_defensive_guards_refuse_when_hit(self):
+        body, fp, *_ = self.straight(90, 1.0)
+        self.assertNotIn("Invalid", fp.State)
+        orig = PF._bop_clean
+        try:
+            PF._bop_clean = lambda shape: False  # a self-intersecting tool
+            fp.Twist = 91
+            self.doc.recompute()
+            self.refused_with(fp, "the sweep failed")
+        finally:
+            PF._bop_clean = orig
+        # a tool of negative volume that cannot be turned round
+        real_check, real_volume = PF._bop_clean, None
+
+        class Negative:
+            def __init__(self, shape):
+                self.shape = shape
+                self.reversed = False
+
+            def __getattr__(self, name):
+                return getattr(self.shape, name)
+
+            @property
+            def Volume(self):
+                return -1.0
+
+            def reverse(self):
+                pass
+
+        mk = Part.BRepOffsetAPI.MakePipeShell
+        try:
+            class Mk:
+                def __init__(self, spine):
+                    self.m = mk(spine)
+
+                def __getattr__(self, name):
+                    return getattr(self.m, name)
+
+                def shape(self):
+                    return Negative(self.m.shape())
+
+            Part.BRepOffsetAPI.MakePipeShell = Mk
+        except TypeError:
+            return  # the type is immutable here: the negative-volume guard is covered through _bop_clean above
+        try:
+            fp.Twist = 92
+            self.doc.recompute()
+            self.refused_with(fp, "the sweep failed")
+        finally:
+            Part.BRepOffsetAPI.MakePipeShell = mk

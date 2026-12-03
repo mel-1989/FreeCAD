@@ -61,8 +61,8 @@ MSG_PROFILE = "the profile must be one closed planar wire"
 MSG_SPINE = "the spine must be one line or arc"
 MSG_SPINE_START = "the spine must start on the profile plane"
 MSG_PERP = "the profile must be perpendicular to the spine"
-MSG_SCALE = "end scale must be positive and at most 1000"
-MSG_TWIST = "twist must be within 7200 degrees"
+MSG_SCALE = "end scale must be positive, from 0.01 to 100"
+MSG_TWIST = "twist must be within 1440 degrees"
 MSG_AXIS = "the profile reaches the spine's axis"
 MSG_GUIDE_SCALE = "a guide sets the scale: leave the end scale at 1"
 MSG_GUIDE_LINE = "the guide must be a straight line beside a straight spine"
@@ -595,17 +595,20 @@ def makeIndent(body, tool, clearance=0.0, thickness=0.0, join="Intersection", na
 # ----------------------------------------------------------------------------------------------
 
 TOL_PLANE = 1.0e-7
-MAX_SCALE = 1000.0
-MAX_TWIST = 7200.0
+MIN_SCALE = 0.01
+MAX_SCALE = 100.0
+MAX_TWIST = 1440.0  # more turns than this can take OCCT minutes
 AUX_RADIUS = 8.0  # radius of the auxiliary spine around the spine: it only carries the rotation, any radius works
 
 
 def _bop_clean(shape):
-    """False when OCCT's BOPCheck finds a self-intersection (``Shape.check(True)`` raises)."""
+    """False when OCCT's BOPCheck reports a self-intersection (``Shape.check(True)`` raises with
+    ``SelfIntersect`` in its text); other codes, such as InvalidCurveOnSurface on a valid multi-turn
+    twist, do not refuse."""
     try:
         shape.check(True)
-    except Exception:
-        return False
+    except Exception as e:
+        return "SelfIntersect" not in str(e)
     return True
 
 
@@ -821,6 +824,7 @@ class TwistSweep:
                 aux = Part.Wire(bs.toShape())
         try:
             mk = Part.BRepOffsetAPI.MakePipeShell(spine)
+            mk.setTolerance(1e-6, 1e-6, 1e-4)  # the default tolerances cost up to 0.03 mm^3 and an invalid solid at twist 720, scale 3
             if aux is not None:
                 mk.setAuxiliarySpine(aux, False, 0)  # CurvilinearEquivalence True is 80 to 340 mm^3 wrong
             mk.add(start)
@@ -856,7 +860,7 @@ class TwistSweep:
         if normal.cross(t0).Length > TOL_PLANE:
             raise ValueError(MSG_PERP)
         scale = fp.EndScale
-        if not (math.isfinite(scale) and 0 < scale <= MAX_SCALE):
+        if not (math.isfinite(scale) and MIN_SCALE <= scale <= MAX_SCALE):
             raise ValueError(MSG_SCALE)
         has_guide = bool(fp.Guide) and fp.Guide[0] is not None
         if has_guide:
