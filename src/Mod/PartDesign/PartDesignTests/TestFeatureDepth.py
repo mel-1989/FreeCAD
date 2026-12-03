@@ -469,6 +469,41 @@ class TestFeatureDepth(FeatureCase):
         with self.assertRaises(ValueError):
             PF.makeIndent(None, tool)
 
+    def test_indent_refuses_a_tool_that_contains_the_target_body(self):
+        """Repair R0: an App::Part holding the target is not a tool, as a binder support or as ``tool``."""
+        target, tool = self.two_boxes()
+        part = self.doc.addObject("App::Part", "Holder")
+        part.addObject(target)
+        part.addObject(tool)
+        self.doc.recompute()
+        n = len(self.doc.Objects)
+        with self.assertRaises(ValueError) as cm:
+            PF.makeIndent(target, part)
+        self.assertIn("the tool contains the target body", str(cm.exception))
+        self.assertEqual(len(self.doc.Objects), n)
+        binder = target.newObject("PartDesign::SubShapeBinder", "Holding")
+        binder.Support = [(part, "")]
+        self.doc.recompute()
+        fp = PF.makeIndent(target, binder, clearance=0.5)
+        self.refused(fp, "the tool contains the target body")
+        # a binder of the other body alone still works
+        self.doc.removeObject(fp.Name)
+        self.doc.removeObject(binder.Name)
+        self.doc.recompute()
+        ok = PF.makeIndent(target, tool, clearance=0.5, name="Fine")
+        self.good(ok, 8000 - 665.5)
+
+    def test_binder_support_of_a_nested_group_is_refused(self):
+        target, tool = self.two_boxes()
+        outer = self.doc.addObject("App::Part", "Outer")
+        inner = self.doc.addObject("App::DocumentObjectGroup", "Inner")
+        outer.addObject(inner)
+        inner.addObject(target)
+        self.doc.recompute()
+        with self.assertRaises(ValueError) as cm:
+            PF.makeIndent(target, outer)
+        self.assertIn("the tool contains the target body", str(cm.exception))
+
     # ------------------------------------------------------------------ general
     def test_placement_of_the_target_body(self):
         place = FreeCAD.Placement(V(13, -8, 21), FreeCAD.Rotation(V(1, 2, 3), 41))

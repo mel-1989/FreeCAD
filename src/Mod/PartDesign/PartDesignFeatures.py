@@ -22,6 +22,7 @@ documentation, the OCCT and FreeCAD API documentation.
 """
 
 import math
+import os
 
 import FreeCAD
 import Part
@@ -50,6 +51,7 @@ MSG_SPLITS = "the indent splits the target"
 MSG_NO_SOLID = "tool has no solid"
 MSG_NEGATIVE = "clearance and thickness must not be negative"
 MSG_UNTOUCHED = "the tool does not touch the target"
+MSG_CONTAINS = "the tool contains the target body"
 
 
 # ----------------------------------------------------------------------------------------------
@@ -85,10 +87,15 @@ def _finish(fp, result):
     return result
 
 
-class ViewProviderFeature:
-    """View provider proxy of the three features: without a ``Proxy`` they are not drawn."""
+ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "MultibodyIcons")
 
-    icon = ":/icons/PartDesign_AdditiveSphere.svg"
+
+class ViewProviderFeature:
+    """View provider proxy of the three features: without a ``Proxy`` they are not drawn. Editing (double
+    click, ``setEdit``) opens the panel of ``PartDesignFeaturesGui``, imported on first use."""
+
+    icon = "PartDesign_Dome"
+    fallback = ":/icons/PartDesign_AdditiveSphere.svg"  # a stock icon, used when the fork's own file is not installed
 
     def __init__(self, vobj=None):
         if vobj is not None:
@@ -98,7 +105,8 @@ class ViewProviderFeature:
         self.Object = vobj.Object
 
     def getIcon(self):
-        return self.icon
+        path = os.path.join(ICON_DIR, self.icon + ".svg")
+        return path if os.path.isfile(path) else self.fallback
 
     def claimChildren(self):
         return []
@@ -108,6 +116,23 @@ class ViewProviderFeature:
 
     def onChanged(self, vobj, prop):
         pass
+
+    def doubleClicked(self, vobj):
+        try:
+            vobj.Document.setEdit(vobj.Object.Name, 0)
+        except Exception as e:
+            FreeCAD.Console.PrintError("%s: could not open the panel: %s\n" % (vobj.Object.Label, e))
+        return True
+
+    def setEdit(self, vobj, mode=0):
+        if mode != 0:
+            return False
+        import PartDesignFeaturesGui
+
+        return PartDesignFeaturesGui.edit_feature(vobj.Object)
+
+    def unsetEdit(self, vobj, mode=0):
+        return True
 
     def dumps(self):
         return None
@@ -123,19 +148,22 @@ class ViewProviderFeature:
 
 
 class ViewProviderDome(ViewProviderFeature):
-    icon = ":/icons/PartDesign_AdditiveSphere.svg"
+    icon = "PartDesign_Dome"
 
 
 class ViewProviderDent(ViewProviderFeature):
-    icon = ":/icons/PartDesign_SubtractiveSphere.svg"
+    icon = "PartDesign_Dome"
+    fallback = ":/icons/PartDesign_SubtractiveSphere.svg"
 
 
 class ViewProviderRib(ViewProviderFeature):
-    icon = ":/icons/PartDesign_Pad.svg"
+    icon = "PartDesign_Rib"
+    fallback = ":/icons/PartDesign_Pad.svg"
 
 
 class ViewProviderIndent(ViewProviderFeature):
-    icon = ":/icons/PartDesign_SubtractiveBox.svg"
+    icon = "PartDesign_Indent"
+    fallback = ":/icons/PartDesign_SubtractiveBox.svg"
 
 
 def _attach_view(fp, cls):
@@ -473,6 +501,10 @@ class Indent:
         clear, thick = fp.Clearance.Value, fp.Thickness.Value
         if clear < 0 or thick < 0:
             raise ValueError(MSG_NEGATIVE)
+        if fp.Tool is not None and fp.Tool.isDerivedFrom("PartDesign::SubShapeBinder"):
+            target = _body_of(fp)
+            if any(_contains(o, target) for o, _ in _binder_sources(fp.Tool)):
+                raise ValueError(MSG_CONTAINS)
         tool = _tool_solid(fp.Tool)
         inner = _offset(tool, clear, fp.Join)
         fp.AddSubShape = inner
@@ -496,6 +528,15 @@ def _binder_sources(binder):
     return out
 
 
+def _contains(obj, target, depth=0):
+    """True when ``obj`` is ``target`` or a group or part (at any depth) that holds it."""
+    if obj is None or depth > 32:
+        return False
+    if obj == target:
+        return True
+    return any(_contains(child, target, depth + 1) for child in (getattr(obj, "Group", None) or []))
+
+
 def makeIndent(body, tool, clearance=0.0, thickness=0.0, join="Intersection", name="Indent"):
     """Cut the shape of ``tool`` (a body, or a shape binder already inside ``body``) out of ``body``.
 
@@ -510,6 +551,8 @@ def makeIndent(body, tool, clearance=0.0, thickness=0.0, join="Intersection", na
     if tool is not None and (tool == body or (tool.isDerivedFrom("PartDesign::SubShapeBinder")
                                               and any(o == body for o, _ in _binder_sources(tool)))):
         raise ValueError("the tool is the target body")
+    if tool is not None and not tool.isDerivedFrom("PartDesign::SubShapeBinder") and _contains(tool, body):
+        raise ValueError(MSG_CONTAINS)
     if tool is not None and tool.isDerivedFrom("PartDesign::Body"):
         binder = body.newObject("PartDesign::SubShapeBinder", name + "Tool")
         binder.Support = [(tool, "")]
