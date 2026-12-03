@@ -328,6 +328,35 @@ class TestMultibodyGui(GuiCase):
         pump(5)
         self.assertEqual(list(self.doc.UndoNames), undo)
 
+    def test_a_failing_piece_to_body_keeps_the_panel_open(self):
+        self.command("PartDesign_MultibodySplit")
+        self.select((self.plane(self.body).Name,))
+        n0 = len(self.doc.Objects)
+        self.box_check("newBody_1").setChecked(True)
+        real = MB.pieceToBody
+
+        def boom(*a, **k):
+            real(*a, **k)  # leaves objects behind that the abort must remove
+            raise RuntimeError("boom")
+
+        MB.pieceToBody = boom
+        try:
+            self.assertFalse(self.panel().accept())
+        finally:
+            MB.pieceToBody = real
+        pump(5)
+        self.assertIsNotNone(G.active_panel)
+        self.assertTrue(FreeCADGui.Control.activeDialog())
+        self.assertIn("boom", self.status())
+        self.assertEqual(len(self.doc.Objects), n0)
+        self.assertEqual(len(self.bodies()), 1)
+        # the panel still works: remove the failing choice and accept
+        self.box_check("newBody_1").setChecked(False)
+        self.assertTrue(self.panel().accept())
+        pump(5)
+        self.assertEqual(len(self.bodies()), 1)
+        self.assertIsNotNone(self.doc.getObject("Split"))
+
     def test_cancel_restores_everything(self):
         names = [o.Name for o in self.doc.Objects]
         tip = self.body.Tip.Name

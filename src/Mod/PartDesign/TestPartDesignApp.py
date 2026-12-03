@@ -74,3 +74,6 @@ from PartDesignTests.TestNamePathRetarget import TestNamePathRetarget, TestNameP
 
 # Multibody split (cad-fork G15 slice 1)
 from PartDesignTests.TestMultibodySplit import TestMultibodySplit, TestMultibodyContainer
+
+# Dome, rib and indent (cad-fork G15 slice 3a)
+from PartDesignTests.TestFeatureDepth import TestFeatureDepth

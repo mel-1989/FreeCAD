@@ -12,6 +12,7 @@ set(PartDesign_Scripts
     Init.py
     TestPartDesignApp.py
     PartDesignMultibody.py
+    PartDesignFeatures.py
 )
 
 set(PartDesign_MultibodyIcons
@@ -77,6 +78,7 @@ set(PartDesign_TestScripts
     PartDesignTests/TestTopologicalNamingProblem.py
     PartDesignTests/TestInvoluteGear.py
     PartDesignTests/TestMultibodySplit.py
+    PartDesignTests/TestFeatureDepth.py
     PartDesignTests/TestSketch.py
 )
 
