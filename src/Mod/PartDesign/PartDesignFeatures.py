@@ -619,20 +619,14 @@ def _combine(base, tool, subtractive):
 
 
 class ViewProviderTwistSweep(ViewProviderFeature):
-    """Draws a twisted sweep; the task panel comes with slice 4b, so editing does nothing yet."""
+    """Draws a twisted sweep; editing (double click, ``setEdit``) opens its task panel."""
 
-    icon = "PartDesign_AdditivePipe"
+    icon = "PartDesign_TwistSweep"
     fallback = ":/icons/PartDesign_AdditivePipe.svg"
-
-    def getIcon(self):
-        return self.fallback
-
-    def setEdit(self, vobj, mode=0):
-        return False
 
 
 class ViewProviderTwistCut(ViewProviderTwistSweep):
-    icon = "PartDesign_SubtractivePipe"
+    icon = "PartDesign_SubtractiveTwistSweep"
     fallback = ":/icons/PartDesign_SubtractivePipe.svg"
 
 

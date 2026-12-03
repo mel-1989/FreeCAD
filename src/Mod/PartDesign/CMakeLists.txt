@@ -23,6 +23,8 @@ set(PartDesign_MultibodyIcons
     MultibodyIcons/PartDesign_Dome.svg
     MultibodyIcons/PartDesign_Rib.svg
     MultibodyIcons/PartDesign_Indent.svg
+    MultibodyIcons/PartDesign_TwistSweep.svg
+    MultibodyIcons/PartDesign_SubtractiveTwistSweep.svg
 )
 
 if(BUILD_GUI)
@@ -93,6 +95,7 @@ if(BUILD_GUI)
         PartDesignTests/TestSuppressed.py
         PartDesignTests/TestMultibodyGui.py
         PartDesignTests/TestFeatureDepthGui.py
+        PartDesignTests/TestTwistSweepGui.py
     )
 endif(BUILD_GUI)
 

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <path d="M6 20 L6 58 L58 58 L58 20 Z" fill="#7aa2d8" stroke="#2b4f80" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M6 20 L16 6 L58 6 L58 20 Z" fill="#a9c4ea" stroke="#2b4f80" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M20 50 L44 50 L44 40 C44 30 20 34 20 24 L20 16 L44 16 L44 24 C44 34 20 30 20 40 Z" fill="#fdf3dc" stroke="#e08a1e" stroke-width="3" stroke-linejoin="round" stroke-dasharray="5 3"/>
+</svg>
