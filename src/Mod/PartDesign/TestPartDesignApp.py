@@ -73,4 +73,4 @@ from PartDesignTests.TestElementReferenceEvents import TestElementReferenceEvent
 from PartDesignTests.TestNamePathRetarget import TestNamePathRetarget, TestNamePathBodyControl
 
 # Multibody split (cad-fork G15 slice 1)
-from PartDesignTests.TestMultibodySplit import TestMultibodySplit
+from PartDesignTests.TestMultibodySplit import TestMultibodySplit, TestMultibodyContainer

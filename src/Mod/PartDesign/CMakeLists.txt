@@ -14,8 +14,14 @@ set(PartDesign_Scripts
     PartDesignMultibody.py
 )
 
+set(PartDesign_MultibodyIcons
+    MultibodyIcons/PartDesign_MultibodySplit.svg
+    MultibodyIcons/PartDesign_PieceToBody.svg
+)
+
 if(BUILD_GUI)
     list (APPEND PartDesign_Scripts
+          PartDesignMultibodyGui.py
           InitGui.py
           TestPartDesignGui.py
           TestPartDesignPatternLabelsGui.py
@@ -76,6 +82,7 @@ if(BUILD_GUI)
     list(APPEND PartDesign_TestScripts
         PartDesignTests/TestMaterial.py
         PartDesignTests/TestSuppressed.py
+        PartDesignTests/TestMultibodyGui.py
     )
 endif(BUILD_GUI)
 
@@ -116,6 +123,7 @@ add_custom_target(PartDesignScripts ALL SOURCES
     ${PartDesign_TestFixtures}
     ${PartDesign_GearScripts}
     ${PartDesign_SprocketScripts}
+    ${PartDesign_MultibodyIcons}
 )
 
 fc_target_copy_resource(PartDesignScripts
@@ -127,6 +135,7 @@ fc_target_copy_resource(PartDesignScripts
     ${PartDesign_TestFixtures}
     ${PartDesign_GearScripts}
     ${PartDesign_SprocketScripts}
+    ${PartDesign_MultibodyIcons}
 )
 
 INSTALL(
@@ -169,6 +178,13 @@ INSTALL(
         ${PartDesign_SprocketScripts}
     DESTINATION
         Mod/PartDesign/fcsprocket
+)
+
+INSTALL(
+    FILES
+        ${PartDesign_MultibodyIcons}
+    DESTINATION
+        Mod/PartDesign/MultibodyIcons
 )
 
 set(PartDesignHoleDefines

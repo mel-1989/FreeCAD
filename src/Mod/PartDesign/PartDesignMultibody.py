@@ -11,6 +11,10 @@ Order rule: pieces are sorted by centroid, lexicographically on (x, y, z), each 
 to 1e-6 mm, in the coordinates of the shape as given (for a feature, the body's own coordinates, so
 a placed body gives the same pieces as the same body at the origin); a tie goes to the larger volume.
 
+Slice 2 adds a ``Container`` (an ``App::Part``) to ``SplitPiece``: the piece is then computed in that
+container's frame at every recompute, so a piece body placed in the same ``App::Part`` is drawn where it
+was cut after the part or the source body moves.
+
 A split that divides nothing, a ``Keep`` index outside 1..PieceCount and a ``SplitPiece.Index``
 that no longer exists are errors, never silently repaired.
 
@@ -195,6 +199,24 @@ def _fail(fp, message):
     raise ValueError(message)
 
 
+def _attach_view(fp, class_name):
+    """In the GUI, give ``fp`` a view provider proxy: without one a Python feature is not drawn."""
+    if not FreeCAD.GuiUp:
+        return
+    vo = getattr(fp, "ViewObject", None)
+    if vo is None or vo.Proxy:
+        return
+    import PartDesignMultibodyGui as G
+
+    vo.Proxy = getattr(G, class_name)()
+
+
+def _hide(fp):
+    vo = getattr(fp, "ViewObject", None) if FreeCAD.GuiUp else None
+    if vo is not None:
+        vo.Visibility = False
+
+
 def _set_piece_count(fp, n):
     try:
         fp.setPropertyStatus("PieceCount", "-ReadOnly")
@@ -298,6 +320,7 @@ def makeSplit(body, tools, keep=None, name="Split"):
     """Add a Split feature after the tip of ``body`` and make it the tip; return the feature."""
     fp = body.newObject("PartDesign::FeaturePython", name)
     Split(fp)
+    _attach_view(fp, "ViewProviderSplit")
     fp.Tools = [(obj, subs or [""]) for obj, subs in _link_entries(tools)]
     fp.Keep = list(keep) if keep else []
     fp.Document.recompute()
@@ -322,6 +345,21 @@ class SplitPiece:
             fp.addProperty("App::PropertyLinkGlobal", "Split", "Piece", "The Split feature this piece comes from")
         if "Index" not in fp.PropertiesList:
             fp.addProperty("App::PropertyInteger", "Index", "Piece", "1-based piece of the full split result")
+        if "Container" not in fp.PropertiesList:
+            # a hidden link, so the part that holds the piece's body does not depend on its own content
+            fp.addProperty(
+                "App::PropertyLinkHidden",
+                "Container",
+                "Piece",
+                "The App::Part whose frame the piece is computed in; empty means global coordinates",
+            )
+        if "SourceBody" not in fp.PropertiesList:
+            fp.addProperty(
+                "App::PropertyLinkHidden",
+                "SourceBody",
+                "Piece",
+                "The body of the Split: the piece is recomputed when its Placement changes (a hidden link, so a Boolean in that body may use the piece's body)",
+            )
 
     def onDocumentRestored(self, fp):
         fp.Proxy = self
@@ -353,20 +391,60 @@ class SplitPiece:
                 )
         except ValueError as e:
             _fail(fp, str(e))
-        body = _body_of(split)
+        body = fp.SourceBody if fp.SourceBody is not None else _body_of(split)
         glob = (body.getGlobalPlacement() if body is not None else FreeCAD.Placement()).multiply(frame)
+        container = fp.Container
+        if container is not None:
+            glob = container.getGlobalPlacement().inverse().multiply(glob)
         fp.Shape = _bake(pieces[fp.Index - 1], glob)
 
 
-def pieceToBody(split, index, name=None):
-    """Send piece ``index`` (1-based, of the full result) of ``split`` to a new body; return the body."""
+class _PlacementWatcher:
+    """Touches the SplitPieces of a body when its Placement changes.
+
+    The piece cannot link its source body (a Boolean in that body that cuts with the piece's body would make
+    the dependency graph cyclic), so a document observer does what the link would.
+    """
+
+    def slotChangedObject(self, obj, prop):
+        if prop != "Placement":
+            return
+        try:
+            if not obj.isDerivedFrom("PartDesign::Body"):
+                return
+            for o in obj.Document.Objects:
+                if o.TypeId == "Part::FeaturePython" and isinstance(getattr(o, "Proxy", None), SplitPiece):
+                    if o.SourceBody == obj:
+                        o.touch()
+        except Exception:
+            pass
+
+
+_watcher = _PlacementWatcher()
+FreeCAD.addDocumentObserver(_watcher)
+
+
+def pieceToBody(split, index, name=None, container=None):
+    """Send piece ``index`` (1-based, of the full result) of ``split`` to a new body; return the body.
+
+    With ``container`` (an ``App::Part``) the piece and the new body go into it and the piece is computed
+    in its frame; without, both are at the document root in global coordinates.
+    """
     doc = split.Document
     piece = doc.addObject("Part::FeaturePython", name or ("%sPiece%d" % (split.Name, index)))
     SplitPiece(piece)
+    _attach_view(piece, "ViewProviderSplitPiece")
+    if container is not None:
+        container.addObject(piece)
+        piece.Container = container
     piece.Split = split
+    piece.SourceBody = _body_of(split)
     piece.Index = index
     doc.recompute()
     body = doc.addObject("PartDesign::Body", "Body")
+    if container is not None:
+        container.addObject(body)
     body.BaseFeature = piece
     doc.recompute()
+    _hide(piece)
     return body

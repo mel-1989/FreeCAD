@@ -11,6 +11,7 @@ import FreeCAD
 import Part
 
 import PartDesignMultibody as MB
+from PartDesignMultibody import _body_of
 
 V = FreeCAD.Vector
 REL = 1e-9
@@ -516,6 +517,104 @@ class TestMultibodySplit(BodyCase):
         self.doc.recompute()
         self.assertTrue(sp.Shape.isNull())
         self.assertTrue(piece.Shape.isNull())
+
+
+class TestMultibodyContainer(BodyCase):
+    """Slice 2: the Container frame of SplitPiece."""
+
+    def global_bbox(self, obj):
+        s = obj.Shape.copy()
+        s.Placement = FreeCAD.Placement()
+        s.transformShape(obj.getGlobalPlacement().toMatrix())
+        return s.BoundBox
+
+    def assertBoxes(self, a, b, tol):
+        for k in ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"):
+            self.assertLess(abs(getattr(a, k) - getattr(b, k)), tol, k)
+
+    def nested(self):
+        part = self.doc.addObject("App::Part", "Part")
+        part.Placement = FreeCAD.Placement(V(100, 0, 0), FreeCAD.Rotation(V(0, 0, 1), 30))
+        body = self.doc.addObject("PartDesign::Body", "Nested")
+        part.addObject(body)
+        box = body.newObject("PartDesign::AdditiveBox", "NestedBox")
+        box.Length, box.Width, box.Height = 40, 20, 10
+        self.doc.recompute()
+        return part, body
+
+    def source_piece_box(self, split, i):
+        c = split.Shape.Solids[i].copy()
+        c.transformShape(_body_of(split).getGlobalPlacement().toMatrix())
+        return c.BoundBox
+
+    def test_container_frame_survives_part_and_body_moves(self):
+        part, body = self.nested()
+        sp = MB.makeSplit(body, [self.datum(15, body)])
+        nb = MB.pieceToBody(sp, 2, container=part)
+        piece = nb.BaseFeature
+        self.assertEqual(piece.Container, part)
+        self.assertEqual(nb.getParentGeoFeatureGroup(), part)
+        self.assertEqual(piece.getParentGeoFeatureGroup(), part)
+        self.assertBoxes(self.global_bbox(nb), self.source_piece_box(sp, 1), 1e-6)
+        part.Placement = FreeCAD.Placement(V(-20, 50, 7), FreeCAD.Rotation(V(1, 1, 0), 70))
+        self.doc.recompute()
+        self.assertBoxes(self.global_bbox(nb), self.source_piece_box(sp, 1), 1e-6)
+        body.Placement = FreeCAD.Placement(V(3, 4, 5), FreeCAD.Rotation(V(0, 1, 0), 20))
+        self.doc.recompute()
+        self.assertEqual(piece.State.count("Invalid"), 0)
+        self.assertBoxes(self.global_bbox(nb), self.source_piece_box(sp, 1), 1e-6)
+        self.assertTrue(near(nb.Shape.Volume, 5000.0))
+
+    def test_container_persists_and_empty_container_is_global(self):
+        part, body = self.nested()
+        sp = MB.makeSplit(body, [self.datum(15, body)])
+        nb = MB.pieceToBody(sp, 2, container=part)
+        free = MB.pieceToBody(sp, 1)
+        self.assertIsNone(free.BaseFeature.Container)
+        self.assertEqual(free.getParentGeoFeatureGroup(), None)
+        self.assertBoxes(self.global_bbox(free), self.source_piece_box(sp, 0), 1e-6)
+        path = os.path.join(tempfile.mkdtemp(), "c.FCStd")
+        self.doc.saveAs(path)
+        piece_name, body_name = nb.BaseFeature.Name, nb.Name
+        FreeCAD.closeDocument(self.doc.Name)
+        self.doc = FreeCAD.openDocument(path)
+        piece = self.doc.getObject(piece_name)
+        self.assertEqual(piece.Container.Name, "Part")
+        self.doc.recompute()
+        self.assertEqual([o.Name for o in self.doc.Objects if "Invalid" in o.State], [])
+        self.assertBoxes(self.global_bbox(self.doc.getObject(body_name)), self.source_piece_box(self.doc.getObject("Split"), 1), 1e-6)
+
+    def test_nested_piece_recomputes_clean(self):
+        part, body = self.nested()
+        sp = MB.makeSplit(body, [self.datum(15, body)])
+        FreeCAD.Console.PrintMessage("")
+        MB.pieceToBody(sp, 2, container=part)
+        self.doc.recompute()
+        self.assertEqual([o.Name for o in self.doc.Objects if "Invalid" in o.State], [])
+
+    def close_reopened(self, reopened):
+        """Close the reopened new part and the source it pulled in, and give tearDown a document to close."""
+        for name in (reopened.Name, "source"):
+            if name in FreeCAD.listDocuments():
+                FreeCAD.closeDocument(name)
+        self.doc = FreeCAD.newDocument("MultibodySplit")
+
+    def test_boolean_with_the_piece_body_has_no_cycle_and_follows_the_body(self):
+        sp = MB.makeSplit(self.body, [self.datum(15)])
+        nb = MB.pieceToBody(sp, 2)
+        cut = self.body.newObject("PartDesign::Boolean", "Cut")
+        cut.Type = "Cut"
+        cut.setObjects([nb])
+        self.doc.recompute()
+        self.assertEqual([o.Name for o in self.doc.Objects if "Invalid" in o.State], [])
+        self.assertTrue(near(cut.Shape.Volume, 3000.0))
+        self.body.Placement = FreeCAD.Placement(V(7, 8, 9), FreeCAD.Rotation(V(0, 0, 1), 25))
+        self.doc.recompute()
+        want = sp.Shape.Solids[1].copy()
+        want.transformShape(self.body.getGlobalPlacement().toMatrix())
+        got = nb.Shape.BoundBox
+        for k in ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"):
+            self.assertLess(abs(getattr(got, k) - getattr(want.BoundBox, k)), 1e-6, k)
 
 
 if __name__ == "__main__":

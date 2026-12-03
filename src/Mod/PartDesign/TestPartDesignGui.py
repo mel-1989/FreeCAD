@@ -40,6 +40,9 @@ from PartDesignTests.TestMaterial import TestMaterial
 from PartDesignTests.TestActiveObject import TestActiveObject
 from PartDesignTests.TestSuppressed import TestSuppressedStrikethrough
 
+# Multibody GUI (cad-fork G15 slice 2)
+from PartDesignTests.TestMultibodyGui import TestMultibodyGui
+
 
 # timer runs this class in order to access modal dialog
 class CallableCheckWorkflow:
