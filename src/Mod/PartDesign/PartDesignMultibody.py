@@ -403,22 +403,31 @@ class SplitPiece:
 
 
 class _PlacementWatcher:
-    """Touches the SplitPieces of a body when its Placement changes.
+    """Touches what follows a Placement it cannot see through a link.
 
-    The piece cannot link its source body (a Boolean in that body that cuts with the piece's body would make
-    the dependency graph cyclic), so a document observer does what the link would.
+    The SplitPieces of a body whose Placement changes (a link to the body would make a Boolean in that body
+    that uses the piece's body cyclic), and the LinkedSolids, in any open document, whose source is a body
+    of the document of a body or App::Part that moves (a cross-document link only follows the body itself).
     """
 
     def slotChangedObject(self, obj, prop):
         if prop != "Placement":
             return
         try:
-            if not obj.isDerivedFrom("PartDesign::Body"):
+            is_body = obj.isDerivedFrom("PartDesign::Body")
+            if not (is_body or obj.isDerivedFrom("App::Part")):
                 return
-            for o in obj.Document.Objects:
-                if o.TypeId == "Part::FeaturePython" and isinstance(getattr(o, "Proxy", None), SplitPiece):
-                    if o.SourceBody == obj:
-                        o.touch()
+            if is_body:
+                for o in obj.Document.Objects:
+                    if o.TypeId == "Part::FeaturePython" and isinstance(getattr(o, "Proxy", None), SplitPiece):
+                        if o.SourceBody == obj:
+                            o.touch()
+            for d in list(FreeCAD.listDocuments().values()):
+                for o in d.Objects:
+                    if o.TypeId == "Part::FeaturePython" and isinstance(getattr(o, "Proxy", None), LinkedSolid):
+                        src = o.Source
+                        if src is not None and src.Document == obj.Document:
+                            o.touch()
         except Exception:
             pass
 
@@ -510,6 +519,10 @@ def insertIntoNewPart(body, path, name=None):
     if shape.isNull() or not shape.Solids:
         raise ValueError("the body has no solid to insert")
     path = os.fspath(path)
+    target = os.path.realpath(path)
+    for d in FreeCAD.listDocuments().values():
+        if d.FileName and os.path.realpath(d.FileName) == target:
+            raise ValueError("%s is the file of the open document %s: choose another file" % (path, d.Name))
     existed = os.path.exists(path)
     doc = FreeCAD.newDocument(os.path.splitext(os.path.basename(path))[0] or "Part")
     try:
@@ -519,6 +532,7 @@ def insertIntoNewPart(body, path, name=None):
         LinkedSolid(linked)
         _attach_view(linked, "ViewProviderLinkedSolid")
         linked.Source = body
+        doc.recompute()
         new_body = doc.addObject("PartDesign::Body", "Body")
         new_body.BaseFeature = linked
         doc.recompute()

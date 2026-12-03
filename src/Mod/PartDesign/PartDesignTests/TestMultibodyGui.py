@@ -508,3 +508,22 @@ class TestMultibodyGui(GuiCase):
         self.assertFalse(self.box_check("keep_2").isChecked())
         self.assertTrue(self.box_check("newBody_2").isChecked())
         self.assertEqual(list(self.panel().split.Keep), [1, 3])
+
+    def test_closing_the_document_closes_the_panel(self):
+        self.command("PartDesign_MultibodySplit")
+        self.assertIsNotNone(G.active_panel)
+        other = FreeCAD.newDocument("MultibodyGuiOther")
+        try:
+            FreeCAD.closeDocument(self.doc.Name)
+            pump(10)
+            self.assertIsNone(G.active_panel)
+            self.assertFalse(FreeCADGui.Control.activeDialog())
+            FreeCADGui.Selection.clearSelection()
+            ob = other.addObject("PartDesign::AdditiveBox", "B")
+            other.recompute()
+            FreeCADGui.Selection.addSelection(other.Name, ob.Name, "Edge1")
+            self.assertEqual(len(FreeCADGui.Selection.getSelectionEx()), 1)  # the gate is gone
+        finally:
+            FreeCADGui.Selection.clearSelection()
+            FreeCAD.closeDocument(other.Name)
+            self.doc = FreeCAD.newDocument("MultibodyGui")

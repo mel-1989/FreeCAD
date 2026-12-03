@@ -290,6 +290,7 @@ class SplitPanel:
         global active_panel
         self.body = body
         self.doc = body.Document
+        self.docname = self.doc.Name
         self.gdoc = Gui.getDocument(self.doc.Name)
         self.edit = split is not None
         self.done = False
@@ -631,6 +632,17 @@ class SplitPanel:
             if vis is not None and vo is not None and vo.Visibility != vis:
                 vo.Visibility = vis
 
+    def abandon(self):
+        """The document is gone: nothing to abort or restore, only the gate, the observer and the dialog."""
+        global active_panel
+        if self.done:
+            return
+        self.done = True
+        self._unregister()
+        if active_panel is self:
+            active_panel = None
+        QtCore.QTimer.singleShot(0, self._close_dialog)
+
     def _close_dialog(self):
         # a direct call of accept() or reject() leaves the dialog on screen; the framework removes it first
         if active_panel is None and Gui.Control.activeDialog():
@@ -822,6 +834,28 @@ class _Manipulator:
         return out
 
 
+class _DocumentWatcher:
+    """Closes the Split panel when its document is closed under it (the document is still listed while the
+    signal runs, so the check is deferred one turn of the event loop)."""
+
+    def slotDeletedDocument(self, doc):
+        if active_panel is not None:
+            QtCore.QTimer.singleShot(0, self._check)
+
+    @staticmethod
+    def _check():
+        panel = active_panel
+        if panel is None:
+            return
+        try:
+            gone = panel.docname not in FreeCAD.listDocuments() or panel.doc.Name != panel.docname
+        except Exception:  # the document object is already deleted
+            gone = True
+        if gone:
+            panel.abandon()
+
+
+_document_watcher = None
 _manipulator = None
 
 
@@ -829,6 +863,10 @@ def register():
     global _manipulator
     for name, cls in COMMANDS:
         Gui.addCommand(name, cls())
+    global _document_watcher
+    if _document_watcher is None:
+        _document_watcher = _DocumentWatcher()
+        FreeCAD.addDocumentObserver(_document_watcher)
     if _manipulator is None:
         _manipulator = _Manipulator()
         Gui.addWorkbenchManipulator(_manipulator)

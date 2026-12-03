@@ -690,5 +690,54 @@ class TestMultibodyContainer(BodyCase):
             self.assertLess(abs(getattr(got, k) - getattr(want.BoundBox, k)), 1e-6, k)
 
 
+    def test_linked_solid_follows_the_containers_of_the_source(self):
+        self.src_dir = tempfile.mkdtemp()
+        part = self.doc.addObject("App::Part", "P")
+        part.addObject(self.body)
+        self.doc.recompute()
+        self.doc.saveAs(os.path.join(self.src_dir, "source.FCStd"))
+        new = MB.insertIntoNewPart(self.body, os.path.join(self.src_dir, "new.FCStd"))
+        nb = new.getObject("Body")
+        try:
+            for label, move in (
+                ("body", lambda: setattr(self.body, "Placement", FreeCAD.Placement(V(10, 0, 0), FreeCAD.Rotation()))),
+                ("part", lambda: setattr(part, "Placement", FreeCAD.Placement(V(0, 100, 0), FreeCAD.Rotation(V(0, 0, 1), 20)))),
+                ("outer", None),
+            ):
+                if move is None:
+                    outer = self.doc.addObject("App::Part", "O")
+                    outer.addObject(part)
+                    outer.Placement = FreeCAD.Placement(V(0, 0, 50), FreeCAD.Rotation(V(1, 0, 0), 30))
+                else:
+                    move()
+                self.doc.recompute()
+                new.recompute()
+                self.assertBoxes(nb.Shape.BoundBox, self.global_bbox(self.body), 1e-6)
+        finally:
+            FreeCAD.closeDocument(new.Name)
+
+    def test_insert_into_new_part_refuses_an_open_documents_file(self):
+        self.saved_source()
+        before = os.path.getsize(self.src_path)
+        with self.assertRaises(ValueError):
+            MB.insertIntoNewPart(self.b2, self.src_path)
+        other = FreeCAD.newDocument("OtherOpen")
+        other_path = os.path.join(self.src_dir, "other.FCStd")
+        other.saveAs(other_path)
+        try:
+            with self.assertRaises(ValueError):
+                MB.insertIntoNewPart(self.b2, os.path.join(self.src_dir, ".", "other.FCStd"))
+            self.assertNotIn("source", [d for d in FreeCAD.listDocuments() if d == "source"])
+        finally:
+            FreeCAD.closeDocument(other.Name)
+        self.assertEqual(os.path.getsize(self.src_path), before)
+        # a path that exists but is open nowhere is overwritten
+        old = os.path.join(self.src_dir, "old.FCStd")
+        open(old, "w").write("x")
+        new = MB.insertIntoNewPart(self.b2, old)
+        FreeCAD.closeDocument(new.Name)
+        self.assertGreater(os.path.getsize(old), 10)
+
+
 if __name__ == "__main__":
     unittest.main()
