@@ -731,6 +731,13 @@ class TestMultibodyContainer(BodyCase):
         finally:
             FreeCAD.closeDocument(other.Name)
         self.assertEqual(os.path.getsize(self.src_path), before)
+        # the same file under another case (case-insensitive file systems) is refused too, nothing written
+        files = sorted(os.listdir(self.src_dir))
+        swapped = os.path.join(self.src_dir, os.path.basename(self.src_path).swapcase())
+        with self.assertRaises(ValueError):
+            MB.insertIntoNewPart(self.b2, swapped)
+        self.assertEqual(sorted(os.listdir(self.src_dir)), files)
+        self.assertEqual(os.path.getsize(self.src_path), before)
         # a path that exists but is open nowhere is overwritten
         old = os.path.join(self.src_dir, "old.FCStd")
         open(old, "w").write("x")

@@ -428,8 +428,8 @@ class _PlacementWatcher:
                         src = o.Source
                         if src is not None and src.Document == obj.Document:
                             o.touch()
-        except Exception:
-            pass
+        except Exception as e:
+            FreeCAD.Console.PrintError("Multibody placement observer: %s\n" % e)
 
 
 _watcher = _PlacementWatcher()
@@ -507,6 +507,16 @@ class LinkedSolid:
         fp.Shape = _bake(local, src.getGlobalPlacement())
 
 
+def _same_file(a, b):
+    """True when ``a`` and ``b`` name the same file: ``samefile`` when both exist, else case-folded real paths."""
+    try:
+        if os.path.exists(a) and os.path.exists(b):
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.realpath(a)).casefold() == os.path.normcase(os.path.realpath(b)).casefold()
+
+
 def insertIntoNewPart(body, path, name=None):
     """Save a new part file at ``path`` whose body is based on the solid of ``body``; return the new document.
 
@@ -519,9 +529,8 @@ def insertIntoNewPart(body, path, name=None):
     if shape.isNull() or not shape.Solids:
         raise ValueError("the body has no solid to insert")
     path = os.fspath(path)
-    target = os.path.realpath(path)
     for d in FreeCAD.listDocuments().values():
-        if d.FileName and os.path.realpath(d.FileName) == target:
+        if d.FileName and _same_file(path, d.FileName):
             raise ValueError("%s is the file of the open document %s: choose another file" % (path, d.Name))
     existed = os.path.exists(path)
     doc = FreeCAD.newDocument(os.path.splitext(os.path.basename(path))[0] or "Part")

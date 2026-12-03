@@ -581,13 +581,27 @@ class SplitPanel:
             for i in sorted(self.newbody):
                 MB.pieceToBody(self.split, i, container=self.container)
         except Exception as e:
+            # nothing stays half-committed: abort, then reopen the panel's transaction so the panel can go on
             self._abort()
             FreeCAD.Console.PrintError("Split: %s\n" % e)
-            self._finish()
-            return True
+            self._restart()
+            self.say(str(e))
+            return False
         self.doc.commitTransaction()
         self._finish()
         return True
+
+    def _restart(self):
+        """After an aborted accept: a fresh transaction and, when the Split was new, a fresh empty Split."""
+        self._busy = True
+        try:
+            self.doc.openTransaction("Edit split" if self.edit else "Split body")
+            if not self.edit:
+                self.split = MB.makeSplit(self.body, [])
+            self._show_origin()
+        finally:
+            self._busy = False
+        self.refresh()
 
     def reject(self):
         if self.done:
