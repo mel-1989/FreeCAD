@@ -86,6 +86,7 @@ set(PartDesign_TestScripts
     PartDesignTests/TestMultibodySplit.py
     PartDesignTests/TestFeatureDepth.py
     PartDesignTests/TestTwistSweep.py
+    PartDesignTests/TestBoundary.py
     PartDesignTests/TestSketch.py
 )
 

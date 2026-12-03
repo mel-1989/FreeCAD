@@ -934,3 +934,313 @@ def makeTwistSweep(body, profile, spine, twist=0.0, end_scale=1.0, guide=None, s
     fp.Reverse = bool(reverse)
     body.Document.recompute()
     return fp
+
+
+# ----------------------------------------------------------------------------------------------
+# Boundary (slice 5a)
+# ----------------------------------------------------------------------------------------------
+
+TOL_GORDON = 1.0e-4  # fixed: the probe measured no effect on an exact network
+TOL_HIT = 1.0e-6  # a guide meets a profile, and the patches sew, within this
+
+MSG_B_PROFILES = "a boundary needs at least two profiles"
+MSG_B_GUIDES = "a boundary needs at least two guides"
+MSG_B_WIRE = "each profile must be one closed planar wire"
+MSG_B_RUN = "each guide must run from the first profile to the last"
+MSG_B_CROSS = "each guide must cross every profile in order"
+MSG_B_NETWORK = "the profiles and guides do not form a network"
+MSG_B_SURFACE = "the boundary surface failed"
+MSG_B_FAILED = "the boundary failed"
+MSG_B_CONNECTED = "the boundary is not connected to the body"
+MSG_B_UNTOUCHED = "the boundary does not touch the body"
+MSG_B_NO_BASE = "a boundary cut needs a base solid"
+MSG_B_NO_SURFACE = "the Surface module is not available"
+
+
+def _load_surface():
+    """The optional ``Surface`` module (built with ``BUILD_SURFACE``); tests patch this to raise ``ImportError``."""
+    import Surface
+
+    return Surface
+
+
+class ViewProviderBoundary(ViewProviderFeature):
+    """Draws a boundary boss; 5a has no task panel yet (editing is by property)."""
+
+    icon = "PartDesign_Boundary"
+    fallback = ":/icons/PartDesign_AdditiveLoft.svg"
+
+
+class ViewProviderBoundaryCut(ViewProviderBoundary):
+    icon = "PartDesign_SubtractiveBoundary"
+    fallback = ":/icons/PartDesign_SubtractiveLoft.svg"
+
+
+def _vkey_index(points, p, tol=1e-5):
+    for i, q in enumerate(points):
+        if (q - p).Length <= tol:
+            return i
+    return None
+
+
+def _split_profile(wire, hits):
+    """Cut the closed ``wire`` at the points ``hits`` (one per guide, in guide order); returns
+    ``[(guide_from, guide_to, Wire)]``, one wire per stretch between neighbouring hits, in loop order."""
+    pts = [hits[i] for i in range(len(hits))]
+    for i in range(len(pts)):
+        for j in range(i):
+            if (pts[i] - pts[j]).Length <= 1e-6:
+                raise ValueError(MSG_B_NETWORK)
+    fused = wire.generalFuse([Part.Vertex(p) for p in pts], 1e-7)[0]
+    edges = list(fused.Edges)
+    nodes = []  # distinct end points of the pieces
+    ends = []
+    for e in edges:
+        pair = []
+        for p in (e.valueAt(e.FirstParameter), e.valueAt(e.LastParameter)):
+            k = _vkey_index(nodes, p)
+            if k is None:
+                nodes.append(p)
+                k = len(nodes) - 1
+            pair.append(k)
+        ends.append(pair)
+    hit_node = {}
+    for g, p in enumerate(pts):
+        k = _vkey_index(nodes, p)
+        if k is None:
+            raise ValueError(MSG_B_NETWORK)
+        hit_node[k] = g
+    adj = {}
+    for i, (a, b) in enumerate(ends):
+        adj.setdefault(a, []).append((i, b))
+        adj.setdefault(b, []).append((i, a))
+    start = _vkey_index(nodes, pts[0])
+    cur, gfrom = start, 0
+    used, chain, out = set(), [], []
+    for _ in range(len(edges) + 1):
+        cand = [t for t in adj.get(cur, []) if t[0] not in used]
+        if not cand:
+            break
+        i, other = cand[0]
+        used.add(i)
+        chain.append(edges[i])
+        cur = other
+        if cur in hit_node:
+            try:
+                piece = Part.Wire(Part.sortEdges(chain)[0])
+            except Exception:
+                raise ValueError(MSG_B_NETWORK)
+            out.append((gfrom, hit_node[cur], piece))
+            gfrom, chain = hit_node[cur], []
+    if len(used) != len(edges) or chain or len(out) != len(pts):
+        raise ValueError(MSG_B_NETWORK)
+    return out
+
+
+class Boundary:
+    """Proxy of a ``Boundary`` (PartDesign::FeatureAdditivePython, or FeatureSubtractivePython): the solid
+    bounded by closed profiles and guide curves, one Gordon surface per pair of neighbouring guides."""
+
+    def __init__(self, fp):
+        fp.addProperty("App::PropertyLinkList", "Profiles", "Boundary", "Sketches of the body, one closed planar wire each: the first and last are the ends, middle ones follow in order along the guides")
+        fp.addProperty("App::PropertyLinkSubList", "Guides", "Boundary", "Guide edges, each running from the first profile to the last")
+        fp.addProperty("App::PropertyBool", "Subtractive", "Boundary", "Cut instead of add (fixed when the feature is made)", 0, True)
+        fp.Proxy = self
+
+    def execute(self, fp):
+        try:
+            self._execute(fp)
+        except ValueError as e:
+            _fail(fp, str(e))
+        except Exception as e:  # OCCT and the Surface module raise their own types
+            _fail(fp, "%s: %s" % (MSG_B_FAILED, str(e)[:120]))
+
+    # -- inputs ------------------------------------------------------------------------------
+    @staticmethod
+    def _profile(sk, body):
+        shape = getattr(sk, "Shape", None)
+        if shape is None or shape.isNull() or len(shape.Wires) != 1 or len(shape.Edges) != len(shape.Wires[0].Edges):
+            raise ValueError(MSG_B_WIRE)
+        wire = _bake(shape.Wires[0], _to_local(sk, body).multiply(shape.Wires[0].Placement))
+        if not wire.isClosed():
+            raise ValueError(MSG_B_WIRE)
+        try:
+            face = Part.Face(wire)
+            if type(face.Surface).__name__ != "Plane" or not face.isValid():
+                raise ValueError(MSG_B_WIRE)
+        except Part.OCCError:
+            raise ValueError(MSG_B_WIRE)
+        return wire
+
+    @staticmethod
+    def _guides(fp, body):
+        out = []
+        for link in fp.Guides:
+            if not link or link[0] is None:
+                raise ValueError(MSG_B_RUN)
+            try:
+                obj, edges = _link_edges(link, MSG_B_RUN)
+            except ValueError:
+                raise ValueError(MSG_B_RUN)
+            for e in edges:
+                out.append(_edge_in_body(e, obj, body))
+        return out
+
+    def _orient(self, guides, wires):
+        """[(edge running from the first profile to the last, parameter of the hit on every profile)]."""
+        first, last = wires[0], wires[-1]
+        out = []
+        for g in guides:
+            if g.ShapeType != "Edge" or g.isClosed():
+                raise ValueError(MSG_B_RUN)
+            a, b = g.valueAt(g.FirstParameter), g.valueAt(g.LastParameter)
+            if (a - b).Length <= TOL_HIT:
+                raise ValueError(MSG_B_RUN)
+            hit = {}
+            ok = False
+            for flip in (False, True):
+                p, q = (b, a) if flip else (a, b)
+                d0 = first.distToShape(Part.Vertex(p))
+                d1 = last.distToShape(Part.Vertex(q))
+                if d0[0] <= TOL_HIT and d1[0] <= TOL_HIT:
+                    ok = True
+                    hit = {0: d0[1][0][0], len(wires) - 1: d1[1][0][0]}  # the points on the profiles
+                    break
+            if not ok:
+                raise ValueError(MSG_B_RUN)
+            edge = g
+            if flip:
+                edge = g.copy()
+                edge.reverse()
+            # where the guide meets each middle profile, and in which order along the guide
+            curve = g.Curve
+            sign = -1.0 if flip else 1.0
+            ts = [sign * curve.parameter(a if not flip else b)]
+            for k in range(1, len(wires) - 1):
+                d = wires[k].distToShape(g)
+                if d[0] > TOL_HIT:
+                    raise ValueError(MSG_B_CROSS)
+                hit[k] = d[1][0][0]
+                ts.append(sign * curve.parameter(d[1][0][1]))
+            ts.append(sign * curve.parameter(b if not flip else a))
+            if any(ts[i + 1] <= ts[i] + 1e-9 for i in range(len(ts) - 1)):
+                raise ValueError(MSG_B_CROSS)
+            out.append((edge, hit))
+        return out
+
+    # -- the tool ------------------------------------------------------------------------------
+    def _tool(self, wires, oriented, surface):
+        n = len(oriented)
+        splits = []
+        for k, w in enumerate(wires):
+            splits.append(_split_profile(w, {i: oriented[i][1][k] for i in range(n)}))
+        if any(len(s) != n for s in splits):
+            raise ValueError(MSG_B_NETWORK)
+        patches = []
+        used = [set() for _ in wires]
+        for (ga, gb, w0) in splits[0]:
+            pieces = [w0]
+            for k in range(1, len(wires)):
+                cands = [i for i, (a, b, _w) in enumerate(splits[k]) if {a, b} == {ga, gb} and i not in used[k]]
+                if not cands:
+                    raise ValueError(MSG_B_NETWORK)
+                if len(cands) > 1:
+                    cands.sort(key=lambda i: (splits[k][i][2].CenterOfMass - w0.CenterOfMass).Length)
+                used[k].add(cands[0])
+                pieces.append(splits[k][cands[0]][2])
+            try:
+                res = surface.makeGordon(pieces, [oriented[ga][0], oriented[gb][0]], tolerance=TOL_GORDON)
+            except Exception as e:
+                status = str(e).split(":")[0].strip().split(" ")[0]
+                raise ValueError("%s: %s" % (MSG_B_SURFACE, status))
+            patches.append(res["surface"])
+        try:
+            faces = [Part.Face(s) for s in patches]
+            caps = [Part.Face(wires[0]), Part.Face(wires[-1])]
+            comp = Part.Compound(faces + caps)
+            comp.sewShape(TOL_HIT)
+            if not comp.Shells or len(comp.Shells) != 1 or not comp.Shells[0].isClosed():
+                raise ValueError(MSG_B_FAILED)
+            tool = Part.Solid(comp.Shells[0])
+            if tool.Volume < 0:
+                tool.reverse()
+        except Part.OCCError:
+            raise ValueError(MSG_B_FAILED)
+        if tool.isNull() or not tool.isValid() or not tool.Volume > 0 or not _bop_clean(tool):
+            raise ValueError(MSG_B_FAILED)
+        return tool
+
+    def _execute(self, fp):
+        cut = fp.TypeId == "PartDesign::FeatureSubtractivePython"
+        body = _body_of(fp)
+        profiles = [p for p in fp.Profiles if p is not None]
+        if len(profiles) < 2:
+            raise ValueError(MSG_B_PROFILES)
+        base = None
+        if fp.BaseFeature is not None and not fp.BaseFeature.Shape.isNull() and fp.BaseFeature.Shape.Solids:
+            base = fp.BaseFeature.Shape
+        elif cut:
+            raise ValueError(MSG_B_NO_BASE)
+        wires = [self._profile(p, body) for p in profiles]
+        guides = self._guides(fp, body)
+        if len(guides) < 2:
+            raise ValueError(MSG_B_GUIDES)
+        try:
+            surface = _load_surface()
+        except ImportError:
+            raise ValueError(MSG_B_NO_SURFACE)
+        oriented = self._orient(guides, wires)
+        tool = self._tool(wires, oriented, surface)
+        fp.AddSubShape = tool
+        if base is None:
+            result = tool
+        elif cut:
+            result = _combine(base, tool, True)
+            if result.isNull() or result.Volume > base.Volume * (1 + 1e-9):
+                raise ValueError(MSG_B_FAILED)
+            if base.Volume - result.Volume < 1e-9 * base.Volume:
+                raise ValueError(MSG_B_UNTOUCHED)
+        else:
+            result = _combine(base, tool, False)
+            if result.isNull() or result.Volume < base.Volume * (1 - 1e-9):
+                raise ValueError(MSG_B_FAILED)
+        if not result.Volume > 0:
+            raise ValueError(MSG_B_FAILED)
+        if base is not None and len(base.Solids) == 1 and len(result.Solids) != 1:
+            raise ValueError(MSG_B_CONNECTED if not cut else MSG_B_FAILED)
+        _finish(fp, result)
+
+
+def makeBoundary(body, profiles, guides, subtractive=False, name="Boundary"):
+    """Add to ``body`` (cut out of it when ``subtractive``) the solid bounded by ``profiles`` and ``guides``;
+    return the feature.
+
+    ``profiles`` are two or more objects holding one closed planar wire each (sketches of the body): the first
+    and last are the ends, middle ones follow in order along the guides. ``guides`` are curves that run from the
+    first profile to the last, each given as an object (every one of its edges is a guide), as
+    ``(object, "EdgeN")`` or as ``(object, ["EdgeN", ...])``. Between two neighbouring guides the side is the
+    Gordon surface of the two guides and the profile pieces between them (a ruled side where those are
+    straight); the ends are the planar faces of the first and last profile. Needs the ``Surface`` module.
+    """
+    typeid = "PartDesign::FeatureSubtractivePython" if subtractive else "PartDesign::FeatureAdditivePython"
+    fp = _new_feature(body, typeid, name)
+    Boundary(fp)
+    _attach_view(fp, ViewProviderBoundaryCut if subtractive else ViewProviderBoundary)
+
+    links = []
+    for item in guides:
+        if isinstance(item, (tuple, list)):
+            obj, sub = item
+            subs = [sub] if isinstance(sub, str) else list(sub)
+        else:
+            obj, subs = item, []
+        if not subs:
+            shape = getattr(obj, "Shape", None)
+            subs = ["Edge%d" % (i + 1) for i in range(len(shape.Edges))] if shape is not None and not shape.isNull() else []
+        if subs:
+            links.append((obj, subs))
+    fp.Profiles = list(profiles)
+    fp.Guides = links
+    fp.Subtractive = bool(subtractive)
+    body.Document.recompute()
+    return fp
