@@ -827,3 +827,30 @@ class TestFeatureDepthGui(FeatureCase):
         pump(5)
         self.assertEqual(dome.TypeId, "PartDesign::FeatureAdditivePython")
         self.assertNotIn("Invalid", dome.State)
+
+    def test_twist_sweep_view_provider_is_attached_and_survives_reopen(self):
+        import Part
+        from PartDesignTests.TestTwistSweep import square
+        body, box = self.box("Slab", (60, 60, 10))
+        p0 = FreeCAD.Vector(30, 30, 10)
+        prof = body.newObject("Sketcher::SketchObject", "Profile")
+        prof.Placement = FreeCAD.Placement(p0, FreeCAD.Rotation())
+        for g in square(5, 20, 0):
+            prof.addGeometry(g)
+        sp = body.newObject("Sketcher::SketchObject", "Spine")
+        sp.Placement = FreeCAD.Placement(p0, FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), FreeCAD.Vector(0, 0, 1)))
+        sp.addGeometry(Part.LineSegment(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(50, 0, 0)))
+        self.doc.recompute()
+        fp = PF.makeTwistSweep(body, prof, sp, 90.0, 1.0)
+        pump()
+        self.assertIsInstance(fp.ViewObject.Proxy, PF.ViewProviderTwistSweep)
+        self.assertFalse(FreeCADGui.getIcon(":/icons/PartDesign_AdditivePipe.svg").isNull())
+        path = os.path.join(tempfile.mkdtemp(), "twist.FCStd")
+        name = fp.Name
+        self.doc.saveAs(path)
+        FreeCAD.closeDocument(self.doc.Name)
+        self.doc = FreeCAD.openDocument(path)
+        pump()
+        again = self.doc.getObject(name)
+        self.assertIsInstance(again.Proxy, PF.TwistSweep)
+        self.assertIsNotNone(again.ViewObject.Proxy)

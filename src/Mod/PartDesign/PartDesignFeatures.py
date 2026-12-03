@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Dome, rib and indent for PartDesign (cad-fork G15 slice 3a).
+"""Dome, rib, indent and twisted sweep for PartDesign (cad-fork G15 slices 3a and 4a).
 
 Three Python features of a body, each a ``PartDesign::FeatureAdditivePython`` or
 ``PartDesign::FeatureSubtractivePython`` whose proxy computes the shape itself (the C++ side only
@@ -15,6 +15,11 @@ inside the solid. ``makeRib``: a straight line of a sketch thickened into a wall
 meets the body (generic rib practice), trimmed against the body's bounding box. ``makeIndent``: the
 tool body offset outward by a clearance (OCCT ``BRepOffsetAPI_MakeOffsetShape``) removed from the
 body, with an optional wrap of material outside the base.
+
+``makeTwistSweep`` (slice 4a): a closed profile swept along a line or an arc while it turns about the
+spine (right-hand twist) and scales linearly (Cavalieri's principle gives V = A L (1 + s + s^2) / 3 on a straight
+spine whatever the twist). It is built with OCCT ``BRepOffsetAPI_MakePipeShell`` on the spine with one auxiliary
+spine that carries the rotation (a helix, or a B-spline wound around an arc) and exactly two sections.
 
 Distances in mm, angles in degrees. Public sources (no software read): the volume formulas of the
 spherical cap and the ellipsoid, the generic descriptions of dome, rib and indent in public CAD
@@ -52,6 +57,17 @@ MSG_NO_SOLID = "tool has no solid"
 MSG_NEGATIVE = "clearance and thickness must not be negative"
 MSG_UNTOUCHED = "the tool does not touch the target"
 MSG_CONTAINS = "the tool contains the target body"
+MSG_PROFILE = "the profile must be one closed planar wire"
+MSG_SPINE = "the spine must be one line or arc"
+MSG_SPINE_START = "the spine must start on the profile plane"
+MSG_PERP = "the profile must be perpendicular to the spine"
+MSG_SCALE = "end scale must be positive"
+MSG_GUIDE_SCALE = "a guide sets the scale: leave the end scale at 1"
+MSG_GUIDE_LINE = "the guide must be a straight line beside a straight spine"
+MSG_GUIDE_PLANE = "the guide must lie in a plane with the spine, reach from the profile plane to the end plane and not touch the spine"
+MSG_SWEEP = "the sweep failed"
+MSG_SWEEP_CONNECTED = "the sweep is not connected to the body"
+MSG_SWEEP_UNTOUCHED = "the sweep does not touch the body"
 
 
 # ----------------------------------------------------------------------------------------------
@@ -568,5 +584,310 @@ def makeIndent(body, tool, clearance=0.0, thickness=0.0, join="Intersection", na
     fp.Clearance = clearance
     fp.Thickness = thickness
     fp.Join = join
+    body.Document.recompute()
+    return fp
+
+
+# ----------------------------------------------------------------------------------------------
+# Twisted and scaled sweep
+# ----------------------------------------------------------------------------------------------
+
+TOL_PLANE = 1.0e-7
+AUX_RADIUS = 8.0  # radius of the auxiliary spine around the spine: it only carries the rotation, any radius works
+
+
+class ViewProviderTwistSweep(ViewProviderFeature):
+    """Draws a twisted sweep; the task panel comes with slice 4b, so editing does nothing yet."""
+
+    icon = "PartDesign_AdditivePipe"
+    fallback = ":/icons/PartDesign_AdditivePipe.svg"
+
+    def getIcon(self):
+        return self.fallback
+
+    def setEdit(self, vobj, mode=0):
+        return False
+
+
+class ViewProviderTwistCut(ViewProviderTwistSweep):
+    icon = "PartDesign_SubtractivePipe"
+    fallback = ":/icons/PartDesign_SubtractivePipe.svg"
+
+
+def _link_edges(link, what):
+    """(object, [edges of the link]) of a LinkSub value: the named edge, or every edge when none is named."""
+    if not link or link[0] is None:
+        raise ValueError(what)
+    obj, subs = link[0], list(link[1] or [])
+    shape = getattr(obj, "Shape", None)
+    if shape is None or shape.isNull():
+        raise ValueError(what)
+    if not subs:
+        return obj, list(shape.Edges)
+    edges = []
+    for sub in subs:
+        try:
+            e = shape.getElement(sub)
+        except Exception:
+            raise ValueError(what)
+        if e.ShapeType != "Edge":
+            raise ValueError(what)
+        edges.append(e)
+    return obj, edges
+
+
+def _edge_in_body(edge, obj, body):
+    return _bake(edge, _to_local(obj, body).multiply(edge.Placement))
+
+
+def _edge_geometry(edge):
+    """(kind, P0, P1, t0, centre) of a baked line or arc edge in the edge's own direction; kind is
+    ``"line"`` or ``"arc"``, anything else (and a full circle) is refused by the caller."""
+    kind = type(edge.Curve).__name__
+    if kind in ("Line", "LineSegment"):
+        kind = "line"
+    elif kind == "Circle" and not edge.isClosed():
+        kind = "arc"
+    else:
+        return None
+    first, last = edge.FirstParameter, edge.LastParameter
+    p0, p1 = edge.valueAt(first), edge.valueAt(last)
+    t0 = edge.tangentAt(first)
+    if edge.Orientation == "Reversed":
+        p0, p1, t0 = p1, p0, edge.tangentAt(last) * -1
+    if t0.Length < 1e-12:
+        return None
+    t0 = t0 * (1.0 / t0.Length)
+    return kind, p0, p1, t0, (edge.Curve.Center if kind == "arc" else None)
+
+
+class TwistSweep:
+    """Proxy of a ``TwistSweep`` (PartDesign::FeatureAdditivePython, or FeatureSubtractivePython)."""
+
+    def __init__(self, fp):
+        fp.addProperty("App::PropertyLink", "Profile", "TwistSweep", "A sketch of the body holding one closed wire, in a plane through the spine's start and perpendicular to it")
+        fp.addProperty("App::PropertyLinkSub", "Spine", "TwistSweep", "A sketch (its only edge) or an edge of a feature of the body: one line or arc")
+        # not PropertyAngle: it silently clamps at 360 degrees, and a twist may run to several turns
+        fp.addProperty("App::PropertyQuantity", "Twist", "TwistSweep", "Total turn of the profile about the spine in degrees, right-handed about the spine's direction")
+        fp.addProperty("App::PropertyFloat", "EndScale", "TwistSweep", "Scale of the profile at the spine's end about the spine point (linear in between)")
+        fp.addProperty("App::PropertyLinkSub", "Guide", "TwistSweep", "Optional straight line beside a straight spine that sets the scale as a radius law")
+        fp.addProperty("App::PropertyBool", "Subtractive", "TwistSweep", "Cut instead of add (fixed when the feature is made)", 0, True)
+        fp.EndScale = 1.0
+        fp.Proxy = self
+
+    def execute(self, fp):
+        try:
+            self._execute(fp)
+        except ValueError as e:
+            _fail(fp, str(e))
+
+    # -- inputs ------------------------------------------------------------------------------
+    def _profile(self, fp, body):
+        sk = fp.Profile
+        if sk is None or not sk.isDerivedFrom("Sketcher::SketchObject"):
+            raise ValueError(MSG_PROFILE)
+        shape = sk.Shape
+        if shape.isNull() or len(shape.Wires) != 1 or len(shape.Edges) != len(shape.Wires[0].Edges):
+            raise ValueError(MSG_PROFILE)
+        wire = _bake(shape.Wires[0], _to_local(sk, body).multiply(shape.Wires[0].Placement))
+        if not wire.isClosed():
+            raise ValueError(MSG_PROFILE)
+        try:
+            face = Part.Face(wire)
+            plane = face.Surface
+            if type(plane).__name__ != "Plane" or not face.isValid():
+                raise ValueError(MSG_PROFILE)
+        except Part.OCCError:
+            raise ValueError(MSG_PROFILE)
+        n = plane.Axis
+        return wire, plane.Position, n * (1.0 / n.Length)
+
+    def _spine(self, fp, body):
+        try:
+            obj, edges = _link_edges(fp.Spine, MSG_SPINE)
+        except ValueError:
+            raise ValueError(MSG_SPINE)
+        if len(edges) != 1:
+            raise ValueError(MSG_SPINE)
+        edge = _edge_in_body(edges[0], obj, body)
+        geo = _edge_geometry(edge)
+        if geo is None:
+            raise ValueError(MSG_SPINE)
+        return edge, geo
+
+    def _guide(self, fp, body, kind, p0, p1, t0):
+        """The scale a guide implies: |G(L) - P1| / |G(0) - P0|."""
+        if kind != "line":
+            raise ValueError(MSG_GUIDE_LINE)
+        try:
+            obj, edges = _link_edges(fp.Guide, MSG_GUIDE_LINE)
+        except ValueError:
+            raise ValueError(MSG_GUIDE_LINE)
+        if len(edges) != 1:
+            raise ValueError(MSG_GUIDE_LINE)
+        ge = _edge_in_body(edges[0], obj, body)
+        if type(ge.Curve).__name__ not in ("Line", "LineSegment"):
+            raise ValueError(MSG_GUIDE_LINE)
+        a, b = ge.valueAt(ge.FirstParameter), ge.valueAt(ge.LastParameter)
+        if abs((a - p0).dot(t0)) > TOL_PLANE or abs((b - p1).dot(t0)) > TOL_PLANE:
+            a, b = b, a  # either end may come first
+            if abs((a - p0).dot(t0)) > TOL_PLANE or abs((b - p1).dot(t0)) > TOL_PLANE:
+                raise ValueError(MSG_GUIDE_PLANE)
+        gdir = b - a
+        if gdir.Length < 1e-9:
+            raise ValueError(MSG_GUIDE_PLANE)
+        # coplanar with the spine: the triple product of the spine direction, the guide direction and a
+        # vector between them vanishes
+        if abs((a - p0).dot(t0.cross(gdir * (1.0 / gdir.Length)))) > TOL_PLANE:
+            raise ValueError(MSG_GUIDE_PLANE)
+        d0, d1 = (a - p0).Length, (b - p1).Length
+        if d0 < TOL_PLANE or d1 < TOL_PLANE or (a - p0).dot(b - p1) <= 0:
+            raise ValueError(MSG_GUIDE_PLANE)
+        return d1 / d0
+
+    # -- the sweep ---------------------------------------------------------------------------
+    @staticmethod
+    def _scaled(wire, scale):
+        out = wire.copy()
+        if abs(scale - 1.0) > 1e-15:
+            m = FreeCAD.Matrix()
+            m.scale(scale, scale, scale)
+            out = out.transformShape(m, True)
+        return out
+
+    def _tool(self, wire_body, kind, p0, p1, t0, centre, length, twist, scale):
+        """The sweep solid in the body's coordinates. Built in a local frame whose +Z is the spine's start
+        tangent and whose +X points to the arc's centre, then moved by one placement."""
+        if kind == "line":
+            xdir = t0.cross(V(0, 0, 1)) if abs(t0.z) < 0.9 else t0.cross(V(1, 0, 0))
+            xdir = xdir * (1.0 / xdir.Length)
+        else:
+            xdir = centre - p0
+            xdir = xdir - t0 * xdir.dot(t0)
+            xdir = xdir * (1.0 / xdir.Length)
+        ydir = t0.cross(xdir)
+        m = FreeCAD.Matrix(xdir.x, ydir.x, t0.x, p0.x, xdir.y, ydir.y, t0.y, p0.y, xdir.z, ydir.z, t0.z, p0.z, 0, 0, 0, 1)
+        pl = FreeCAD.Placement(m)
+        start = _bake(wire_body, pl.inverse())
+        use_aux = abs(twist) >= 1e-9
+        radius = (centre - p0).Length if kind == "arc" else None
+        theta = length / radius if kind == "arc" else None
+
+        def point(b):
+            return V(radius - radius * math.cos(b), 0, radius * math.sin(b))
+
+        def section(u):
+            sec = self._scaled(start, 1.0 + (scale - 1.0) * u)
+            if use_aux:
+                sec.rotate(V(0, 0, 0), V(0, 0, 1), twist * u)
+            if kind == "line":
+                sec.translate(V(0, 0, length * u))
+            else:
+                sec.rotate(V(0, 0, 0), V(0, 1, 0), math.degrees(theta * u))
+                sec.translate(point(theta * u))
+            return sec
+
+        aux = None
+        if kind == "line":
+            spine = Part.Wire(Part.makeLine(V(0, 0, 0), V(0, 0, length)))
+            if use_aux:
+                aux = Part.makeHelix(length * 360.0 / abs(twist), length, AUX_RADIUS, 0, twist < 0)
+        else:
+            spine = Part.Wire(Part.Arc(point(0.0), point(theta / 2), point(theta)).toShape())
+            if use_aux:
+                r = min(AUX_RADIUS, 0.25 * radius)
+                n = 41 + int(abs(twist) / 5.0)
+                pts = []
+                for i in range(n):
+                    u = i / (n - 1.0)
+                    b, th = u * theta, math.radians(twist) * u
+                    inward = V(math.cos(b), 0, -math.sin(b))
+                    pts.append(point(b) + inward * (r * math.cos(th)) + V(0, 1, 0) * (r * math.sin(th)))
+                bs = Part.BSplineCurve()
+                bs.interpolate(pts)
+                aux = Part.Wire(bs.toShape())
+        try:
+            mk = Part.BRepOffsetAPI.MakePipeShell(spine)
+            if aux is not None:
+                mk.setAuxiliarySpine(aux, False, 0)  # CurvilinearEquivalence True is 80 to 340 mm^3 wrong
+            mk.add(start)
+            mk.add(section(1.0))
+            mk.build()
+            mk.makeSolid()
+            piece = mk.shape()
+        except Exception:
+            raise ValueError(MSG_SWEEP)
+        if piece.isNull() or not piece.Solids or not piece.isValid() or abs(piece.Volume) < 1e-9:
+            raise ValueError(MSG_SWEEP)
+        if piece.Volume < 0:
+            piece.reverse()
+        return _bake(piece, pl)
+
+    def _execute(self, fp):
+        cut = fp.TypeId == "PartDesign::FeatureSubtractivePython"
+        body = _body_of(fp)
+        base = None
+        if fp.BaseFeature is not None and not fp.BaseFeature.Shape.isNull() and fp.BaseFeature.Shape.Solids:
+            base = fp.BaseFeature.Shape
+        elif cut:
+            _base_solid(fp)
+        wire, centre, normal = self._profile(fp, body)
+        edge, (kind, p0, p1, t0, arc_centre) = self._spine(fp, body)
+        if abs((p0 - centre).dot(normal)) > TOL_PLANE:
+            raise ValueError(MSG_SPINE_START)
+        if normal.cross(t0).Length > TOL_PLANE:
+            raise ValueError(MSG_PERP)
+        scale = fp.EndScale
+        if not scale > 0:
+            raise ValueError(MSG_SCALE)
+        has_guide = bool(fp.Guide) and fp.Guide[0] is not None
+        if has_guide:
+            if abs(scale - 1.0) > 1e-12:
+                raise ValueError(MSG_GUIDE_SCALE)
+            scale = self._guide(fp, body, kind, p0, p1, t0)
+        tool = self._tool(wire, kind, p0, p1, t0, arc_centre, edge.Length, fp.Twist.Value, scale)
+        fp.AddSubShape = tool
+        if base is None:
+            result = tool
+        elif cut:
+            result = base.cut(tool)
+            if base.Volume - result.Volume < 1e-9 * base.Volume:
+                raise ValueError(MSG_SWEEP_UNTOUCHED)
+        else:
+            result = base.fuse(tool)
+        if base is not None and len(base.Solids) == 1 and len(result.Solids) != 1:
+            raise ValueError(MSG_SWEEP_CONNECTED)
+        _finish(fp, result)
+
+
+def makeTwistSweep(body, profile, spine, twist=0.0, end_scale=1.0, guide=None, subtractive=False, name="TwistSweep"):
+    """Sweep the closed wire of sketch ``profile`` along ``spine`` while it turns by ``twist`` degrees about the
+    spine (right-handed about the spine's direction) and scales linearly to ``end_scale`` about the spine point;
+    add it to ``body`` (cut it out when ``subtractive``) and return the feature.
+
+    ``spine`` is a sketch with one edge, or ``(feature, "EdgeN")``: one line or one circular arc, starting on the
+    profile's plane and perpendicular to it. ``guide`` (same forms) is a straight line beside a straight spine
+    that sets the scale as a radius law (then ``end_scale`` stays 1).
+    """
+    typeid = "PartDesign::FeatureSubtractivePython" if subtractive else "PartDesign::FeatureAdditivePython"
+    fp = _new_feature(body, typeid, name)
+    TwistSweep(fp)
+    _attach_view(fp, ViewProviderTwistCut if subtractive else ViewProviderTwistSweep)
+
+    def link(ref):
+        if ref is None:
+            return None
+        if isinstance(ref, (tuple, list)):
+            obj, sub = ref
+            return (obj, [sub] if isinstance(sub, str) else list(sub))
+        return (ref, [])
+
+    fp.Profile = profile
+    fp.Spine = link(spine)
+    fp.Twist = twist
+    fp.EndScale = end_scale
+    if guide is not None:
+        fp.Guide = link(guide)
+    fp.Subtractive = bool(subtractive)
     body.Document.recompute()
     return fp
