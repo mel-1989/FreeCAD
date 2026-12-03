@@ -11,6 +11,11 @@ Order rule: pieces are sorted by centroid, lexicographically on (x, y, z), each 
 to 1e-6 mm, in the coordinates of the shape as given (for a feature, the body's own coordinates, so
 a placed body gives the same pieces as the same body at the origin); a tie goes to the larger volume.
 
+Slice 2 adds a ``Container`` (an ``App::Part``) to ``SplitPiece``: the piece is then computed in that
+container's frame at every recompute, so a piece body placed in the same ``App::Part`` is drawn where it
+was cut after the part or the source body moves. ``LinkedSolid`` and ``insertIntoNewPart`` send a body to a
+new part file through an ``App::PropertyXLink``.
+
 A split that divides nothing, a ``Keep`` index outside 1..PieceCount and a ``SplitPiece.Index``
 that no longer exists are errors, never silently repaired.
 
@@ -19,6 +24,8 @@ in the public documentation of multibody parts in common CAD packages; the geome
 general fuse through ``BOPTools.SplitAPI`` (OCCT BOPAlgo documentation, FreeCAD Part API); the
 feature plumbing follows the FreeCAD Python feature API.
 """
+
+import os
 
 import FreeCAD
 import Part
@@ -195,6 +202,24 @@ def _fail(fp, message):
     raise ValueError(message)
 
 
+def _attach_view(fp, class_name):
+    """In the GUI, give ``fp`` a view provider proxy: without one a Python feature is not drawn."""
+    if not FreeCAD.GuiUp:
+        return
+    vo = getattr(fp, "ViewObject", None)
+    if vo is None or vo.Proxy:
+        return
+    import PartDesignMultibodyGui as G
+
+    vo.Proxy = getattr(G, class_name)()
+
+
+def _hide(fp):
+    vo = getattr(fp, "ViewObject", None) if FreeCAD.GuiUp else None
+    if vo is not None:
+        vo.Visibility = False
+
+
 def _set_piece_count(fp, n):
     try:
         fp.setPropertyStatus("PieceCount", "-ReadOnly")
@@ -298,6 +323,7 @@ def makeSplit(body, tools, keep=None, name="Split"):
     """Add a Split feature after the tip of ``body`` and make it the tip; return the feature."""
     fp = body.newObject("PartDesign::FeaturePython", name)
     Split(fp)
+    _attach_view(fp, "ViewProviderSplit")
     fp.Tools = [(obj, subs or [""]) for obj, subs in _link_entries(tools)]
     fp.Keep = list(keep) if keep else []
     fp.Document.recompute()
@@ -322,6 +348,21 @@ class SplitPiece:
             fp.addProperty("App::PropertyLinkGlobal", "Split", "Piece", "The Split feature this piece comes from")
         if "Index" not in fp.PropertiesList:
             fp.addProperty("App::PropertyInteger", "Index", "Piece", "1-based piece of the full split result")
+        if "Container" not in fp.PropertiesList:
+            # a hidden link, so the part that holds the piece's body does not depend on its own content
+            fp.addProperty(
+                "App::PropertyLinkHidden",
+                "Container",
+                "Piece",
+                "The App::Part whose frame the piece is computed in; empty means global coordinates",
+            )
+        if "SourceBody" not in fp.PropertiesList:
+            fp.addProperty(
+                "App::PropertyLinkHidden",
+                "SourceBody",
+                "Piece",
+                "The body of the Split: the piece is recomputed when its Placement changes (a hidden link, so a Boolean in that body may use the piece's body)",
+            )
 
     def onDocumentRestored(self, fp):
         fp.Proxy = self
@@ -353,20 +394,153 @@ class SplitPiece:
                 )
         except ValueError as e:
             _fail(fp, str(e))
-        body = _body_of(split)
+        body = fp.SourceBody if fp.SourceBody is not None else _body_of(split)
         glob = (body.getGlobalPlacement() if body is not None else FreeCAD.Placement()).multiply(frame)
+        container = fp.Container
+        if container is not None:
+            glob = container.getGlobalPlacement().inverse().multiply(glob)
         fp.Shape = _bake(pieces[fp.Index - 1], glob)
 
 
-def pieceToBody(split, index, name=None):
-    """Send piece ``index`` (1-based, of the full result) of ``split`` to a new body; return the body."""
+class _PlacementWatcher:
+    """Touches what follows a Placement it cannot see through a link.
+
+    The SplitPieces of a body whose Placement changes (a link to the body would make a Boolean in that body
+    that uses the piece's body cyclic), and the LinkedSolids, in any open document, whose source is a body
+    of the document of a body or App::Part that moves (a cross-document link only follows the body itself).
+    """
+
+    def slotChangedObject(self, obj, prop):
+        if prop != "Placement":
+            return
+        try:
+            is_body = obj.isDerivedFrom("PartDesign::Body")
+            if not (is_body or obj.isDerivedFrom("App::Part")):
+                return
+            if is_body:
+                for o in obj.Document.Objects:
+                    if o.TypeId == "Part::FeaturePython" and isinstance(getattr(o, "Proxy", None), SplitPiece):
+                        if o.SourceBody == obj:
+                            o.touch()
+            for d in list(FreeCAD.listDocuments().values()):
+                for o in d.Objects:
+                    if o.TypeId == "Part::FeaturePython" and isinstance(getattr(o, "Proxy", None), LinkedSolid):
+                        src = o.Source
+                        if src is not None and src.Document == obj.Document:
+                            o.touch()
+        except Exception:
+            pass
+
+
+_watcher = _PlacementWatcher()
+FreeCAD.addDocumentObserver(_watcher)
+
+
+def pieceToBody(split, index, name=None, container=None):
+    """Send piece ``index`` (1-based, of the full result) of ``split`` to a new body; return the body.
+
+    With ``container`` (an ``App::Part``) the piece and the new body go into it and the piece is computed
+    in its frame; without, both are at the document root in global coordinates.
+    """
     doc = split.Document
     piece = doc.addObject("Part::FeaturePython", name or ("%sPiece%d" % (split.Name, index)))
     SplitPiece(piece)
+    _attach_view(piece, "ViewProviderSplitPiece")
+    if container is not None:
+        container.addObject(piece)
+        piece.Container = container
     piece.Split = split
+    piece.SourceBody = _body_of(split)
     piece.Index = index
     doc.recompute()
     body = doc.addObject("PartDesign::Body", "Body")
+    if container is not None:
+        container.addObject(body)
     body.BaseFeature = piece
     doc.recompute()
+    _hide(piece)
     return body
+
+
+# ----------------------------------------------------------------------------------------------
+# A body of another document (slice 2b)
+# ----------------------------------------------------------------------------------------------
+
+
+class LinkedSolid:
+    """Proxy of ``LinkedSolid`` (Part::FeaturePython): the global shape of the body in ``Source``."""
+
+    def __init__(self, fp):
+        fp.Proxy = self
+        self._props(fp)
+
+    @staticmethod
+    def _props(fp):
+        if "Source" not in fp.PropertiesList:
+            fp.addProperty("App::PropertyXLink", "Source", "Link", "The body, in this or another document, whose solid this is")
+
+    def onDocumentRestored(self, fp):
+        fp.Proxy = self
+        self._props(fp)
+
+    def dumps(self):
+        return None
+
+    def loads(self, state):
+        return None
+
+    def __getstate__(self):
+        return None
+
+    def __setstate__(self, state):
+        return None
+
+    def execute(self, fp):
+        src = fp.Source
+        if src is None:
+            _fail(fp, "the source body is not available: its file is missing or not loaded")
+        shape = getattr(src, "Shape", None)
+        if shape is None or shape.isNull() or not shape.Solids:
+            _fail(fp, "the source has no solid")
+        local = shape.copy()
+        local.Placement = FreeCAD.Placement()
+        fp.Shape = _bake(local, src.getGlobalPlacement())
+
+
+def insertIntoNewPart(body, path, name=None):
+    """Save a new part file at ``path`` whose body is based on the solid of ``body``; return the new document.
+
+    The new document holds a ``LinkedSolid`` (a link to ``body`` in its file) and a new ``PartDesign::Body``
+    based on it. Raises ``ValueError`` when ``body``'s document has no file name or ``body`` has no solid.
+    """
+    if not body.Document.FileName:
+        raise ValueError("the source document has no file name: save it before inserting its body into a new part")
+    shape = body.Shape
+    if shape.isNull() or not shape.Solids:
+        raise ValueError("the body has no solid to insert")
+    path = os.fspath(path)
+    target = os.path.realpath(path)
+    for d in FreeCAD.listDocuments().values():
+        if d.FileName and os.path.realpath(d.FileName) == target:
+            raise ValueError("%s is the file of the open document %s: choose another file" % (path, d.Name))
+    existed = os.path.exists(path)
+    doc = FreeCAD.newDocument(os.path.splitext(os.path.basename(path))[0] or "Part")
+    try:
+        # a link to another document needs its owner saved first, so the file name is stored relative to it
+        doc.saveAs(path)
+        linked = doc.addObject("Part::FeaturePython", name or "LinkedSolid")
+        LinkedSolid(linked)
+        _attach_view(linked, "ViewProviderLinkedSolid")
+        linked.Source = body
+        doc.recompute()
+        new_body = doc.addObject("PartDesign::Body", "Body")
+        new_body.BaseFeature = linked
+        doc.recompute()
+        _hide(linked)
+        doc.save()
+    except Exception:
+        FreeCAD.closeDocument(doc.Name)
+        if not existed and os.path.exists(path):
+            os.remove(path)
+        raise
+    return doc

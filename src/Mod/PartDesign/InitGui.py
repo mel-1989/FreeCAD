@@ -67,6 +67,9 @@ class PartDesignWorkbench(Workbench):
 
         FreeCADGui.addCommand("PartDesign_Sprocket", CommandSprocket())
 
+        # multibody split, piece to body, bodies folder, insert into new part (cad-fork G15 slice 2)
+        import PartDesignMultibodyGui  # noqa: F401
+
     def GetClassName(self):
         return "PartDesignGui::Workbench"
 

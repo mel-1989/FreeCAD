@@ -11,6 +11,7 @@ import FreeCAD
 import Part
 
 import PartDesignMultibody as MB
+from PartDesignMultibody import _body_of
 
 V = FreeCAD.Vector
 REL = 1e-9
@@ -516,6 +517,226 @@ class TestMultibodySplit(BodyCase):
         self.doc.recompute()
         self.assertTrue(sp.Shape.isNull())
         self.assertTrue(piece.Shape.isNull())
+
+
+class TestMultibodyContainer(BodyCase):
+    """Slice 2: the Container frame of SplitPiece and the LinkedSolid of insert into new part."""
+
+    def global_bbox(self, obj):
+        s = obj.Shape.copy()
+        s.Placement = FreeCAD.Placement()
+        s.transformShape(obj.getGlobalPlacement().toMatrix())
+        return s.BoundBox
+
+    def assertBoxes(self, a, b, tol):
+        for k in ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"):
+            self.assertLess(abs(getattr(a, k) - getattr(b, k)), tol, k)
+
+    def nested(self):
+        part = self.doc.addObject("App::Part", "Part")
+        part.Placement = FreeCAD.Placement(V(100, 0, 0), FreeCAD.Rotation(V(0, 0, 1), 30))
+        body = self.doc.addObject("PartDesign::Body", "Nested")
+        part.addObject(body)
+        box = body.newObject("PartDesign::AdditiveBox", "NestedBox")
+        box.Length, box.Width, box.Height = 40, 20, 10
+        self.doc.recompute()
+        return part, body
+
+    def source_piece_box(self, split, i):
+        c = split.Shape.Solids[i].copy()
+        c.transformShape(_body_of(split).getGlobalPlacement().toMatrix())
+        return c.BoundBox
+
+    def test_container_frame_survives_part_and_body_moves(self):
+        part, body = self.nested()
+        sp = MB.makeSplit(body, [self.datum(15, body)])
+        nb = MB.pieceToBody(sp, 2, container=part)
+        piece = nb.BaseFeature
+        self.assertEqual(piece.Container, part)
+        self.assertEqual(nb.getParentGeoFeatureGroup(), part)
+        self.assertEqual(piece.getParentGeoFeatureGroup(), part)
+        self.assertBoxes(self.global_bbox(nb), self.source_piece_box(sp, 1), 1e-6)
+        part.Placement = FreeCAD.Placement(V(-20, 50, 7), FreeCAD.Rotation(V(1, 1, 0), 70))
+        self.doc.recompute()
+        self.assertBoxes(self.global_bbox(nb), self.source_piece_box(sp, 1), 1e-6)
+        body.Placement = FreeCAD.Placement(V(3, 4, 5), FreeCAD.Rotation(V(0, 1, 0), 20))
+        self.doc.recompute()
+        self.assertEqual(piece.State.count("Invalid"), 0)
+        self.assertBoxes(self.global_bbox(nb), self.source_piece_box(sp, 1), 1e-6)
+        self.assertTrue(near(nb.Shape.Volume, 5000.0))
+
+    def test_container_persists_and_empty_container_is_global(self):
+        part, body = self.nested()
+        sp = MB.makeSplit(body, [self.datum(15, body)])
+        nb = MB.pieceToBody(sp, 2, container=part)
+        free = MB.pieceToBody(sp, 1)
+        self.assertIsNone(free.BaseFeature.Container)
+        self.assertEqual(free.getParentGeoFeatureGroup(), None)
+        self.assertBoxes(self.global_bbox(free), self.source_piece_box(sp, 0), 1e-6)
+        path = os.path.join(tempfile.mkdtemp(), "c.FCStd")
+        self.doc.saveAs(path)
+        piece_name, body_name = nb.BaseFeature.Name, nb.Name
+        FreeCAD.closeDocument(self.doc.Name)
+        self.doc = FreeCAD.openDocument(path)
+        piece = self.doc.getObject(piece_name)
+        self.assertEqual(piece.Container.Name, "Part")
+        self.doc.recompute()
+        self.assertEqual([o.Name for o in self.doc.Objects if "Invalid" in o.State], [])
+        self.assertBoxes(self.global_bbox(self.doc.getObject(body_name)), self.source_piece_box(self.doc.getObject("Split"), 1), 1e-6)
+
+    def test_nested_piece_recomputes_clean(self):
+        part, body = self.nested()
+        sp = MB.makeSplit(body, [self.datum(15, body)])
+        FreeCAD.Console.PrintMessage("")
+        MB.pieceToBody(sp, 2, container=part)
+        self.doc.recompute()
+        self.assertEqual([o.Name for o in self.doc.Objects if "Invalid" in o.State], [])
+
+    def close_reopened(self, reopened):
+        """Close the reopened new part and the source it pulled in, and give tearDown a document to close."""
+        for name in (reopened.Name, "source"):
+            if name in FreeCAD.listDocuments():
+                FreeCAD.closeDocument(name)
+        self.doc = FreeCAD.newDocument("MultibodySplit")
+
+    def saved_source(self):
+        self.src_dir = tempfile.mkdtemp()
+        self.src_path = os.path.join(self.src_dir, "source.FCStd")
+        self.sp = MB.makeSplit(self.body, [self.datum(15)])
+        self.b2 = MB.pieceToBody(self.sp, 2)
+        self.doc.saveAs(self.src_path)
+
+    def test_insert_into_new_part_refusals(self):
+        with self.assertRaises(ValueError):
+            MB.insertIntoNewPart(self.body, os.path.join(tempfile.mkdtemp(), "x.FCStd"))
+        self.saved_source()
+        empty = self.doc.addObject("PartDesign::Body", "Empty")
+        before = len(FreeCAD.listDocuments())
+        with self.assertRaises(ValueError):
+            MB.insertIntoNewPart(empty, os.path.join(self.src_dir, "x.FCStd"))
+        self.assertEqual(len(FreeCAD.listDocuments()), before)
+        self.assertFalse(os.path.exists(os.path.join(self.src_dir, "x.FCStd")))
+
+    def test_linked_solid_is_global_follows_edits_and_reopens(self):
+        self.saved_source()
+        self.body.Placement = FreeCAD.Placement(V(5, -3, 7), FreeCAD.Rotation(V(1, 2, 3), 40))
+        self.doc.recompute()
+        path = os.path.join(self.src_dir, "new.FCStd")
+        new = MB.insertIntoNewPart(self.b2, path)
+        nb = new.getObject("Body")
+        linked = new.getObject("LinkedSolid")
+        self.assertEqual(linked.Proxy.__class__.__name__, "LinkedSolid")
+        want = self.global_bbox(self.b2)
+        self.assertTrue(near(nb.Shape.Volume, self.b2.Shape.Volume))
+        self.assertBoxes(nb.Shape.BoundBox, want, 1e-6)
+        # an edit of the source's tool moves the piece; recompute both documents
+        tool = [o for o in self.body.Group if o.Name == "Datum15"][0]
+        tool.AttachmentOffset = FreeCAD.Placement(V(0, 0, 25), FreeCAD.Rotation())
+        self.doc.recompute()
+        self.assertTrue(near(self.b2.Shape.Volume, 3000.0))
+        new.recompute()
+        self.assertTrue(near(nb.Shape.Volume, 3000.0))
+        self.assertBoxes(nb.Shape.BoundBox, self.global_bbox(self.b2), 1e-6)
+        new.saveAs(path)
+        self.doc.save()
+        FreeCAD.closeDocument(new.Name)
+        FreeCAD.closeDocument(self.doc.Name)
+        reopened = FreeCAD.openDocument(path)
+        try:
+            self.assertIn("source", FreeCAD.listDocuments())  # the source loaded with it
+            obj = reopened.getObject("LinkedSolid")
+            obj.touch()
+            reopened.recompute()
+            self.assertEqual(obj.State.count("Invalid"), 0)
+            self.assertTrue(near(reopened.getObject("Body").Shape.Volume, 3000.0))
+        finally:
+            self.close_reopened(reopened)
+
+    def test_linked_solid_without_its_source_fails_loudly(self):
+        self.saved_source()
+        path = os.path.join(self.src_dir, "new.FCStd")
+        new = MB.insertIntoNewPart(self.b2, path)
+        self.assertFalse(new.getObject("LinkedSolid").Shape.isNull())
+        FreeCAD.closeDocument(new.Name)
+        FreeCAD.closeDocument(self.doc.Name)
+        os.rename(self.src_path, self.src_path + ".moved")
+        reopened = FreeCAD.openDocument(path)
+        try:
+            obj = reopened.getObject("LinkedSolid")
+            obj.touch()
+            reopened.recompute()
+            self.assertIn("Invalid", obj.State)
+            self.assertIn("source", obj.getStatusString().lower())
+            self.assertTrue(obj.Shape.isNull())
+        finally:
+            self.close_reopened(reopened)
+
+
+    def test_boolean_with_the_piece_body_has_no_cycle_and_follows_the_body(self):
+        sp = MB.makeSplit(self.body, [self.datum(15)])
+        nb = MB.pieceToBody(sp, 2)
+        cut = self.body.newObject("PartDesign::Boolean", "Cut")
+        cut.Type = "Cut"
+        cut.setObjects([nb])
+        self.doc.recompute()
+        self.assertEqual([o.Name for o in self.doc.Objects if "Invalid" in o.State], [])
+        self.assertTrue(near(cut.Shape.Volume, 3000.0))
+        self.body.Placement = FreeCAD.Placement(V(7, 8, 9), FreeCAD.Rotation(V(0, 0, 1), 25))
+        self.doc.recompute()
+        want = sp.Shape.Solids[1].copy()
+        want.transformShape(self.body.getGlobalPlacement().toMatrix())
+        got = nb.Shape.BoundBox
+        for k in ("XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"):
+            self.assertLess(abs(getattr(got, k) - getattr(want.BoundBox, k)), 1e-6, k)
+
+
+    def test_linked_solid_follows_the_containers_of_the_source(self):
+        self.src_dir = tempfile.mkdtemp()
+        part = self.doc.addObject("App::Part", "P")
+        part.addObject(self.body)
+        self.doc.recompute()
+        self.doc.saveAs(os.path.join(self.src_dir, "source.FCStd"))
+        new = MB.insertIntoNewPart(self.body, os.path.join(self.src_dir, "new.FCStd"))
+        nb = new.getObject("Body")
+        try:
+            for label, move in (
+                ("body", lambda: setattr(self.body, "Placement", FreeCAD.Placement(V(10, 0, 0), FreeCAD.Rotation()))),
+                ("part", lambda: setattr(part, "Placement", FreeCAD.Placement(V(0, 100, 0), FreeCAD.Rotation(V(0, 0, 1), 20)))),
+                ("outer", None),
+            ):
+                if move is None:
+                    outer = self.doc.addObject("App::Part", "O")
+                    outer.addObject(part)
+                    outer.Placement = FreeCAD.Placement(V(0, 0, 50), FreeCAD.Rotation(V(1, 0, 0), 30))
+                else:
+                    move()
+                self.doc.recompute()
+                new.recompute()
+                self.assertBoxes(nb.Shape.BoundBox, self.global_bbox(self.body), 1e-6)
+        finally:
+            FreeCAD.closeDocument(new.Name)
+
+    def test_insert_into_new_part_refuses_an_open_documents_file(self):
+        self.saved_source()
+        before = os.path.getsize(self.src_path)
+        with self.assertRaises(ValueError):
+            MB.insertIntoNewPart(self.b2, self.src_path)
+        other = FreeCAD.newDocument("OtherOpen")
+        other_path = os.path.join(self.src_dir, "other.FCStd")
+        other.saveAs(other_path)
+        try:
+            with self.assertRaises(ValueError):
+                MB.insertIntoNewPart(self.b2, os.path.join(self.src_dir, ".", "other.FCStd"))
+            self.assertNotIn("source", [d for d in FreeCAD.listDocuments() if d == "source"])
+        finally:
+            FreeCAD.closeDocument(other.Name)
+        self.assertEqual(os.path.getsize(self.src_path), before)
+        # a path that exists but is open nowhere is overwritten
+        old = os.path.join(self.src_dir, "old.FCStd")
+        open(old, "w").write("x")
+        new = MB.insertIntoNewPart(self.b2, old)
+        FreeCAD.closeDocument(new.Name)
+        self.assertGreater(os.path.getsize(old), 10)
 
 
 if __name__ == "__main__":
