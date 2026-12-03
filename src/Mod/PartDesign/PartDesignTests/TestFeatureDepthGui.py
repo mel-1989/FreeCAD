@@ -565,3 +565,107 @@ class TestFeatureDepthGui(FeatureCase):
             self.panel().reject()
             pump(5)
             self.assertIsNone(self.gdoc.getInEdit())
+
+    # ---- repair R1
+    def flip_linkers(self, body, dome, cap=False):
+        other, _ = self.box("Elsewhere")
+        face = [i for i, f in enumerate(dome.Shape.Faces, 1) if (type(f.Surface).__name__ == "Sphere") == cap][-1]
+        binder = other.newObject("PartDesign::SubShapeBinder", "FarBinder")
+        binder.Support = [(dome, "Face%d" % face)]
+        link = self.doc.addObject("App::Link", "DomeLink")
+        link.LinkedObject = dome
+        offset = self.doc.addObject("Part::Offset", "DomeOffset")
+        offset.Source = dome
+        self.doc.recompute()
+        return binder, link, offset
+
+    def test_flip_repoints_binders_links_and_offsets_to_the_new_dome(self):
+        body, pad, dome = self.dome_body()
+        binder, link, offset = self.flip_linkers(body, dome)
+        self.assertIs(binder.Support[0][0], dome)
+        self.gdoc.setEdit(dome)
+        pump()
+        self.tick("reverse")
+        p = self.panel()
+        self.assertEqual(self.status(), "")
+        new = p.feature
+        self.assertEqual(new.TypeId, "PartDesign::FeatureSubtractivePython")
+        self.assertEqual(binder.Support[0][0], new)
+        self.assertTrue(binder.Support[0][1][0].startswith("Face"))
+        self.assertEqual(link.LinkedObject, new)
+        self.assertEqual(offset.Source, new)
+        self.assertTrue(p.accept())
+        pump(5)
+        self.assertEqual(link.LinkedObject, new)
+
+    def test_flip_with_a_reference_on_the_cap_is_refused_and_changes_nothing(self):
+        body, pad, dome = self.dome_body()
+        binder, link, offset = self.flip_linkers(body, dome, cap=True)
+        self.gdoc.setEdit(dome)
+        pump()
+        self.tick("reverse")
+        p = self.panel()
+        self.assertTrue(self.status().startswith("cannot flip: "), self.status())
+        self.assertFalse(self.widget(QtWidgets.QCheckBox, "reverse").isChecked())
+        self.assertEqual(p.feature.TypeId, "PartDesign::FeatureAdditivePython")
+        self.assertEqual(binder.Support[0][0], p.feature)
+        self.assertEqual(link.LinkedObject, p.feature)
+        self.assertEqual(offset.Source, p.feature)
+
+    def test_flip_keeps_the_group_order(self):
+        body, pad, dome = self.dome_body()
+        later = body.newObject("PartDesign::AdditiveBox", "Later")
+        later.Length, later.Width, later.Height = 2, 2, 2
+        later.Placement = FreeCAD.Placement(V(30, 30, 0), FreeCAD.Rotation())
+        body.Tip = dome
+        sk = body.newObject("Sketcher::SketchObject", "Between")
+        body.Tip = later
+        self.doc.recompute()
+        order = [o.Label for o in body.Group]
+        self.assertEqual(order.index("Between"), order.index("Dome") + 1)
+        self.gdoc.setEdit(dome)
+        pump()
+        self.tick("reverse")
+        self.assertTrue(self.panel().accept())
+        pump(5)
+        self.assertEqual([o.Label for o in body.Group], order)
+        self.assertEqual(body.Tip, later)
+
+    def test_the_gate_is_active_while_a_panel_is_open(self):
+        body, pad, dome = self.dome_body()
+        self.gdoc.setEdit(dome)
+        pump()
+        self.select((dome.Name, "Face1"))
+        self.assertEqual(FreeCADGui.Selection.getSelectionEx(), [])
+        self.select((pad.Name, "Face2"))  # admitted: taken as the pick, then cleared
+        self.assertEqual(self.text("face"), "BodyPad:Face2")
+
+    def test_a_new_tool_binder_sits_before_the_indent(self):
+        target, tool = self.indent_case()
+        third, _ = self.box("Third", (6, 6, 6), at=(17, 7, 5))
+        ind = PF.makeIndent(target, tool, clearance=0.5)
+        ind.ViewObject.doubleClicked()
+        pump()
+        self.select((third.Name,))
+        self.assertTrue(self.panel().accept())
+        pump(5)
+        group = list(target.Group)
+        self.assertLess(group.index(ind.Tool), group.index(ind))
+        self.assertEqual(target.Tip, ind)
+
+    def test_ok_is_refused_when_the_feature_or_the_tool_body_is_gone(self):
+        body, pad, dome = self.dome_body()
+        self.gdoc.setEdit(dome)
+        pump()
+        self.doc.removeObject(dome.Name)
+        self.assertFalse(self.panel().accept())
+        self.assertIn("no longer exists", self.status())
+        self.panel().reject()
+        pump(5)
+        target, tool = self.indent_case()
+        ind = PF.makeIndent(target, tool, clearance=0.5)
+        ind.ViewObject.doubleClicked()
+        pump()
+        self.doc.removeObject(tool.Name)
+        self.assertFalse(self.panel().accept())
+        self.assertIn("no longer exists", self.status())

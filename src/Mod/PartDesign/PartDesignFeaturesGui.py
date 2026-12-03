@@ -196,7 +196,6 @@ class _Panel:
             else:
                 self._take_selection()
             active_panel = self
-            self._register()
         except Exception:
             self._abort()
             self._unregister()
@@ -283,6 +282,15 @@ class _Panel:
             setter(value)
         finally:
             widget.blockSignals(False)
+
+    def show(self):
+        """Put the panel in the task view; the gate goes in afterwards because showDialog drops a gate."""
+        try:
+            Gui.Control.showDialog(self)
+            self._register()
+        except Exception:
+            self.reject()
+            raise
 
     # ---- selection gate and picks
     def _register(self):
@@ -408,11 +416,32 @@ class _Panel:
     def isAllowedAlterDocument(self):
         return True
 
+    def _gone(self):
+        """A message when the edited feature (or what it needs) no longer exists, else ''."""
+        try:
+            if self.doc.getObject(self.feature.Name) != self.feature:
+                return _tr("the feature no longer exists")
+        except Exception:
+            return _tr("the feature no longer exists")
+        return ""
+
+    def _place_before(self, obj, anchor):
+        """Move ``obj`` just before ``anchor`` in the body's group."""
+        grp = [o for o in self.body.Group if o != obj]
+        grp.insert(grp.index(anchor), obj)
+        if list(self.body.Group) != grp:
+            self.body.Group = grp
+
     def accept(self):
         if self.done:
             return True
         if self.feature is None:
             self.say(_tr(self.ask))
+            return False
+        gone = self._gone()
+        if gone:
+            self.valid = False
+            self.say(gone)
             return False
         if not self.valid or "Invalid" in self.feature.State:
             self.say(self.message or self._feature_message() or _tr(self.ask))
@@ -660,28 +689,65 @@ class DomePanel(_Panel):
                 hits.append("%s%d" % (kind, i))
         return hits[0] if len(hits) == 1 else None
 
-    def _gather_refs(self, old):
-        """Every link of another object into an element of ``old``, with the geometry of the element."""
-        refs = []
-        for obj in old.InList:
-            if obj == self.body:
-                continue
-            for prop in obj.PropertiesList:
-                typ = obj.getTypeIdOfProperty(prop)
-                if not typ.startswith("App::PropertyLinkSub"):
+    @staticmethod
+    def _link_kind(typ):
+        if "LinkSubList" in typ:
+            return "sublist"
+        if "LinkSub" in typ:
+            return "sub"
+        if "LinkList" in typ:
+            return "linklist"
+        if typ.endswith("Link") or "XLink" in typ or "LinkGlobal" in typ or "LinkHidden" in typ or "LinkChild" in typ:
+            return "link"
+        return None
+
+    def _linkers(self, old):
+        """Every object of every open document, except the body, that links to ``old``."""
+        out = []
+        for d in FreeCAD.listDocuments().values():
+            for o in d.Objects:
+                if o == old or o == self.body:
                     continue
-                value = getattr(obj, prop)
-                multi = typ.startswith("App::PropertyLinkSubList")
-                items = list(value) if multi and value else ([value] if value else [])
+                try:
+                    if old in o.OutList:
+                        out.append(o)
+                except Exception:
+                    pass
+        return out
+
+    def _gather_refs(self, old):
+        """Every link property of another object that names ``old``, with the geometry of each named element."""
+        refs = []
+        for obj in self._linkers(old):
+            for prop in obj.PropertiesList:
+                if prop == "BaseFeature":
+                    continue
+                kind = self._link_kind(obj.getTypeIdOfProperty(prop))
+                if kind is None:
+                    continue
+                try:
+                    value = getattr(obj, prop)
+                except Exception:
+                    continue
+                if kind == "link":
+                    items = [(value, None)] if value is not None else []
+                elif kind == "linklist":
+                    items = [(o, None) for o in (value or [])]
+                elif kind == "sub":
+                    items = [value] if value else []
+                else:
+                    items = list(value or [])
                 entries, hit = [], False
-                for target, subs in items:
-                    subs = [subs] if isinstance(subs, str) else list(subs)
+                for item in items:
+                    target, subs = item
+                    if subs is not None:
+                        subs = [subs] if isinstance(subs, str) else list(subs)
                     if target != old:
                         entries.append((target, subs, None))
                         continue
                     hit = True
                     prints = []
-                    for sub in subs:
+                    for sub in subs or []:
                         if sub == "":
                             prints.append(None)
                             continue
@@ -694,15 +760,17 @@ class DomePanel(_Panel):
                         prints.append(fp)
                     entries.append((target, subs, prints))
                 if hit:
-                    refs.append((obj, prop, multi, entries))
+                    refs.append((obj, prop, kind, entries))
         return refs
 
-    def _rebuild(self, reverse, refs):
-        """Replace the feature by one of the other type in the same place; return the first object whose
-        reference has no unique match on the new shape, else None."""
+    def _rebuild(self, reverse, refs, linkers):
+        """Replace the feature by one of the other type in the same place; return the first object that does
+        not link to the new feature (no unique element match, or a link that could not be set), else None."""
         old, body, doc = self.feature, self.body, self.doc
         label, prev, tip0 = old.Label, old.BaseFeature, body.Tip
         tip_was_old = tip0 == old
+        names0 = [o.Name for o in body.Group]
+        old_name = old.Name
         face = old.Face
         height, elliptical = old.Height.Value, bool(old.Elliptical)
         vis_old = getattr(old, "ViewObject", None) is not None and old.ViewObject.Visibility
@@ -714,14 +782,14 @@ class DomePanel(_Panel):
         new.Label = label
         self.feature = new
         bad = None
-        for obj, prop, multi, entries in refs:
+        for obj, prop, kind, entries in refs:
             value = []
             for target, subs, prints in entries:
                 if prints is None:
                     value.append((target, subs))
                     continue
                 names = []
-                for sub, fp in zip(subs, prints):
+                for sub, fp in zip(subs or [], prints):
                     if fp is None:
                         names.append(sub)
                         continue
@@ -730,26 +798,51 @@ class DomePanel(_Panel):
                         bad = bad or obj
                         name = sub
                     names.append(name)
-                value.append((new, names))
+                value.append((new, names if subs is not None else None))
             try:
-                setattr(obj, prop, value if multi else value[0])
+                if kind == "link":
+                    setattr(obj, prop, value[0][0])
+                elif kind == "linklist":
+                    setattr(obj, prop, [v[0] for v in value])
+                elif kind == "sub":
+                    setattr(obj, prop, value[0])
+                else:
+                    setattr(obj, prop, value)
             except Exception:
                 bad = bad or obj
+        # the group keeps its order: the new feature takes the old one's place
+        wanted = []
+        for n in names0:
+            o = new if n == old_name else doc.getObject(n)
+            if o is not None:
+                wanted.append(o)
+        if list(body.Group) != wanted:
+            try:
+                body.Group = wanted
+            except Exception:
+                pass
         body.Tip = new if tip_was_old else tip0
         doc.recompute()
         _set_visible(new, vis_old)
         if prev is not None and vis_prev is not None:
             _set_visible(prev, vis_prev)
+        for o in linkers:
+            try:
+                if new not in o.OutList:
+                    bad = bad or o
+            except Exception:
+                bad = bad or o
         return bad
 
     def _flip(self, reverse):
         old = self.feature
         was = bool(old.Reverse)
         refs = self._gather_refs(old)
-        bad = self._rebuild(reverse, refs)
+        linkers = self._linkers(old)
+        bad = self._rebuild(reverse, refs, linkers)
         if bad is None:
             return
-        self._rebuild(was, refs)  # put the feature back as it was, references repaired from the same prints
+        self._rebuild(was, refs, linkers)  # put the feature back as it was, references repaired from the same prints
         raise _FlipRefused("cannot flip: %s (no matching element on the %s)" % (bad.Label, _tr("dome" if was else "dent")))
 
 
@@ -932,6 +1025,21 @@ class IndentPanel(_Panel):
         self.doc.recompute()
         return next((e for e in errors if e), "") or self._feature_message()
 
+    def _gone(self):
+        msg = super()._gone()
+        if msg:
+            return msg
+        try:
+            tool = self.feature.Tool
+            if tool is None or self.doc.getObject(tool.Name) != tool:
+                return _tr("the tool body no longer exists")
+            sources = [i[0] for i in tool.Support or []]
+            if not sources or any(src is None or self.doc.getObject(src.Name) is None for src in sources):
+                return _tr("the tool body no longer exists")
+        except Exception:
+            return _tr("the tool body no longer exists")
+        return ""
+
     def _removable(self, binder):
         """A binder the indent (or this panel) made and nothing else uses."""
         if binder is None or not binder.isDerivedFrom("PartDesign::SubShapeBinder"):
@@ -946,6 +1054,7 @@ class IndentPanel(_Panel):
                 binder = self.body.newObject("PartDesign::SubShapeBinder", "IndentTool")
                 binder.Support = [(self.ref, "")]
                 self._created.add(binder.Name)
+                self._place_before(binder, fp)
             else:
                 binder = self.ref
             fp.Tool = binder
@@ -995,12 +1104,7 @@ def edit_feature(feature):
         cls = IndentPanel
     else:
         return False
-    panel = cls(body, feature)
-    try:
-        Gui.Control.showDialog(panel)
-    except Exception:
-        panel.reject()
-        raise
+    cls(body, feature).show()
     return True
 
 
@@ -1018,12 +1122,7 @@ class _FeatureCommand(MG._Command):
         body = self._target()
         if body is None:
             return
-        panel = self.panel_class(body)
-        try:
-            Gui.Control.showDialog(panel)
-        except Exception:
-            panel.reject()
-            raise
+        self.panel_class(body).show()
 
 
 class _DomeCommand(_FeatureCommand):
