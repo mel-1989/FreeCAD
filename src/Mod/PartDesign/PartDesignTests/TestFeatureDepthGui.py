@@ -669,3 +669,63 @@ class TestFeatureDepthGui(FeatureCase):
         self.doc.removeObject(tool.Name)
         self.assertFalse(self.panel().accept())
         self.assertIn("no longer exists", self.status())
+
+    # ---- repair R2: a refused flip is decided first and changes nothing
+    def refused_flip(self, dome, body):
+        before = ([o.Name for o in body.Group], list(self.doc.UndoNames), len(self.doc.Objects))
+        self.gdoc.setEdit(dome)
+        pump()
+        self.tick("reverse")
+        p = self.panel()
+        self.assertTrue(self.status().startswith("cannot flip: "), self.status())
+        self.assertIs(p.feature, dome)
+        self.assertEqual(dome.TypeId, "PartDesign::FeatureAdditivePython")
+        self.assertFalse(self.widget(QtWidgets.QCheckBox, "reverse").isChecked())
+        self.assertEqual(([o.Name for o in body.Group], list(self.doc.UndoNames), len(self.doc.Objects)), before)
+        return p
+
+    def test_flip_refused_for_an_expression_on_the_dome_volume(self):
+        body, pad, dome = self.dome_body()
+        bx = self.doc.addObject("Part::Box", "Bx")
+        bx.setExpression("Length", "Dome.Shape.Volume / 100")
+        self.doc.recompute()
+        value = bx.Length.Value
+        p = self.refused_flip(dome, body)
+        self.assertIn("cannot flip: Bx", self.status())
+        self.doc.recompute()
+        self.assertNotIn("Invalid", bx.State)
+        self.assertAlmostEqual(bx.Length.Value, value, delta=1e-9)
+        self.assertTrue(p.accept())
+        pump(5)
+        self.assertAlmostEqual(bx.Length.Value, value, delta=1e-9)
+        self.assertEqual(dome.TypeId, "PartDesign::FeatureAdditivePython")
+
+    def test_flip_refused_for_an_expression_on_the_dome_label(self):
+        body, pad, dome = self.dome_body()
+        bz = self.doc.addObject("Part::Box", "Bz")
+        bz.setExpression("Height", "<<Dome>>.Height + 1 mm")
+        self.doc.recompute()
+        value = bz.Height.Value
+        p = self.refused_flip(dome, body)
+        self.assertIn("cannot flip: Bz", self.status())
+        self.doc.recompute()
+        self.assertNotIn("Invalid", bz.State)
+        self.assertAlmostEqual(bz.Height.Value, value, delta=1e-9)
+        self.assertTrue(p.accept())
+        pump(5)
+        self.assertAlmostEqual(bz.Height.Value, 4.0, delta=1e-9)
+
+    def test_binder_refusal_leaves_a_bound_expression_fresh(self):
+        body, pad, dome = self.dome_body()
+        binder, link, offset = self.flip_linkers(body, dome, cap=True)
+        bx = self.doc.addObject("Part::Box", "Bx")
+        bx.setExpression("Length", "BodyPad.Shape.Volume / 100")
+        self.doc.recompute()
+        value = bx.Length.Value
+        p = self.refused_flip(dome, body)
+        self.assertEqual(binder.Support[0][0], dome)
+        self.assertEqual(link.LinkedObject, dome)
+        self.doc.recompute()
+        self.assertNotIn("Invalid", bx.State)
+        self.assertAlmostEqual(bx.Length.Value, value, delta=1e-9)
+        self.assertTrue(p.accept())

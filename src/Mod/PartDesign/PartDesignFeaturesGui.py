@@ -834,15 +834,59 @@ class DomePanel(_Panel):
                 bad = bad or o
         return bad
 
+    def _trial_shape(self, old, reverse):
+        """The shape the flipped feature would have, built in a scratch document that is closed again."""
+        tdoc = FreeCAD.newDocument("FlipTrial", "FlipTrial", True, True)
+        try:
+            base = tdoc.addObject("Part::Feature", "Base")
+            base.Shape = old.BaseFeature.Shape.copy()
+            src = tdoc.addObject("Part::Feature", "FaceSrc")
+            src.Shape = old.Face[0].Shape.copy()
+            body = tdoc.addObject("PartDesign::Body", "Body")
+            body.BaseFeature = base
+            tdoc.recompute()
+            fp = PF.makeDome(body, (src, old.Face[1][0]), old.Height.Value, bool(old.Elliptical), reverse)
+            return None if fp.Shape.isNull() else fp.Shape.copy()
+        except Exception:
+            return None
+        finally:
+            FreeCAD.closeDocument(tdoc.Name)
+
+    def _precheck(self, old, reverse, refs):
+        """Refuse, before anything is removed or made, a flip that cannot keep every dependent right."""
+        name = re.compile(r"(?<![\w])%s(?![\w])" % re.escape(old.Name))
+        labels = ("<<%s>>" % old.Label, "<<%s>>" % old.Name)
+        for d in FreeCAD.listDocuments().values():
+            for o in d.Objects:
+                if o == old:
+                    continue
+                for item in getattr(o, "ExpressionEngine", None) or []:
+                    expr = str(item[1])
+                    if name.search(expr) or any(t in expr for t in labels):
+                        raise _FlipRefused("cannot flip: %s (an expression refers to the dome)" % o.Label)
+        wanted = [(obj, fp) for obj, _p, _k, entries in refs for _t, _s, prints in entries for fp in (prints or []) if fp]
+        if wanted:
+            shape = self._trial_shape(old, reverse)
+            for obj, fp in wanted:
+                if shape is None or self._match(shape, fp) is None:
+                    raise _FlipRefused("cannot flip: %s (no matching element on the %s)" % (obj.Label, _tr("dent" if reverse else "dome")))
+
     def _flip(self, reverse):
         old = self.feature
         was = bool(old.Reverse)
         refs = self._gather_refs(old)
         linkers = self._linkers(old)
+        self._precheck(old, reverse, refs)
         bad = self._rebuild(reverse, refs, linkers)
         if bad is None:
             return
-        self._rebuild(was, refs, linkers)  # put the feature back as it was, references repaired from the same prints
+        self._rebuild(was, refs, linkers)
+        for o in linkers:
+            try:
+                o.touch()
+            except Exception:
+                pass
+        self.doc.recompute()  # put the feature back as it was, references repaired from the same prints
         raise _FlipRefused("cannot flip: %s (no matching element on the %s)" % (bad.Label, _tr("dome" if was else "dent")))
 
 
