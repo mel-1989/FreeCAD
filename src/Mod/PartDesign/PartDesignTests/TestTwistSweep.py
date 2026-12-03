@@ -370,3 +370,86 @@ class TestTwistSweep(FeatureCase):
             self.added(body, fp, 11666.666667)
             FreeCAD.closeDocument(self.doc.Name)
             self.doc = FreeCAD.newDocument("FeatureDepth")
+
+    # ------------------------------------------------------------------ repair R1 (run 161)
+    def arc_sweep(self, geometry, twist, scale, angle=math.pi / 2, with_base=True):
+        if with_base:
+            body = self.slab()
+        else:
+            body = self.doc.addObject("PartDesign::Body", "Fresh")
+        pl = FreeCAD.Placement(V(-20, 30, 10), FreeCAD.Rotation(V(1, 0, 0), 90))
+        arc = self.sketch(body, pl, [Part.ArcOfCircle(Part.Circle(V(0, 0, 0), V(0, 0, 1), 50), 0, angle)], "ArcSpine")
+        prof = self.profile(body, V(30, 30, 10), V(0, 0, 1), geometry)
+        return body, PF.makeTwistSweep(body, prof, arc, twist, scale)
+
+    def no_negative_volume(self, body):
+        for o in self.doc.Objects:
+            sh = getattr(o, "Shape", None)
+            if sh is not None and not sh.isNull() and sh.Solids:
+                self.assertGreater(sh.Volume, 0, o.Name)
+
+    def refused_with(self, fp, message):
+        self.assertIn("Invalid", fp.State)
+        self.assertIn(message, fp.getStatusString())
+        self.assertTrue(fp.Shape.isNull())
+
+    def test_r1_axis_guard_a10(self):
+        for geo, tw in ((square(5, -49, 0), 180), (square(20, -50, 0), 90)):
+            for base in (True, False):
+                body, fp = self.arc_sweep(geo, tw, 1.0, angle=math.pi, with_base=base)
+                self.refused_with(fp, "the profile reaches the spine's axis")
+                self.no_negative_volume(body)
+                FreeCAD.closeDocument(self.doc.Name)
+                self.doc = FreeCAD.newDocument("FeatureDepth")
+
+    def test_r1_axis_guard_a5_scale(self):
+        circle = [Part.Circle(V(0, 0, 0), V(0, 0, 1), 5)]
+        for base in (True, False):
+            body, fp = self.arc_sweep(circle, 0.0, 12.0, with_base=base)
+            self.refused_with(fp, "the profile reaches the spine's axis")
+            self.no_negative_volume(body)
+            FreeCAD.closeDocument(self.doc.Name)
+            self.doc = FreeCAD.newDocument("FeatureDepth")
+
+    def test_r1_end_scale_8_still_builds(self):
+        body, fp = self.arc_sweep([Part.Circle(V(0, 0, 0), V(0, 0, 1), 5)], 0.0, 8.0, with_base=False)
+        self.assertNotIn("Invalid", fp.State, fp.getStatusString())
+        want = math.pi * 25 * (math.pi / 2 * 50) * (1 + 8 + 64) / 3
+        self.assertAlmostEqual(want, 150100.24, delta=0.01)
+        self.assertTrue(fp.Shape.isValid())
+        self.assertAlmostEqual(fp.Shape.Volume, want, delta=TOL)
+
+    def test_r1_volume_sign_and_bop_guards(self):
+        # a guard-passing build is valid, BOP-clean and never negative; a mutilated tool is refused
+        body, fp, *_ = self.straight(90, 2.0)
+        self.assertGreater(fp.AddSubShape.Volume, 0)
+        fp.AddSubShape.check(True)
+        self.assertGreater(fp.Shape.Volume, body.Group[0].Shape.Volume)
+        orig = PF._bop_clean
+        try:
+            PF._bop_clean = lambda shape: False
+            fp.Twist = 91
+            self.doc.recompute()
+            self.refused_with(fp, "the sweep failed")
+        finally:
+            PF._bop_clean = orig
+        fp.Twist = 90
+        self.doc.recompute()
+        self.assertNotIn("Invalid", fp.State, fp.getStatusString())
+
+    def test_r1_scale_and_twist_ranges_fail_fast(self):
+        import time
+        for scale in (float("inf"), float("nan"), 1001.0, 0.0):
+            body, fp, *_ = self.straight(0.0, scale)
+            self.refused_with(fp, "end scale must be positive and at most 1000")
+            FreeCAD.closeDocument(self.doc.Name)
+            self.doc = FreeCAD.newDocument("FeatureDepth")
+        for twist in (7201.0, -7201.0, float("inf"), float("nan")):
+            t0 = time.time()
+            body, fp, *_ = self.straight(twist, 1.0)
+            self.refused_with(fp, "twist must be within 7200 degrees")
+            self.assertLess(time.time() - t0, 5.0)
+            FreeCAD.closeDocument(self.doc.Name)
+            self.doc = FreeCAD.newDocument("FeatureDepth")
+        body, fp, *_ = self.straight(0.0, 1000.0)  # the limit itself is allowed to start (it may fail as a sweep)
+        self.assertNotIn("end scale must be", fp.getStatusString())

@@ -61,7 +61,9 @@ MSG_PROFILE = "the profile must be one closed planar wire"
 MSG_SPINE = "the spine must be one line or arc"
 MSG_SPINE_START = "the spine must start on the profile plane"
 MSG_PERP = "the profile must be perpendicular to the spine"
-MSG_SCALE = "end scale must be positive"
+MSG_SCALE = "end scale must be positive and at most 1000"
+MSG_TWIST = "twist must be within 7200 degrees"
+MSG_AXIS = "the profile reaches the spine's axis"
 MSG_GUIDE_SCALE = "a guide sets the scale: leave the end scale at 1"
 MSG_GUIDE_LINE = "the guide must be a straight line beside a straight spine"
 MSG_GUIDE_PLANE = "the guide must lie in a plane with the spine, reach from the profile plane to the end plane and not touch the spine"
@@ -593,7 +595,18 @@ def makeIndent(body, tool, clearance=0.0, thickness=0.0, join="Intersection", na
 # ----------------------------------------------------------------------------------------------
 
 TOL_PLANE = 1.0e-7
+MAX_SCALE = 1000.0
+MAX_TWIST = 7200.0
 AUX_RADIUS = 8.0  # radius of the auxiliary spine around the spine: it only carries the rotation, any radius works
+
+
+def _bop_clean(shape):
+    """False when OCCT's BOPCheck finds a self-intersection (``Shape.check(True)`` raises)."""
+    try:
+        shape.check(True)
+    except Exception:
+        return False
+    return True
 
 
 class ViewProviderTwistSweep(ViewProviderFeature):
@@ -821,6 +834,8 @@ class TwistSweep:
             raise ValueError(MSG_SWEEP)
         if piece.Volume < 0:
             piece.reverse()
+        if not _bop_clean(piece) or not piece.Volume > 0:
+            raise ValueError(MSG_SWEEP)
         return _bake(piece, pl)
 
     def _execute(self, fp):
@@ -831,6 +846,9 @@ class TwistSweep:
             base = fp.BaseFeature.Shape
         elif cut:
             _base_solid(fp)
+        twist = fp.Twist.Value
+        if not (math.isfinite(twist) and abs(twist) <= MAX_TWIST):
+            raise ValueError(MSG_TWIST)
         wire, centre, normal = self._profile(fp, body)
         edge, (kind, p0, p1, t0, arc_centre) = self._spine(fp, body)
         if abs((p0 - centre).dot(normal)) > TOL_PLANE:
@@ -838,23 +856,33 @@ class TwistSweep:
         if normal.cross(t0).Length > TOL_PLANE:
             raise ValueError(MSG_PERP)
         scale = fp.EndScale
-        if not scale > 0:
+        if not (math.isfinite(scale) and 0 < scale <= MAX_SCALE):
             raise ValueError(MSG_SCALE)
         has_guide = bool(fp.Guide) and fp.Guide[0] is not None
         if has_guide:
             if abs(scale - 1.0) > 1e-12:
                 raise ValueError(MSG_GUIDE_SCALE)
             scale = self._guide(fp, body, kind, p0, p1, t0)
-        tool = self._tool(wire, kind, p0, p1, t0, arc_centre, edge.Length, fp.Twist.Value, scale)
+        if kind == "arc":
+            rho = max((q - p0).Length for q in wire.discretize(Number=400))
+            if rho * max(1.0, scale) >= (arc_centre - p0).Length - TOL_PLANE:
+                raise ValueError(MSG_AXIS)
+        tool = self._tool(wire, kind, p0, p1, t0, arc_centre, edge.Length, twist, scale)
         fp.AddSubShape = tool
         if base is None:
             result = tool
         elif cut:
             result = base.cut(tool)
+            if result.Volume > base.Volume * (1 + 1e-9):
+                raise ValueError(MSG_SWEEP)
             if base.Volume - result.Volume < 1e-9 * base.Volume:
                 raise ValueError(MSG_SWEEP_UNTOUCHED)
         else:
             result = base.fuse(tool)
+            if result.Volume < base.Volume * (1 - 1e-9):
+                raise ValueError(MSG_SWEEP)
+        if not result.Volume > 0:
+            raise ValueError(MSG_SWEEP)
         if base is not None and len(base.Solids) == 1 and len(result.Solids) != 1:
             raise ValueError(MSG_SWEEP_CONNECTED)
         _finish(fp, result)
