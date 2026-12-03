@@ -1,0 +1,367 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""Dome and indent for PartDesign (cad-fork G15 slice 3a).
+
+Python features of a body, each a ``PartDesign::FeatureAdditivePython`` or
+``PartDesign::FeatureSubtractivePython`` whose proxy computes the shape itself (the C++ side only
+stores ``AddSubShape``): ``AddSubShape`` is the tool solid and ``Shape`` the fused or cut base,
+refined when ``Refine`` is set, with the element map of the boolean kept. A refusal raises, so the
+feature is Invalid with the message in the report view and its ``Shape`` is null; the unchanged base
+is never presented as a result.
+
+``makeDome``: the cap of the sphere through a circular face (volume pi h^2 (3R - h) / 3, with
+R = (r^2 + h^2) / (2 h)) or the half ellipsoid of revolution with semi-axes r and h (volume
+2/3 pi r^2 h), built by revolving an arc about the face axis; ``reverse`` removes the same cap from
+inside the solid. ``makeIndent``: the
+tool body offset outward by a clearance (OCCT ``BRepOffsetAPI_MakeOffsetShape``) removed from the
+body, with an optional wrap of material outside the base.
+
+Distances in mm, angles in degrees. Public sources (no software read): the volume formulas of the
+spherical cap and the ellipsoid, the generic descriptions of dome and indent in public CAD
+documentation, the OCCT and FreeCAD API documentation.
+"""
+
+import math
+
+import FreeCAD
+import Part
+
+from PartDesignMultibody import _bake, _body_of
+
+V = FreeCAD.Vector
+
+TOL_VOL = 1.0e-9
+TOL_OFFSET = 1.0e-7  # a clearance below this uses the tool as is (OCCT's offset fails at 0)
+
+MSG_NOT_PLANAR = "the face is not planar"
+MSG_NOT_CIRCLE = "the face is not a single circle: a dome needs a circular face without holes"
+MSG_OVERHANG = "spherical dome height %g exceeds the face radius %g: use an elliptical dome or a lower height"
+MSG_HEIGHT = "dome height must be positive"
+MSG_DENT = "the dent leaves the solid: it is deeper than the material or wider than the face"
+MSG_NO_SOLID = "tool has no solid"
+MSG_NEGATIVE = "clearance and thickness must not be negative"
+MSG_UNTOUCHED = "the tool does not touch the target"
+
+
+# ----------------------------------------------------------------------------------------------
+# Plumbing
+# ----------------------------------------------------------------------------------------------
+
+
+def _fail(fp, message):
+    """Leave no shape behind: a refused feature must not look like a result."""
+    for prop in ("Shape", "AddSubShape"):
+        try:
+            setattr(fp, prop, Part.Shape())
+        except Exception:
+            pass
+    raise ValueError(message)
+
+
+def _base_solid(fp):
+    base = fp.BaseFeature
+    if base is None:
+        raise ValueError("the feature has no base feature: add it to a body that has a solid")
+    shape = base.Shape
+    if shape.isNull() or not shape.Solids:
+        raise ValueError("the base feature has no solid")
+    return shape
+
+
+def _finish(fp, result):
+    """Refine, store and return ``result``; more than one solid is the caller's business."""
+    if fp.Refine:
+        result = result.removeSplitter()
+    fp.Shape = result
+    return result
+
+
+class ViewProviderFeature:
+    """View provider proxy of the three features: without a ``Proxy`` they are not drawn."""
+
+    icon = ":/icons/PartDesign_AdditiveSphere.svg"
+
+    def __init__(self, vobj=None):
+        if vobj is not None:
+            vobj.Proxy = self
+
+    def attach(self, vobj):
+        self.Object = vobj.Object
+
+    def getIcon(self):
+        return self.icon
+
+    def claimChildren(self):
+        return []
+
+    def updateData(self, obj, prop):
+        pass
+
+    def onChanged(self, vobj, prop):
+        pass
+
+    def dumps(self):
+        return None
+
+    def loads(self, state):
+        return None
+
+    def __getstate__(self):
+        return None
+
+    def __setstate__(self, state):
+        return None
+
+
+class ViewProviderDome(ViewProviderFeature):
+    icon = ":/icons/PartDesign_AdditiveSphere.svg"
+
+
+class ViewProviderDent(ViewProviderFeature):
+    icon = ":/icons/PartDesign_SubtractiveSphere.svg"
+
+
+class ViewProviderIndent(ViewProviderFeature):
+    icon = ":/icons/PartDesign_SubtractiveBox.svg"
+
+
+def _attach_view(fp, cls):
+    """In the GUI, give ``fp`` a view provider proxy of class ``cls`` (a class of this module)."""
+    if not FreeCAD.GuiUp:
+        return
+    vo = getattr(fp, "ViewObject", None)
+    if vo is None or vo.Proxy:
+        return
+    vo.Proxy = cls()
+
+
+def _new_feature(body, typeid, name):
+    if body is None or not body.isDerivedFrom("PartDesign::Body"):
+        raise ValueError("the first argument must be a PartDesign::Body")
+    return body.newObject(typeid, name)
+
+
+# ----------------------------------------------------------------------------------------------
+# Dome
+# ----------------------------------------------------------------------------------------------
+
+
+def _cap_local(r, h, elliptical):
+    """The dome with base circle of radius ``r`` in the plane z = 0 about +Z, height ``h``: a face of
+    revolution of an arc (no BSpline), a solid."""
+    c0 = V(0, 0, 0)
+    if elliptical:
+        if h <= r:
+            el = Part.Ellipse(c0, r, h)
+            el.Axis = V(0, -1, 0)
+            el.XAxis = V(1, 0, 0)
+        else:  # the major radius must come first
+            el = Part.Ellipse(c0, h, r)
+            el.Axis = V(0, 1, 0)
+            el.XAxis = V(0, 0, 1)
+        arc = Part.ArcOfEllipse(el, 0, math.pi / 2).toShape()
+        pts = [v.Point for v in arc.Vertexes]
+        top = max(pts, key=lambda p: p.z)
+        rim = min(pts, key=lambda p: p.z)
+    else:
+        big_r = (r * r + h * h) / (2.0 * h)
+        zc = h - big_r
+        half = math.atan2(r, -zc) / 2.0  # half the angle of the arc seen from the sphere centre
+        top = V(0, 0, h)
+        rim = V(r, 0, 0)
+        mid = V(big_r * math.sin(half), 0, zc + big_r * math.cos(half))
+        arc = Part.Arc(rim, mid, top).toShape()
+    wire = Part.Wire([arc, Part.makeLine(top, c0), Part.makeLine(c0, rim)])
+    return Part.Face(wire).revolve(c0, V(0, 0, 1), 360)
+
+
+def _circle_of(face):
+    if type(face.Surface).__name__ != "Plane":
+        raise ValueError(MSG_NOT_PLANAR)
+    if len(face.Wires) != 1 or len(face.OuterWire.Edges) != 1:
+        raise ValueError(MSG_NOT_CIRCLE)
+    edge = face.OuterWire.Edges[0]
+    if type(edge.Curve).__name__ != "Circle" or not edge.isClosed():
+        raise ValueError(MSG_NOT_CIRCLE)
+    return edge.Curve
+
+
+class Dome:
+    """Proxy of a ``Dome`` (additive) or a dent (subtractive, ``Reverse``)."""
+
+    def __init__(self, fp):
+        fp.addProperty("App::PropertyLinkSub", "Face", "Dome", "A face of a feature of the body: a plane bounded by one circle")
+        fp.addProperty("App::PropertyLength", "Height", "Dome", "Height of the dome above the face (depth of the dent)")
+        fp.addProperty("App::PropertyBool", "Elliptical", "Dome", "Half ellipsoid of revolution instead of a spherical cap")
+        fp.addProperty("App::PropertyBool", "Reverse", "Dome", "A dent into the solid (fixed when the feature is made)")
+        fp.Height = 1
+        fp.Proxy = self
+
+    def execute(self, fp):
+        try:
+            self._execute(fp)
+        except ValueError as e:
+            _fail(fp, str(e))
+
+    def _execute(self, fp):
+        dent = fp.TypeId == "PartDesign::FeatureSubtractivePython"
+        if bool(fp.Reverse) != dent:
+            raise ValueError("Reverse cannot be changed after the feature is made: make a new dome or dent")
+        base = _base_solid(fp)
+        h = fp.Height.Value
+        if not h > 0:
+            raise ValueError(MSG_HEIGHT)
+        link = fp.Face
+        if not link or link[0] is None or not link[1]:
+            raise ValueError("the dome has no face")
+        try:
+            face = link[0].Shape.getElement(link[1][0])
+        except Exception:
+            raise ValueError("the face %s of %s does not exist" % (link[1][0] if link[1] else "", link[0].Name))
+        if face.ShapeType != "Face":
+            raise ValueError("%s is not a face" % link[1][0])
+        circ = _circle_of(face)
+        r = circ.Radius
+        if not fp.Elliptical and h > r * (1 + 1e-12):
+            raise ValueError(MSG_OVERHANG % (h, r))
+        normal = face.normalAt(*face.Surface.parameter(circ.Center))
+        direction = normal * -1 if dent else normal
+        cap = _cap_local(r, h, fp.Elliptical)
+        cap.Placement = FreeCAD.Placement(circ.Center, FreeCAD.Rotation(V(0, 0, 1), direction))
+        if dent:
+            inside = cap.common(base)
+            if inside.isNull() or abs(inside.Volume - cap.Volume) > TOL_VOL * 100 + 1e-9 * cap.Volume:
+                raise ValueError(MSG_DENT)
+            fp.AddSubShape = cap
+            _finish(fp, base.cut(cap))
+        else:
+            fp.AddSubShape = cap
+            _finish(fp, base.fuse(cap))
+
+
+def makeDome(body, face_ref, height, elliptical=False, reverse=False, name="Dome"):
+    """Add a dome (or, with ``reverse``, a dent) on a circular planar face of ``body``; return the feature.
+
+    ``face_ref`` is ``(feature, "FaceN")``. A spherical dome needs ``height`` of at most the face radius.
+    """
+    typeid = "PartDesign::FeatureSubtractivePython" if reverse else "PartDesign::FeatureAdditivePython"
+    fp = _new_feature(body, typeid, name)
+    Dome(fp)
+    _attach_view(fp, ViewProviderDent if reverse else ViewProviderDome)
+    obj, sub = face_ref
+    fp.Face = (obj, [sub] if isinstance(sub, str) else list(sub))
+    fp.Height = height
+    fp.Elliptical = bool(elliptical)
+    fp.Reverse = bool(reverse)
+    body.Document.recompute()
+    return fp
+
+
+# ----------------------------------------------------------------------------------------------
+# Indent
+# ----------------------------------------------------------------------------------------------
+
+JOINS = {"Intersection": 2, "Arc": 0}
+
+
+def _tool_solid(tool):
+    """The solid(s) of a binder as one shape in the binder's parent coordinates (placement built in)."""
+    shape = tool.Shape if tool is not None else None
+    if shape is None or shape.isNull() or not shape.Solids:
+        raise ValueError(MSG_NO_SOLID)
+    shape = _bake(shape)
+    solids = shape.Solids
+    return solids[0] if len(solids) == 1 else Part.makeCompound(solids)
+
+
+def _whole_sphere(shape):
+    """(centre, axis, radius) when ``shape`` is one whole sphere, else None."""
+    if len(shape.Solids) != 1 or len(shape.Faces) != 1 or type(shape.Faces[0].Surface).__name__ != "Sphere":
+        return None
+    sf = shape.Faces[0].Surface
+    if abs(shape.Volume - 4.0 / 3.0 * math.pi * sf.Radius ** 3) > 1e-6 * shape.Volume:
+        return None
+    return sf.Center, sf.Axis, sf.Radius
+
+
+def _offset(shape, dist, join):
+    if dist <= TOL_OFFSET:
+        return shape
+    try:
+        out = shape.makeOffsetShape(dist, 1e-4, False, False, 0, JOINS[join], False)
+        if not out.isNull() and out.Solids:
+            return out
+    except Exception as e:
+        err = e
+    else:
+        err = "no solid"
+    # OCCT's offset fails on a sphere that carries a location (a sphere moved by a placement); the offset of
+    # a whole sphere is the concentric sphere, for both joins
+    sphere = _whole_sphere(shape)
+    if sphere is not None:
+        centre, axis, radius = sphere
+        return Part.makeSphere(radius + dist, centre, axis, -90, 90, 360)
+    raise ValueError("the tool could not be offset by %g mm: %s" % (dist, err))
+
+
+class Indent:
+    """Proxy of an ``Indent`` (PartDesign::FeatureSubtractivePython)."""
+
+    def __init__(self, fp):
+        fp.addProperty("App::PropertyLink", "Tool", "Indent", "A shape binder of the body that holds the tool body")
+        fp.addProperty("App::PropertyDistance", "Clearance", "Indent", "Offset of the tool before it is removed")
+        fp.addProperty("App::PropertyDistance", "Thickness", "Indent", "Wrap: material added outside the base around the cut")
+        fp.addProperty("App::PropertyEnumeration", "Join", "Indent", "Join of the offset: Intersection keeps corners, Arc rounds them")
+        fp.Join = list(JOINS)
+        fp.Proxy = self
+
+    def execute(self, fp):
+        try:
+            self._execute(fp)
+        except ValueError as e:
+            _fail(fp, str(e))
+
+    def _execute(self, fp):
+        base = _base_solid(fp)
+        clear, thick = fp.Clearance.Value, fp.Thickness.Value
+        if clear < 0 or thick < 0:
+            raise ValueError(MSG_NEGATIVE)
+        tool = _tool_solid(fp.Tool)
+        inner = _offset(tool, clear, fp.Join)
+        fp.AddSubShape = inner
+        result = base.cut(inner)
+        if base.Volume - result.Volume < TOL_VOL:
+            raise ValueError(MSG_UNTOUCHED)
+        if thick > 0:
+            shell = _offset(tool, clear + thick, fp.Join).cut(inner)
+            bump = shell.cut(base)  # the part of the shell outside the original solid
+            if not bump.isNull() and bump.Volume > TOL_VOL:
+                result = result.fuse(bump)
+        _finish(fp, result)
+
+
+def makeIndent(body, tool, clearance=0.0, thickness=0.0, join="Intersection", name="Indent"):
+    """Cut the shape of ``tool`` (a body, or a shape binder already inside ``body``) out of ``body``.
+
+    The removed solid is the tool offset outward by ``clearance``; with ``thickness`` the wrap between the
+    offsets by ``clearance + thickness`` and ``clearance`` is added where it lies outside the base. A body is
+    wrapped in a ``PartDesign::SubShapeBinder`` created inside ``body``, which follows the tool body's placement.
+    """
+    if join not in JOINS:
+        raise ValueError("join must be one of %s" % ", ".join(JOINS))
+    if tool is not None and tool.isDerivedFrom("PartDesign::Body"):
+        binder = body.newObject("PartDesign::SubShapeBinder", name + "Tool")
+        binder.Support = [(tool, "")]
+        body.Document.recompute()
+    elif tool is not None and tool.isDerivedFrom("PartDesign::SubShapeBinder") and _body_of(tool) == body:
+        binder = tool
+    else:
+        raise ValueError("the tool must be a body or a shape binder inside the target body")
+    fp = _new_feature(body, "PartDesign::FeatureSubtractivePython", name)
+    Indent(fp)
+    _attach_view(fp, ViewProviderIndent)
+    fp.Tool = binder
+    fp.Clearance = clearance
+    fp.Thickness = thickness
+    fp.Join = join
+    body.Document.recompute()
+    return fp
