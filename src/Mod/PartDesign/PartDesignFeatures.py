@@ -694,7 +694,6 @@ class TwistSweep:
 
     def onDocumentRestored(self, fp):
         """A file saved before ``Reverse`` existed gets it, False."""
-        self.Object = fp
         if "Reverse" not in fp.PropertiesList:
             fp.addProperty("App::PropertyBool", "Reverse", "TwistSweep", "Take the spine edge in the opposite direction: the profile sits at its other end")
 
