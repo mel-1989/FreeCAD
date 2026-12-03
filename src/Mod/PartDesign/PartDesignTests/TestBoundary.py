@@ -69,7 +69,7 @@ class TestBoundary(FeatureCase):
             geo = [bs]
         return self.sketch(body, pl, geo, name)
 
-    def corner_guides(self, body, half0, half1, mid=None, which=(0, 1, 2, 3), z0=Z0, z1=Z1, centre=(30.0, 30.0)):
+    def corner_guides(self, body, half0, half1, mid=None, which=(0, 1, 2, 3), z0=Z0, z1=Z1, centre=(30.0, 30.0), reverse=()):
         """Guides on the corners of squares of half-width ``half0`` (at z0) and ``half1`` (at z1); ``mid`` is the
         control half-width of a bow (z in the middle), else straight. The corners sit on the diagonals."""
         out = []
@@ -80,6 +80,8 @@ class TestBoundary(FeatureCase):
                 pts = [(half0 * s, z0), (mid * s, (z0 + z1) / 2.0), (half1 * s, z1)]
             else:
                 pts = [(half0 * s, z0), (half1 * s, z1)]
+            if k in reverse:
+                pts = pts[::-1]
             out.append(self.guide(body, ang, pts, "Gc%d" % k, centre))
         return out
 
@@ -515,3 +517,25 @@ class TestBoundary(FeatureCase):
         fp = self.make(body, p, rev)
         self.added(body, fp, 20000.0)
         self.assertEqual([tuple(x[1]) for x in fp.Guides], [("Edge1",)] * 4)
+
+    def test_r1_reversed_and_permuted_guides(self):
+        for profiles in (3, 2):
+            body = self.slab()
+            if profiles == 3:
+                p = [self.square(body, 20, Z0), self.square(body, 12, 35), self.square(body, 20, Z1)]
+            else:
+                p = [self.square(body, 20, Z0), self.square(body, 20, Z1)]
+            g = self.corner_guides(body, 10, 10, mid=2.0, reverse=(0, 2))
+            fp = self.make(body, p, [(g[k], "Edge1") for k in (3, 1, 0, 2)])
+            self.added(body, fp, 11040.0)
+            self.assertAlmostEqual(self.section_area(fp, 35.0), 144.0, delta=TOL)
+            self.assertAlmostEqual(self.section_area(fp, Z0 + H * 0.25), 196.0, delta=TOL)
+            self.assert_on_boundary(fp, p, g)
+        body = self.slab()
+        p = [self.circle(body, 10, Z0), self.circle(body, 10, Z1)]
+        g = self.circle_guides(body, 10, 10)
+        g[1].delGeometry(0)
+        g[1].addGeometry(Part.LineSegment(V(10, Z1, 0), V(10, Z0, 0)))
+        self.doc.recompute()
+        fp = self.make(body, p, [g[2], g[0], g[3], g[1]])
+        self.added(body, fp, math.pi * 100 * H)

@@ -983,7 +983,7 @@ def _vkey_index(points, p, tol=1e-5):
     return None
 
 
-def _split_profile(wire, hits):
+def _split_profile(wire, hits, axis):
     """Cut the closed ``wire`` at the points ``hits`` (one per guide, in guide order); returns
     ``[(guide_from, guide_to, Wire)]``, one wire per stretch between neighbouring hits, in loop order."""
     pts = [hits[i] for i in range(len(hits))]
@@ -1017,10 +1017,19 @@ def _split_profile(wire, hits):
     start = _vkey_index(nodes, pts[0])
     cur, gfrom = start, 0
     used, chain, out = set(), [], []
-    for _ in range(len(edges) + 1):
+    centre = Part.Face(wire).CenterOfMass
+
+    def counter_clockwise(i):
+        e = edges[i]
+        mid = e.valueAt((e.FirstParameter + e.LastParameter) / 2.0)
+        return (nodes[cur] - centre).cross(mid - centre).dot(axis) > 0
+
+    for step in range(len(edges) + 1):
         cand = [t for t in adj.get(cur, []) if t[0] not in used]
         if not cand:
             break
+        if step == 0 and len(cand) > 1:  # one fixed sense around the loop in every profile
+            cand.sort(key=lambda t: not counter_clockwise(t[0]))
         i, other = cand[0]
         used.add(i)
         chain.append(edges[i])
@@ -1030,6 +1039,8 @@ def _split_profile(wire, hits):
                 piece = Part.Wire(Part.sortEdges(chain)[0])
             except Exception:
                 raise ValueError(MSG_B_NETWORK)
+            if (piece.OrderedVertexes[0].Point - nodes[_vkey_index(nodes, pts[gfrom])]).Length > 1e-5:
+                piece.reverse()  # every piece runs from its first guide to its second
             out.append((gfrom, hit_node[cur], piece))
             gfrom, chain = hit_node[cur], []
     if len(used) != len(edges) or chain or len(out) != len(pts):
@@ -1110,8 +1121,10 @@ class Boundary:
                 raise ValueError(MSG_B_RUN)
             edge = g
             if flip:
-                edge = g.copy()
-                edge.reverse()
+                # a really reversed curve: makeGordon reads the curve's own direction, not the edge orientation
+                bs = g.Curve.toBSpline(g.FirstParameter, g.LastParameter)
+                bs.reverse()
+                edge = bs.toShape()
             # where the guide meets each middle profile, and in which order along the guide
             curve = g.Curve
             sign = -1.0 if flip else 1.0
@@ -1132,8 +1145,14 @@ class Boundary:
     def _tool(self, wires, oriented, surface):
         n = len(oriented)
         splits = []
+        axis = V(0, 0, 0)
+        for edge, hit in oriented:
+            axis = axis + (hit[len(wires) - 1] - hit[0])
+        if axis.Length < 1e-9:
+            raise ValueError(MSG_B_NETWORK)
+        axis = axis * (1.0 / axis.Length)
         for k, w in enumerate(wires):
-            splits.append(_split_profile(w, {i: oriented[i][1][k] for i in range(n)}))
+            splits.append(_split_profile(w, {i: oriented[i][1][k] for i in range(n)}, axis))
         if any(len(s) != n for s in splits):
             raise ValueError(MSG_B_NETWORK)
         patches = []
