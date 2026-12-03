@@ -21,6 +21,8 @@ REL = 1e-9
 COMMANDS = (
     "PartDesign_MultibodySplit",
     "PartDesign_PieceToBody",
+    "PartDesign_BodiesFolder",
+    "PartDesign_InsertIntoNewPart",
 )
 
 
@@ -156,6 +158,8 @@ class TestMultibodyGui(GuiCase):
         texts = {
             "PartDesign_MultibodySplit": "Split body",
             "PartDesign_PieceToBody": "Piece to body",
+            "PartDesign_BodiesFolder": "Bodies folder",
+            "PartDesign_InsertIntoNewPart": "Insert into new part",
         }
         for name in COMMANDS:
             info = FreeCADGui.Command.get(name).getInfo()
@@ -168,7 +172,7 @@ class TestMultibodyGui(GuiCase):
         FreeCADGui.activateWorkbench("PartDesignWorkbench")
         pump()
         mw = FreeCADGui.getMainWindow()
-        names = ["Split body", "Piece to body"]
+        names = ["Split body", "Piece to body", "Bodies folder", "Insert into new part"]
         bars = [
             t for t in mw.findChildren(QtWidgets.QToolBar) if all(any(a.text() == n for a in t.actions()) for n in names)
         ]
@@ -185,6 +189,7 @@ class TestMultibodyGui(GuiCase):
     def test_command_activity_rules(self):
         self.assertTrue(self.active("PartDesign_MultibodySplit"))
         self.assertFalse(self.active("PartDesign_PieceToBody"))
+        self.assertFalse(self.active("PartDesign_BodiesFolder"))
         empty = self.doc.addObject("PartDesign::Body", "Empty")
         self.gdoc.ActiveView.setActiveObject("pdbody", empty)
         pump()
@@ -370,6 +375,7 @@ class TestMultibodyGui(GuiCase):
         sp = MB.makeSplit(self.body, [self.datum(self.body, -5)])
         self.select((sp.Name, self.face_of(sp, 0)))
         self.assertTrue(self.active("PartDesign_PieceToBody"))
+        self.assertFalse(self.active("PartDesign_BodiesFolder"))
         self.select((sp.Name, self.face_of(sp, 0)), (sp.Name, self.face_of(sp, 1)))
         n0 = self.doc.UndoCount
         self.command("PartDesign_PieceToBody")
@@ -402,6 +408,53 @@ class TestMultibodyGui(GuiCase):
         body.Placement = FreeCAD.Placement(V(3, 4, 5), FreeCAD.Rotation(V(0, 1, 0), 20))
         self.doc.recompute()
         self.assertBox(self.global_bbox(new[0]), self.pieces_global(sp)[1].BoundBox, 1e-6)
+
+    def test_bodies_folder(self):
+        b2 = self.make_body("Second", active=False)
+        boxes = {b.Name: self.global_bbox(b) for b in (self.body, b2)}
+        self.select((self.body.Name,), (b2.Name,))
+        self.assertTrue(self.active("PartDesign_BodiesFolder"))
+        n0 = self.doc.UndoCount
+        self.command("PartDesign_BodiesFolder")
+        folders = [o for o in self.doc.Objects if o.isDerivedFrom("App::DocumentObjectGroup")]
+        self.assertEqual(len(folders), 1)
+        self.assertEqual(folders[0].Label, "Bodies")
+        self.assertEqual(sorted(o.Name for o in folders[0].Group), sorted([self.body.Name, b2.Name]))
+        self.assertEqual(self.doc.UndoCount, n0 + 1)
+        for b in (self.body, b2):
+            self.assertBox(self.global_bbox(b), boxes[b.Name], 1e-9)
+        part = self.doc.addObject("App::Part", "Part")
+        part.Placement = FreeCAD.Placement(V(100, 0, 0), FreeCAD.Rotation(V(0, 0, 1), 30))
+        inside = self.make_body("InPart", container=part, active=False)
+        self.select((self.body.Name,), (inside.Name,))
+        self.assertFalse(self.active("PartDesign_BodiesFolder"))  # two containers
+
+    def test_insert_into_new_part_asks_refuses_and_creates(self):
+        asked = []
+        path = os.path.join(tempfile.mkdtemp(), "piece.FCStd")
+        original = G.ask_new_part_path
+        G.ask_new_part_path = lambda default: asked.append(default) or None
+        try:
+            self.select((self.body.Name,))
+            self.assertFalse(self.active("PartDesign_InsertIntoNewPart"))  # the source is not saved
+            self.doc.saveAs(os.path.join(tempfile.mkdtemp(), "source.FCStd"))
+            self.select((self.body.Name,))
+            self.assertTrue(self.active("PartDesign_InsertIntoNewPart"))
+            n = len(FreeCAD.listDocuments())
+            self.command("PartDesign_InsertIntoNewPart")
+            self.assertEqual(os.path.basename(asked[0]), "source-Body.FCStd")
+            self.assertEqual(len(FreeCAD.listDocuments()), n)  # cancelled: nothing created
+            G.ask_new_part_path = lambda default: path
+            self.command("PartDesign_InsertIntoNewPart")
+            self.assertTrue(os.path.isfile(path))
+            new = FreeCAD.getDocument("piece")
+            try:
+                self.assertTrue(near(new.getObject("Body").Shape.Volume, 8000.0))
+                self.assertIsInstance(new.getObject("LinkedSolid").ViewObject.Proxy, G.ViewProviderLinkedSolid)
+            finally:
+                FreeCAD.closeDocument(new.Name)
+        finally:
+            G.ask_new_part_path = original
 
     def test_saved_document_restores_the_proxies(self):
         sp = MB.makeSplit(self.body, [self.datum(self.body, -5)])

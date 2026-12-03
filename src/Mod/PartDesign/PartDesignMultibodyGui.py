@@ -1,20 +1,23 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Multibody GUI for PartDesign (cad-fork G15 slice 2): view providers, commands and the Split panel.
 
-View providers: ``ViewProviderSplit`` and ``ViewProviderSplitPiece`` are
+View providers: ``ViewProviderSplit`` and ``ViewProviderSplitPiece`` (and ``ViewProviderLinkedSolid``) are
 Python proxies that ``PartDesignMultibody`` attaches to the view objects of the features it makes, because a
 Python feature is not drawn at all while its view object has no proxy. Double-clicking a Split opens the
 Split panel in edit mode.
 
 Commands (registered when this module is imported, placed after ``PartDesign_Boolean`` by a workbench
 manipulator, no C++): ``PartDesign_MultibodySplit`` (Split body, opens the Split panel),
-``PartDesign_PieceToBody`` (one body per selected piece).
+``PartDesign_PieceToBody`` (one body per selected piece), ``PartDesign_BodiesFolder`` (an
+``App::DocumentObjectGroup`` named Bodies for the selected bodies) and ``PartDesign_InsertIntoNewPart`` (a
+body into a new part file through ``PartDesignMultibody.insertIntoNewPart``).
 
 Split panel: one undo transaction (``Split body``, or ``Edit split`` on an existing Split) holds the Split
 the panel adds or edits and the piece bodies OK makes; Cancel aborts it and restores the modified flag and
 the visibilities the panel changed. While it is open a selection gate admits only the body's origin planes,
 its datum planes and faces of its shape binders. The panel recomputes the split on every change on the GUI
-thread. Test seam: ``active_panel`` is the open panel (None otherwise).
+thread. Test seams: ``active_panel`` is the open panel (None otherwise), ``ask_new_part_path(default)`` is
+the file dialog of Insert into new part.
 
 Public sources (no software read): generic multibody practice from public CAD documentation; FreeCAD's own
 Python task panel, selection gate and workbench manipulator code (``Gui.Control.showDialog``,
@@ -122,6 +125,12 @@ class ViewProviderSplitPiece(_ViewProviderBase):
     icon = "PartDesign_PieceToBody"
 
 
+class ViewProviderLinkedSolid(_ViewProviderBase):
+    """View provider proxy of a ``LinkedSolid``."""
+
+    icon = "PartDesign_InsertIntoNewPart"
+
+
 # ----------------------------------------------------------------------------------------------
 # Selection helpers
 # ----------------------------------------------------------------------------------------------
@@ -209,6 +218,23 @@ def _selected_split_pieces():
                     found.add(keep[i])
                 break
     return (split, sorted(found)) if found else (None, [])
+
+
+def _selected_bodies():
+    """The distinct bodies the selection names (a body picked in the tree, nested ones included), or None if something else is selected."""
+    out = []
+    for s in _selection():
+        names = [n for n in s.SubElementNames if n] or [""]
+        if len(names) != 1 or names[0]:
+            # a sub name on a body (a face of its shape) is not a body pick
+            if s.Object is None or not s.Object.isDerivedFrom("PartDesign::Body") or any(not n.endswith(".") and n for n in names):
+                return None
+        obj = s.Object
+        if obj is None or not obj.isDerivedFrom("PartDesign::Body"):
+            return None
+        if obj not in out:
+            out.append(obj)
+    return out
 
 
 # ----------------------------------------------------------------------------------------------
@@ -619,6 +645,14 @@ class SplitPanel:
 # ----------------------------------------------------------------------------------------------
 
 
+def ask_new_part_path(default):
+    """The file dialog of Insert into new part: a path, or None when cancelled."""
+    path, _ = QtWidgets.QFileDialog.getSaveFileName(
+        Gui.getMainWindow(), _tr("Insert into new part"), default, _tr("FreeCAD document (*.FCStd)")
+    )
+    return path or None
+
+
 def _ready():
     return Gui.ActiveDocument is not None and not Gui.Control.activeDialog()
 
@@ -695,9 +729,79 @@ class _PieceToBodyCommand(_Command):
         doc.commitTransaction()
 
 
+class _BodiesFolderCommand(_Command):
+    pixmap = "PartDesign_BodiesFolder"
+    menu = "Bodies folder"
+    tip = "Group the selected bodies in a folder named Bodies; their positions do not change"
+    status = "Put the selected bodies in a Bodies folder"
+
+    def _rule(self):
+        bodies = _selected_bodies()
+        if not bodies:
+            return False
+        containers = {id(b.getParentGeoFeatureGroup()) for b in bodies}
+        return len(containers) == 1
+
+    def Activated(self):
+        bodies = _selected_bodies()
+        if not bodies:
+            return
+        doc = bodies[0].Document
+        container = bodies[0].getParentGeoFeatureGroup()
+        doc.openTransaction("Bodies folder")
+        try:
+            folder = doc.addObject("App::DocumentObjectGroup", "Bodies")
+            folder.Label = "Bodies"
+            if container is not None:
+                container.addObject(folder)
+            for b in bodies:
+                parent = b.getParentGroup()
+                if parent is not None:
+                    parent.removeObject(b)
+                folder.addObject(b)
+            doc.recompute()
+        except Exception as e:
+            doc.abortTransaction()
+            FreeCAD.Console.PrintError("Bodies folder: %s\n" % e)
+            return
+        doc.commitTransaction()
+
+
+class _InsertIntoNewPartCommand(_Command):
+    pixmap = "PartDesign_InsertIntoNewPart"
+    menu = "Insert into new part"
+    tip = "Save a new part file whose body is based on the solid of the selected body, kept in step with it"
+    status = "Insert the selected body into a new part file"
+
+    def _rule(self):
+        bodies = _selected_bodies()
+        if not bodies or len(bodies) != 1:
+            return False
+        body = bodies[0]
+        return bool(body.Document.FileName) and _has_solid(body.Shape)
+
+    def Activated(self):
+        bodies = _selected_bodies()
+        if not bodies or len(bodies) != 1:
+            return
+        body = bodies[0]
+        folder = os.path.dirname(body.Document.FileName)
+        source = os.path.splitext(os.path.basename(body.Document.FileName))[0]
+        default = os.path.join(folder, "%s-%s.FCStd" % (source, body.Label))
+        path = ask_new_part_path(default)
+        if not path:
+            return
+        try:
+            MB.insertIntoNewPart(body, path)
+        except Exception as e:
+            FreeCAD.Console.PrintError("Insert into new part: %s\n" % e)
+
+
 COMMANDS = (
     ("PartDesign_MultibodySplit", _SplitCommand),
     ("PartDesign_PieceToBody", _PieceToBodyCommand),
+    ("PartDesign_BodiesFolder", _BodiesFolderCommand),
+    ("PartDesign_InsertIntoNewPart", _InsertIntoNewPartCommand),
 )
 
 

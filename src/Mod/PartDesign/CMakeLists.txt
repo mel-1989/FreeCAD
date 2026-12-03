@@ -17,6 +17,8 @@ set(PartDesign_Scripts
 set(PartDesign_MultibodyIcons
     MultibodyIcons/PartDesign_MultibodySplit.svg
     MultibodyIcons/PartDesign_PieceToBody.svg
+    MultibodyIcons/PartDesign_BodiesFolder.svg
+    MultibodyIcons/PartDesign_InsertIntoNewPart.svg
 )
 
 if(BUILD_GUI)

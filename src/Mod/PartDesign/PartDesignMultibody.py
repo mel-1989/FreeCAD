@@ -13,7 +13,8 @@ a placed body gives the same pieces as the same body at the origin); a tie goes 
 
 Slice 2 adds a ``Container`` (an ``App::Part``) to ``SplitPiece``: the piece is then computed in that
 container's frame at every recompute, so a piece body placed in the same ``App::Part`` is drawn where it
-was cut after the part or the source body moves.
+was cut after the part or the source body moves. ``LinkedSolid`` and ``insertIntoNewPart`` send a body to a
+new part file through an ``App::PropertyXLink``.
 
 A split that divides nothing, a ``Keep`` index outside 1..PieceCount and a ``SplitPiece.Index``
 that no longer exists are errors, never silently repaired.
@@ -23,6 +24,8 @@ in the public documentation of multibody parts in common CAD packages; the geome
 general fuse through ``BOPTools.SplitAPI`` (OCCT BOPAlgo documentation, FreeCAD Part API); the
 feature plumbing follows the FreeCAD Python feature API.
 """
+
+import os
 
 import FreeCAD
 import Part
@@ -448,3 +451,82 @@ def pieceToBody(split, index, name=None, container=None):
     doc.recompute()
     _hide(piece)
     return body
+
+
+# ----------------------------------------------------------------------------------------------
+# A body of another document (slice 2b)
+# ----------------------------------------------------------------------------------------------
+
+
+class LinkedSolid:
+    """Proxy of ``LinkedSolid`` (Part::FeaturePython): the global shape of the body in ``Source``."""
+
+    def __init__(self, fp):
+        fp.Proxy = self
+        self._props(fp)
+
+    @staticmethod
+    def _props(fp):
+        if "Source" not in fp.PropertiesList:
+            fp.addProperty("App::PropertyXLink", "Source", "Link", "The body, in this or another document, whose solid this is")
+
+    def onDocumentRestored(self, fp):
+        fp.Proxy = self
+        self._props(fp)
+
+    def dumps(self):
+        return None
+
+    def loads(self, state):
+        return None
+
+    def __getstate__(self):
+        return None
+
+    def __setstate__(self, state):
+        return None
+
+    def execute(self, fp):
+        src = fp.Source
+        if src is None:
+            _fail(fp, "the source body is not available: its file is missing or not loaded")
+        shape = getattr(src, "Shape", None)
+        if shape is None or shape.isNull() or not shape.Solids:
+            _fail(fp, "the source has no solid")
+        local = shape.copy()
+        local.Placement = FreeCAD.Placement()
+        fp.Shape = _bake(local, src.getGlobalPlacement())
+
+
+def insertIntoNewPart(body, path, name=None):
+    """Save a new part file at ``path`` whose body is based on the solid of ``body``; return the new document.
+
+    The new document holds a ``LinkedSolid`` (a link to ``body`` in its file) and a new ``PartDesign::Body``
+    based on it. Raises ``ValueError`` when ``body``'s document has no file name or ``body`` has no solid.
+    """
+    if not body.Document.FileName:
+        raise ValueError("the source document has no file name: save it before inserting its body into a new part")
+    shape = body.Shape
+    if shape.isNull() or not shape.Solids:
+        raise ValueError("the body has no solid to insert")
+    path = os.fspath(path)
+    existed = os.path.exists(path)
+    doc = FreeCAD.newDocument(os.path.splitext(os.path.basename(path))[0] or "Part")
+    try:
+        # a link to another document needs its owner saved first, so the file name is stored relative to it
+        doc.saveAs(path)
+        linked = doc.addObject("Part::FeaturePython", name or "LinkedSolid")
+        LinkedSolid(linked)
+        _attach_view(linked, "ViewProviderLinkedSolid")
+        linked.Source = body
+        new_body = doc.addObject("PartDesign::Body", "Body")
+        new_body.BaseFeature = linked
+        doc.recompute()
+        _hide(linked)
+        doc.save()
+    except Exception:
+        FreeCAD.closeDocument(doc.Name)
+        if not existed and os.path.exists(path):
+            os.remove(path)
+        raise
+    return doc
