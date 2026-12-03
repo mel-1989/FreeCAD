@@ -565,6 +565,7 @@
 {"menu": "Point Pattern", "name": "PartDesign_PointPattern", "tip": "Duplicates the selected features or the active body at points from a shape", "wb": "PartDesignWorkbench"},
 {"menu": "Polar Pattern", "name": "PartDesign_PolarPattern", "tip": "Duplicates the selected features or the active body in a circular pattern", "wb": "PartDesignWorkbench"},
 {"menu": "Revolve", "name": "PartDesign_Revolution", "tip": "Revolves the selected sketch or profile around a line or axis and adds it to the body", "wb": "PartDesignWorkbench"},
+{"menu": "Rib", "name": "PartDesign_Rib", "tip": "Thicken the one straight line of a sketch into a wall that grows until it meets the body", "wb": "PartDesignWorkbench"},
 {"menu": "Shape Binder", "name": "PartDesign_ShapeBinder", "tip": "Creates a new shape binder", "wb": "PartDesignWorkbench"},
 {"menu": "Sprocket", "name": "PartDesign_Sprocket", "tip": "Creates or edits the sprocket definition.", "wb": "PartDesignWorkbench"},
 {"menu": "Sub-Shape Binder", "name": "PartDesign_SubShapeBinder", "tip": "Creates a reference to geometry from one or more objects, allowing it to be used inside or outside a body. It tracks relative placements, supports multiple geometry types (solids, faces, edges, vertices), and can work with objects in the sa", "wb": "PartDesignWorkbench"},

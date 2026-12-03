@@ -21,6 +21,7 @@ set(PartDesign_MultibodyIcons
     MultibodyIcons/PartDesign_BodiesFolder.svg
     MultibodyIcons/PartDesign_InsertIntoNewPart.svg
     MultibodyIcons/PartDesign_Dome.svg
+    MultibodyIcons/PartDesign_Rib.svg
 )
 
 if(BUILD_GUI)

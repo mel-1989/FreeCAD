@@ -18,7 +18,7 @@ import PartDesignMultibody as MB
 from PartDesignTests.TestFeatureDepth import FeatureCase, TOL, cap_volume
 
 V = FreeCAD.Vector
-COMMANDS = ("PartDesign_Dome",)
+COMMANDS = ("PartDesign_Dome", "PartDesign_Rib")
 
 
 def pump(n=3):
@@ -119,7 +119,7 @@ class TestFeatureDepthGui(FeatureCase):
         FreeCADGui.activateWorkbench("PartDesignWorkbench")
         pump()
         mw = FreeCADGui.getMainWindow()
-        names = ["Insert into new part", "Dome"]
+        names = ["Insert into new part", "Dome", "Rib"]
         bars = [t for t in mw.findChildren(QtWidgets.QToolBar) if all(any(a.text() == n for a in t.actions()) for n in names)]
         self.assertEqual([t.windowTitle() for t in bars], ["Part Design Modeling Features"])
         self.assertEqual([a.text() for a in bars[0].actions() if a.text() in names], names)
@@ -133,7 +133,7 @@ class TestFeatureDepthGui(FeatureCase):
     def test_command_activity_rules(self):
         body, pad = self.cylinder()
         self.activate(body)
-        self.assertTrue(self.active("PartDesign_Dome"))
+        self.assertTrue(self.active("PartDesign_Dome") and self.active("PartDesign_Rib"))
         empty = self.doc.addObject("PartDesign::Body", "Empty")
         self.activate(empty)
         self.assertFalse(self.active("PartDesign_Dome"))  # no solid at the tip
@@ -370,6 +370,68 @@ class TestFeatureDepthGui(FeatureCase):
         self.activate(rbody)
         return rbody, self.sketch_y12(rbody)
 
+    def test_rib_from_a_selected_sketch(self):
+        rbody, sk = self.rib_case()
+        self.select((sk.Name,))
+        self.command("PartDesign_Rib")
+        p = self.panel()
+        self.assertEqual(self.text("profile"), sk.Label)
+        self.assertAlmostEqual(self.widget(QtWidgets.QDoubleSpinBox, "thickness").value(), 2.0)
+        self.assertIn("rib does not meet the body", self.status())  # grows toward the open top by default
+        self.spin("thickness", 3)
+        self.tick("reverse")
+        self.assertEqual(self.status(), "")
+        self.assertTrue(p.accept())
+        pump(5)
+        self.assertAlmostEqual(rbody.Shape.Volume - 4672.0, 600.0, delta=TOL)
+        self.assertFalse(sk.ViewObject.Visibility)
+        self.assertEqual(self.doc.UndoNames[0], "Rib")
+        self.assertIsInstance(rbody.Tip.ViewObject.Proxy, PF.ViewProviderRib)
+
+    def test_rib_ends_draft_and_normal_direction(self):
+        rbody, sk = self.rib_case()
+        self.command("PartDesign_Rib")
+        p = self.panel()
+        self.assertIn("select a sketch with one straight line", self.status())
+        self.assertFalse(p.accept())
+        self.select((sk.Name, "Edge1"))  # an edge of the sketch counts as the sketch
+        self.spin("thickness", 3)
+        self.tick("reverse")
+        self.tick("extendEnds", False)
+        self.assertAlmostEqual(p.feature.Shape.Volume - 4672.0, 300.0, delta=TOL)
+        self.tick("extendEnds", True)
+        self.spin("draft", 5)
+        self.assertAlmostEqual(p.feature.Shape.Volume - 4672.0, 687.488664, delta=TOL)
+        p.reject()
+        pump(5)
+        sk2 = self.sketch_z12(rbody)
+        self.command("PartDesign_Rib")
+        self.select((sk2.Name,))
+        combo = self.widget(QtWidgets.QComboBox, "direction")
+        combo.setCurrentIndex(combo.findText("Normal"))
+        self.spin("thickness", 3)
+        self.tick("reverse")
+        self.assertAlmostEqual(self.panel().feature.Shape.Volume - 4672.0, 1200.0, delta=TOL)
+        self.assertTrue(self.panel().accept())
+
+    def test_rib_refusals_and_gate(self):
+        rbody, sk = self.rib_case()
+        self.select((sk.Name,))
+        self.command("PartDesign_Rib")
+        self.tick("reverse")
+        self.spin("thickness", 0)
+        self.assertIn("thickness must be positive", self.status())
+        self.assertFalse(self.panel().accept())
+        self.spin("thickness", 3)
+        self.spin("draft", 45)
+        self.assertIn("draft angle", self.status())
+        self.assertFalse(self.panel().accept())
+        self.spin("draft", 0)
+        self.assertEqual(self.status(), "")
+        self.select(("Pocket", "Face1"))  # not a sketch
+        self.assertEqual(self.text("profile"), sk.Label)
+        self.assertIs(self.panel().feature.Profile, sk)
+
     # ---- indent
     def indent_case(self):
         target, tool = self.two_boxes()
@@ -390,7 +452,9 @@ class TestFeatureDepthGui(FeatureCase):
 
     def test_save_and_reopen_restores_the_view_providers(self):
         dbody, pad, dome = self.dome_body()
-        volumes = {o.Name: o.Shape.Volume for o in (dome,)}
+        rbody = self.pocketed()
+        rib = PF.makeRib(rbody, self.sketch_y12(rbody), 3, reverse=True)
+        volumes = {o.Name: o.Shape.Volume for o in (dome, rib)}
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "features.FCStd")
             self.doc.saveAs(path)
@@ -400,7 +464,7 @@ class TestFeatureDepthGui(FeatureCase):
             self.gdoc = FreeCADGui.getDocument(doc.Name)
             FreeCADGui.ActiveDocument = self.gdoc
             pump()
-            for name, cls in (("Dome", PF.ViewProviderDome),):
+            for name, cls in (("Dome", PF.ViewProviderDome), ("Rib", PF.ViewProviderRib)):
                 fp = doc.getObject(name)
                 self.assertIsInstance(fp.ViewObject.Proxy, cls, name)
                 self.assertTrue(os.path.isfile(fp.ViewObject.Proxy.getIcon()), name)
@@ -409,9 +473,9 @@ class TestFeatureDepthGui(FeatureCase):
                 self.assertNotIn("Invalid", o.State, o.Name)
             for name, vol in volumes.items():
                 self.assertAlmostEqual(doc.getObject(name).Shape.Volume, vol, delta=1e-12 * vol)
-            doc.getObject("Dome").ViewObject.doubleClicked()
+            doc.getObject("Rib").ViewObject.doubleClicked()
             pump()
-            self.assertIsInstance(self.panel(), G.DomePanel)
+            self.assertIsInstance(self.panel(), G.RibPanel)
             self.panel().reject()
             pump(5)
             self.assertIsNone(self.gdoc.getInEdit())

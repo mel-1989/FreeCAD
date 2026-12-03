@@ -754,6 +754,94 @@ class DomePanel(_Panel):
 
 
 # ----------------------------------------------------------------------------------------------
+# Rib panel
+# ----------------------------------------------------------------------------------------------
+
+
+class RibPanel(_Panel):
+    title = "Rib"
+    ask = "select a sketch with one straight line"
+    gate_reason = "Pick a sketch of this body, or an edge of one"
+    types = ("PartDesign::FeatureAdditivePython",)
+
+    def _build_form(self):
+        self._begin_form()
+        self.w_profile = self._reference_field("profile", "Profile", "The sketch holding the one straight line; pick it in the 3D view or the tree")
+        self.w_thickness = self._spin("thickness", "Thickness", "Thickness of the wall", 2.0)
+        self.w_side = self._combo("side", "Side", "Both: centred on the profile; One: the positive side; Other: the negative side", PF.Rib.SIDES)
+        self.w_direction = self._combo("direction", "Direction", "Parallel: thickness across the sketch plane; Normal: thickness in the plane", PF.Rib.DIRECTIONS)
+        self.w_draft = self._spin("draft", "Draft", "Draft of the long faces, Parallel ribs only", 0.0, suffix=" °")
+        self.w_reverse = self._check("reverse", "Reverse", "Grow the rib the other way")
+        self.w_extend = self._check("extendEnds", "Extend ends", "Extend the line along itself until it meets the body", checked=True)
+        self._end_form()
+
+    def _load_feature(self):
+        fp = self.feature
+        if fp.Profile is not None:
+            self.ref = fp.Profile
+        self._quiet(self.w_thickness, self.w_thickness.setValue, fp.Thickness.Value)
+        self._quiet(self.w_draft, self.w_draft.setValue, fp.Draft.Value)
+        self._quiet(self.w_side, self.w_side.setCurrentText, fp.Side)
+        self._quiet(self.w_direction, self.w_direction.setCurrentText, fp.Direction)
+        self._quiet(self.w_reverse, self.w_reverse.setChecked, bool(fp.Reverse))
+        self._quiet(self.w_extend, self.w_extend.setChecked, bool(fp.ExtendEnds))
+
+    def admits(self, obj, sub):
+        target, elem = _resolve(obj, sub)
+        if target is None or not target.isDerivedFrom("Sketcher::SketchObject"):
+            return False
+        if elem and not elem.startswith("Edge"):
+            return False
+        return MB._body_of(target) == self.body
+
+    def take(self, obj, sub):
+        target, _ = _resolve(obj, sub)
+        if self.ref == target:
+            return False
+        self.ref = target
+        self._ref_dirty = True
+        return True
+
+    def _values(self):
+        return (
+            self.w_thickness.value(),
+            self.w_side.currentText(),
+            self.w_direction.currentText(),
+            self.w_reverse.isChecked(),
+            self.w_draft.value(),
+            self.w_extend.isChecked(),
+        )
+
+    def _sync(self):
+        thickness, side, direction, reverse, draft, extend = self._values()
+        fp = self.feature
+        if fp is None:
+            try:
+                fp = PF.makeRib(self.body, self.ref, thickness, side, direction, reverse, draft, extend)
+            except ValueError as e:
+                return str(e)
+            self.feature = fp
+            self._ref_dirty = False
+            return self._feature_message()
+        errors = []
+        if self._ref_dirty:
+            errors.append(self._set("Profile", self.ref))
+            self._ref_dirty = False
+        for name, value in (("Thickness", thickness), ("Side", side), ("Direction", direction), ("Reverse", reverse),
+                            ("Draft", draft), ("ExtendEnds", extend)):
+            errors.append(self._set(name, value))
+        self.doc.recompute()
+        return next((e for e in errors if e), "") or self._feature_message()
+
+    def _show_fields(self):
+        self.w_profile.setText(self.ref.Label if self.ref is not None else "")
+
+    def _settle_visibility(self):
+        _set_visible(self.feature, True)
+        _set_visible(self.feature.Profile, False)
+
+
+# ----------------------------------------------------------------------------------------------
 # Commands
 # ----------------------------------------------------------------------------------------------
 
@@ -768,6 +856,8 @@ def edit_feature(feature):
         return False
     if isinstance(proxy, PF.Dome):
         cls = DomePanel
+    elif isinstance(proxy, PF.Rib):
+        cls = RibPanel
     else:
         return False
     panel = cls(body, feature)
@@ -809,8 +899,17 @@ class _DomeCommand(_FeatureCommand):
     panel_class = DomePanel
 
 
+class _RibCommand(_FeatureCommand):
+    pixmap = "PartDesign_Rib"
+    menu = "Rib"
+    tip = "Thicken the one straight line of a sketch into a wall that grows until it meets the body"
+    status = "Add a rib from a sketch line"
+    panel_class = RibPanel
+
+
 COMMANDS = (
     ("PartDesign_Dome", _DomeCommand),
+    ("PartDesign_Rib", _RibCommand),
 )
 
 
