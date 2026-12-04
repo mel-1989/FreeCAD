@@ -37,6 +37,7 @@ MSG_OFF_FACE = "the position vertex is not on the face"
 MSG_NO_MATCH = "an inside reference could not be found"
 MSG_OUTSIDE = "an outside reference was not rebound"
 MSG_FAILED = "the library feature failed"
+MSG_ONE_ANCHOR = "a library attaches outside through one sketch or datum plane"
 MSG_LANDING = "the profile does not lie on the target face"
 
 ORIGIN_KINDS = {"_Plane": "origin-plane", "_Axis": "origin-axis"}
@@ -443,6 +444,13 @@ def exportLibrary(members, path, names=None):
         raise ValueError(MSG_SUFFIX)
     body, group = _gather(members)
     roles, inside_refs = _classify(body, group)
+    carriers = []
+    for _n, _k, member, prop, _i in roles:
+        if prop == "AttachmentSupport" and member not in carriers and _is_frame_carrier(_obj(group, member)):
+            carriers.append(member)
+    if len(carriers) > 1:
+        raise ValueError("%s: %s attaches outside as well as %s; attach the other sketches to the first or to a member's face"
+                         % (MSG_ONE_ANCHOR, carriers[1], carriers[0]))
     rename = dict(names or {})
     present = {r[0] for r in roles if r[1] == "planar-face"}
     for old in rename:

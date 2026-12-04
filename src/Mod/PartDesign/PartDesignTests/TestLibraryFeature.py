@@ -651,3 +651,59 @@ class TestLibraryFeature(Builders, unittest.TestCase):
         target, tbox = self.target("TG")
         self.put(path, target, tbox, params={"Params.R": 8, "Params.D": 2})
         self.check(target, 60000 - 128 * math.pi)
+
+    # ---- R2: a library attaches outside through one sketch or datum plane only
+    def test_r2_two_outside_attached_sketches_are_refused_at_export(self):
+        message = "a library attaches outside through one sketch or datum plane"
+        for shape in ("origin and face", "two origin"):
+            body, box = self.body(self.doc, "SrcT" + shape[:3], (60, 40, 10), box="SrcBoxT" + shape[:3])
+            plane = [o for o in body.Origin.OriginFeatures if o.Role == "XY_Plane"][0]
+            first = body.newObject("Sketcher::SketchObject", "SkA" + shape[:3])
+            first.AttachmentSupport = [(plane, "")]
+            first.MapMode = "FlatFace"
+            for i, (a, b) in enumerate(((0, 0), (10, 0), (10, 10), (0, 10))):
+                c, d = ((10, 0), (10, 10), (0, 10), (0, 0))[i]
+                first.addGeometry(Part.LineSegment(V(a, b, 0), V(c, d, 0)))
+            self.doc.recompute()
+            pad = body.newObject("PartDesign::Pad", "PdA" + shape[:3])
+            pad.Profile = first
+            pad.Length = 5
+            self.doc.recompute()
+            second = body.newObject("Sketcher::SketchObject", "SkB" + shape[:3])
+            if shape == "two origin":
+                second.AttachmentSupport = [(plane, "")]
+            else:
+                second.AttachmentSupport = [(box, face_of(box, (0, 0, 1)))]
+            second.MapMode = "FlatFace"
+            second.addGeometry(Part.Circle(V(30, 20, 0), V(0, 0, 1), 3))
+            self.doc.recompute()
+            pocket = body.newObject("PartDesign::Pocket", "PkB" + shape[:3])
+            pocket.Profile = second
+            pocket.Type = 1
+            self.doc.recompute()
+            before = [(o.Name, o.Label, list(o.State)) for o in self.doc.Objects]
+            path = self.lib("r2" + shape[:3])
+            with self.assertRaises(ValueError) as cm:
+                PL.exportLibrary([first, pad, second, pocket], path)
+            self.assertIn(message, str(cm.exception))
+            self.assertIn(second.Name, str(cm.exception))
+            self.assertFalse(os.path.exists(path))
+            self.assertEqual([(o.Name, o.Label, list(o.State)) for o in self.doc.Objects], before)
+            self.assertEqual(set(FreeCAD.listDocuments()), self.before_docs | {"LibSource"})
+
+    def test_r2_up_to_face_role_is_not_an_attachment(self):
+        body, box = self.body(self.doc, "SrcU", (60, 40, 10), box="SrcBoxU")
+        sk = body.newObject("Sketcher::SketchObject", "SkU")
+        sk.AttachmentSupport = [(box, face_of(box, (0, 0, 1)))]
+        sk.MapMode = "FlatFace"
+        for i, (a, b) in enumerate(((0, 0), (10, 0), (10, 10), (0, 10))):
+            c, d = ((10, 0), (10, 10), (0, 10), (0, 0))[i]
+            sk.addGeometry(Part.LineSegment(V(a, b, 0), V(c, d, 0)))
+        self.doc.recompute()
+        pd = body.newObject("PartDesign::Pad", "PdU")
+        pd.Profile = sk
+        pd.Type = 4
+        pd.UpToFace = (box, [face_of(box, (0, 0, 1))])
+        self.doc.recompute()
+        info = PL.exportLibrary([sk, pd], self.lib("upto"))
+        self.assertEqual([r[1] for r in info["roles"]], [FACE])
