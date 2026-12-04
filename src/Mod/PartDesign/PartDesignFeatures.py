@@ -1404,9 +1404,12 @@ def makeBoundary(body, profiles, guides, subtractive=False, name="Boundary"):
     for item in profiles:
         if not isinstance(item, FreeCAD.DocumentObject):
             raise ValueError(MSG_B_WIRE)
-    for item in profiles:  # a shape that is no closed planar wire is refused before anything is created, by the feature's own test
-        if not item.isDerivedFrom("Sketcher::SketchObject"):  # a bad sketch still gives the Invalid feature of slice 5a
-            Boundary._profile(item, body)
+    for item in profiles:  # an object that is not one wire at all (a solid, a compound) is refused before anything is created
+        shape = getattr(item, "Shape", None)
+        if item.isDerivedFrom("Sketcher::SketchObject"):
+            continue  # a bad sketch still gives the Invalid feature of slice 5a
+        if shape is None or shape.isNull() or len(shape.Wires) != 1 or len(shape.Edges) != len(shape.Wires[0].Edges):
+            raise ValueError(MSG_B_WIRE)
     typeid = "PartDesign::FeatureSubtractivePython" if subtractive else "PartDesign::FeatureAdditivePython"
     fp = _new_feature(body, typeid, name)
     Boundary(fp)
