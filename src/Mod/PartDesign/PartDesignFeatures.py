@@ -1048,6 +1048,157 @@ def _split_profile(wire, hits, axis):
     return out
 
 
+TURN_MAX = 90.0  # degrees: no patch piece turns its tangent by more than this
+CUT_SAMPLES = 64
+VIRTUAL_SAMPLES = 13
+
+
+def _match_pieces(splits, count):
+    """[(guide_a, guide_b, [piece on every profile])], the pieces of one pair of neighbouring guides matched across profiles."""
+    groups = []
+    used = [set() for _ in range(count)]
+    for (ga, gb, w0) in splits[0]:
+        pieces = [w0]
+        for k in range(1, count):
+            cands = [i for i, (a, b, _w) in enumerate(splits[k]) if {a, b} == {ga, gb} and i not in used[k]]
+            if not cands:
+                raise ValueError(MSG_B_NETWORK)
+            if len(cands) > 1:
+                cands.sort(key=lambda i: (splits[k][i][2].CenterOfMass - w0.CenterOfMass).Length)
+            used[k].add(cands[0])
+            pieces.append(splits[k][cands[0]][2])
+        groups.append((ga, gb, pieces))
+    return groups
+
+
+def _is_line(edge):
+    return type(edge.Curve).__name__ == "Line"
+
+
+def _turning_fractions(edge):
+    """Length fractions of ``edge`` that cut it into ``ceil(turning / TURN_MAX)`` parts of equal tangent turning."""
+    length = edge.Length
+    tangents = []
+    for i in range(CUT_SAMPLES + 1):
+        t = edge.tangentAt(edge.getParameterByLength(length * i / CUT_SAMPLES))
+        t.normalize()
+        tangents.append(t)
+    cum = [0.0]
+    for i in range(CUT_SAMPLES):
+        cum.append(cum[-1] + math.degrees(math.acos(max(-1.0, min(1.0, tangents[i].dot(tangents[i + 1]))))))
+    total = cum[-1]
+    parts = max(1, int(math.ceil(total / TURN_MAX - 1e-9)))
+    out = []
+    for j in range(1, parts):
+        target = total * j / parts
+        for i in range(CUT_SAMPLES):
+            if cum[i] <= target <= cum[i + 1]:
+                step = 0.0 if cum[i + 1] == cum[i] else (target - cum[i]) / (cum[i + 1] - cum[i])
+                out.append((i + step) / CUT_SAMPLES)
+                break
+    return out
+
+
+def _piece_cut_fractions(piece, any_curved):
+    """Arc-length fractions of ``piece`` (a wire running from its first guide to its second) at which it is cut."""
+    edges = piece.OrderedEdges
+    total = sum(e.Length for e in edges)
+    out = []
+    run = 0.0
+    for i, e in enumerate(edges):
+        if not _is_line(e):
+            out += [(run + e.Length * f) / total for f in _turning_fractions(e)]
+        run += e.Length
+        if i < len(edges) - 1 and any_curved:
+            out.append(run / total)  # the junction of two edges
+    return out
+
+
+def _cut_fractions(pieces):
+    """The union over the profiles' matched pieces of the fractions where the group is cut; none for all-line pieces."""
+    any_curved = any(not _is_line(e) for p in pieces for e in p.Edges)
+    if not any_curved:
+        return []
+    fractions = []
+    for p in pieces:
+        fractions += _piece_cut_fractions(p, any_curved)
+    out = []
+    for f in sorted(fractions):
+        if 1e-6 < f < 1 - 1e-6 and (not out or f - out[-1] > 1e-6):
+            out.append(f)
+    return out
+
+
+def _point_at_fraction(wire, fraction):
+    """The point at arc-length ``fraction`` along ``wire`` in its vertex order."""
+    edges = wire.OrderedEdges
+    target = fraction * sum(e.Length for e in edges)
+    run = 0.0
+    cur = wire.OrderedVertexes[0].Point
+    for e in edges:
+        a, b = e.valueAt(e.FirstParameter), e.valueAt(e.LastParameter)
+        forward = (a - cur).Length <= (b - cur).Length
+        if run + e.Length >= target - 1e-12:
+            d = target - run
+            d = max(0.0, min(e.Length, d if forward else e.Length - d))
+            return e.valueAt(e.getParameterByLength(d))
+        run += e.Length
+        cur = b if forward else a
+    return wire.OrderedVertexes[-1].Point
+
+
+def _edge_fraction_point(edge, f):
+    return edge.valueAt(edge.getParameterByLength(max(0.0, min(1.0, f)) * edge.Length))
+
+
+def _edge_fraction_of(edge, p):
+    if edge.Length <= 0:
+        return 0.0
+    return edge.Curve.length(edge.FirstParameter, edge.Curve.parameter(p)) / edge.Length
+
+
+def _virtual_guide(ga, gb, hit_a, hit_b, qs, s):
+    """A guide through the profile points ``qs``: the blend (1 - s) ga + s gb of the two real guides at equal
+    arc-length fraction plus the offset from that blend to ``qs`` at the profiles (interpolated linearly between)."""
+    count = len(qs)
+    at = []
+    offsets = []
+    for k in range(count):
+        fa, fb = _edge_fraction_of(ga, hit_a[k]), _edge_fraction_of(gb, hit_b[k])
+        at.append(0.0 if k == 0 else (1.0 if k == count - 1 else 0.5 * (fa + fb)))
+        offsets.append(qs[k] - (hit_a[k] * (1 - s) + hit_b[k] * s))
+    samples = sorted(set([i / (VIRTUAL_SAMPLES - 1.0) for i in range(VIRTUAL_SAMPLES)] + at))
+
+    def offset(f):
+        for i in range(count - 1):
+            if at[i] - 1e-12 <= f <= at[i + 1] + 1e-12:
+                t = 0.0 if at[i + 1] == at[i] else (f - at[i]) / (at[i + 1] - at[i])
+                return offsets[i] * (1 - t) + offsets[i + 1] * t
+        return offsets[-1]
+
+    pts = [_edge_fraction_point(ga, f) * (1 - s) + _edge_fraction_point(gb, f) * s + offset(f) for f in samples]
+    bs = Part.BSplineCurve()
+    bs.interpolate(pts)
+    return bs.toShape()
+
+
+def _mixed(pieces):
+    """Some pieces all straight and some holding a curve."""
+    line = any(all(_is_line(e) for e in p.Edges) for p in pieces)
+    curve = any(any(not _is_line(e) for e in p.Edges) for p in pieces)
+    return line and curve
+
+
+def _to_bspline_wire(wire):
+    edges = []
+    for e in wire.OrderedEdges:
+        if type(e.Curve).__name__ == "BSplineCurve":
+            edges.append(e)
+        else:
+            edges.append(e.Curve.toBSpline(e.FirstParameter, e.LastParameter).toShape())
+    return Part.Wire(edges)
+
+
 class Boundary:
     """Proxy of a ``Boundary`` (PartDesign::FeatureAdditivePython, or FeatureSubtractivePython): the solid
     bounded by closed profiles and guide curves, one Gordon surface per pair of neighbouring guides."""
@@ -1144,31 +1295,40 @@ class Boundary:
     # -- the tool ------------------------------------------------------------------------------
     def _tool(self, wires, oriented, surface):
         n = len(oriented)
-        splits = []
         axis = V(0, 0, 0)
         for edge, hit in oriented:
             axis = axis + (hit[len(wires) - 1] - hit[0])
         if axis.Length < 1e-9:
             raise ValueError(MSG_B_NETWORK)
         axis = axis * (1.0 / axis.Length)
-        for k, w in enumerate(wires):
-            splits.append(_split_profile(w, {i: oriented[i][1][k] for i in range(n)}, axis))
-        if any(len(s) != n for s in splits):
-            raise ValueError(MSG_B_NETWORK)
+        hits = [{i: oriented[i][1][k] for i in range(n)} for k in range(len(wires))]
+        splits = [_split_profile(w, hits[k], axis) for k, w in enumerate(wires)]
+        groups = _match_pieces(splits, len(wires))
+        # where a long or joined curve piece is cut: virtual guides, so that no patch holds a face that
+        # OCCT's mass properties get wrong (a piece turning more than 90 degrees, or a curve joined to a line)
+        fractions = [_cut_fractions(pieces) for (_a, _b, pieces) in groups]
+        guide_edges = {i: oriented[i][0] for i in range(n)}
+        if any(fractions):
+            vid = n
+            virtual = []
+            for (ga, gb, pieces), fr in zip(groups, fractions):
+                for s in fr:
+                    qs = [_point_at_fraction(p, s) for p in pieces]
+                    for k in range(len(wires)):
+                        hits[k][vid] = qs[k]
+                    ha = [oriented[ga][1][k] for k in range(len(wires))]
+                    hb = [oriented[gb][1][k] for k in range(len(wires))]
+                    guide_edges[vid] = _virtual_guide(guide_edges[ga], guide_edges[gb], ha, hb, qs, s)
+                    virtual.append(vid)
+                    vid += 1
+            splits = [_split_profile(w, hits[k], axis) for k, w in enumerate(wires)]
+            groups = _match_pieces(splits, len(wires))
         patches = []
-        used = [set() for _ in wires]
-        for (ga, gb, w0) in splits[0]:
-            pieces = [w0]
-            for k in range(1, len(wires)):
-                cands = [i for i, (a, b, _w) in enumerate(splits[k]) if {a, b} == {ga, gb} and i not in used[k]]
-                if not cands:
-                    raise ValueError(MSG_B_NETWORK)
-                if len(cands) > 1:
-                    cands.sort(key=lambda i: (splits[k][i][2].CenterOfMass - w0.CenterOfMass).Length)
-                used[k].add(cands[0])
-                pieces.append(splits[k][cands[0]][2])
+        for (ga, gb, pieces) in groups:
+            if _mixed(pieces):  # OCCT's Gordon refuses a line piece beside an analytic arc piece
+                pieces = [_to_bspline_wire(p) for p in pieces]
             try:
-                res = surface.makeGordon(pieces, [oriented[ga][0], oriented[gb][0]], tolerance=TOL_GORDON)
+                res = surface.makeGordon(pieces, [guide_edges[ga], guide_edges[gb]], tolerance=TOL_GORDON)
             except Exception as e:
                 status = str(e).split(":")[0].strip().split(" ")[0]
                 raise ValueError("%s: %s" % (MSG_B_SURFACE, status))
@@ -1241,6 +1401,9 @@ def makeBoundary(body, profiles, guides, subtractive=False, name="Boundary"):
     Gordon surface of the two guides and the profile pieces between them (a ruled side where those are
     straight); the ends are the planar faces of the first and last profile. Needs the ``Surface`` module.
     """
+    for item in profiles:
+        if not isinstance(item, FreeCAD.DocumentObject):
+            raise ValueError(MSG_B_WIRE)
     typeid = "PartDesign::FeatureSubtractivePython" if subtractive else "PartDesign::FeatureAdditivePython"
     fp = _new_feature(body, typeid, name)
     Boundary(fp)

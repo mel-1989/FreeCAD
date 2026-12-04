@@ -49,6 +49,9 @@ from PartDesignTests.TestFeatureDepthGui import TestFeatureDepthGui
 # Twisted sweep GUI (cad-fork G15 slice 4b)
 from PartDesignTests.TestTwistSweepGui import TestTwistSweepGui
 
+# Boundary GUI (cad-fork G15 slice 5b)
+from PartDesignTests.TestBoundaryGui import TestBoundaryGui
+
 
 # timer runs this class in order to access modal dialog
 class CallableCheckWorkflow:

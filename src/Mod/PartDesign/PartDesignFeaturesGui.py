@@ -1407,6 +1407,330 @@ class TwistCutPanel(TwistPanel):
 
 
 # ----------------------------------------------------------------------------------------------
+# Boundary panel
+# ----------------------------------------------------------------------------------------------
+
+BOUNDARY_PICK_FOR = ("Profile", "Guide")
+MSG_NEED_PROFILES = "select at least two closed sketches as profiles"
+MSG_NEED_GUIDES = "select at least two guide edges"
+
+
+def _open_edge(obj, elem):
+    """True when ``elem`` names an edge of ``obj`` that exists and is not closed."""
+    try:
+        edge = obj.Shape.getElement(elem)
+        return edge.ShapeType == "Edge" and not edge.isClosed()
+    except Exception:
+        return False
+
+
+class BoundaryPanel(_Panel):
+    title = "Boundary"
+    gate_reason = "Pick a closed sketch of this body as a profile, or a sketch or an open edge as a guide, as named in Pick for"
+    types = ("PartDesign::FeatureAdditivePython",)
+    subtractive = False
+
+    def __init__(self, body, feature=None):
+        self.profiles = []  # sketches, first and last are the ends
+        self.guides = []  # (object, "EdgeN") rows
+        self._dirty = set()
+        super().__init__(body, feature)
+
+    def _transaction_name(self):
+        return "Edit boundary" if self.edit else self.title
+
+    @property
+    def ref(self):
+        """The base class asks whether the references exist: here, whether both minimums are met."""
+        return True if len(self.profiles) >= 2 and len(self.guides) >= 2 else None
+
+    @ref.setter
+    def ref(self, value):
+        pass
+
+    @property
+    def ask(self):
+        return MSG_NEED_PROFILES if len(self.profiles) < 2 else MSG_NEED_GUIDES
+
+    def _build_form(self):
+        self._begin_form()
+        self.w_pick = self._combo("pickFor", "Pick for", "Where the next pick in the 3D view or the tree goes", list(BOUNDARY_PICK_FOR))
+        self.w_profiles = self._list("profiles", "Profiles", "The closed sketches in order: the first and last are the ends")
+        row = QtWidgets.QHBoxLayout()
+        self.w_up = self._button("profileUp", "Up", "Move the profile one place towards the first end", self._profile_up, row)
+        self.w_down = self._button("profileDown", "Down", "Move the profile one place towards the last end", self._profile_down, row)
+        self.w_remove_profile = self._button("profileRemove", "Remove profile", "Take the profile out of the list", self._profile_remove, row)
+        self.layout.addRow(row)
+        self.w_guides = self._list("guides", "Guides", "One row per guide edge, each running from the first profile to the last")
+        self.w_remove_guide = QtWidgets.QPushButton(_tr("Remove guide"), self.form)
+        self.w_remove_guide.setObjectName("guideRemove")
+        self.w_remove_guide.setAccessibleName(_tr("Remove guide"))
+        self.w_remove_guide.setToolTip(_tr("Take the guide edge out of the list"))
+        self.w_remove_guide.clicked.connect(self._guide_remove)
+        self.layout.addRow(self.w_remove_guide)
+        self._end_form()
+        self._buttons()
+
+    def _list(self, name, label, tip):
+        widget = QtWidgets.QListWidget(self.form)
+        widget.setObjectName(name)
+        widget.setAccessibleName(_tr(label))
+        widget.setToolTip(_tr(tip))
+        widget.setMaximumHeight(110)
+        relay = _Relay(self._buttons, widget)
+        widget.currentRowChanged.connect(relay.on_int)
+        self._relays.append(relay)
+        self._add_row(label, widget)
+        return widget
+
+    def _button(self, name, label, tip, slot, layout):
+        button = QtWidgets.QPushButton(_tr(label), self.form)
+        button.setObjectName(name)
+        button.setAccessibleName(_tr(label))
+        button.setToolTip(_tr(tip))
+        button.clicked.connect(slot)
+        layout.addWidget(button)
+        return button
+
+    def _buttons(self):
+        n, row = len(self.profiles), self.w_profiles.currentRow()
+        self.w_up.setEnabled(0 < row < n)
+        self.w_down.setEnabled(0 <= row < n - 1)
+        self.w_remove_profile.setEnabled(0 <= row < n)
+        self.w_remove_guide.setEnabled(0 <= self.w_guides.currentRow() < len(self.guides))
+
+    # ---- loading
+    def _load_feature(self):
+        fp = self.feature
+        self.profiles = [p for p in fp.Profiles if p is not None]
+        for link in fp.Guides:
+            if link and link[0] is not None:
+                for sub in link[1] or ():
+                    self.guides.append((link[0], sub))
+        self._quiet(self.w_pick, self.w_pick.setCurrentIndex, 0)
+
+    def _take_selection(self):
+        """The command's selection: closed sketches in order become the profiles, everything else admissible a guide."""
+        taken = False
+        for s in MG._selection():
+            for sub in list(s.SubElementNames) or [""]:
+                try:
+                    target, elem = _pick_ref(s.Object, sub)
+                    if target is None:
+                        continue
+                    if self._profile_ok(target, elem):
+                        if target not in self.profiles:
+                            self.profiles.append(target)
+                            self._dirty.add("Profiles")
+                            taken = True
+                    elif self._guide_rows(target, elem):
+                        for row in self._guide_rows(target, elem):
+                            self.guides.append(row)
+                            self._dirty.add("Guides")
+                            taken = True
+                except Exception:
+                    pass
+        if len(self.profiles) >= 2:
+            self._quiet(self.w_pick, self.w_pick.setCurrentIndex, 1)
+        if taken:
+            QtCore.QTimer.singleShot(0, self._clear_selection)
+
+    # ---- gate
+    def _pick_for(self):
+        return BOUNDARY_PICK_FOR[max(0, self.w_pick.currentIndex())]
+
+    def _guide_sketches(self):
+        return [g[0] for g in self.guides]
+
+    def _profile_ok(self, target, elem):
+        if not target.isDerivedFrom("Sketcher::SketchObject") or MB._body_of(target) != self.body:
+            return False
+        if elem and not (elem.startswith("Edge") or elem.startswith("InternalFace")):
+            return False
+        return _closed_profile(target) and target not in self.profiles and target not in self._guide_sketches()
+
+    def _guide_rows(self, target, elem):
+        """The new guide rows a pick of ``target`` (with ``elem``) would add; none when it is not admissible."""
+        if elem and not elem.startswith("Edge"):
+            return []
+        if target.isDerivedFrom("PartDesign::Body") or target == self.feature or MB._body_of(target) != self.body:
+            return []
+        if target.isDerivedFrom("Sketcher::SketchObject"):
+            if target in self.profiles:
+                return []
+            names = [elem] if elem else ["Edge%d" % (i + 1) for i in range(len(target.Shape.Edges))]
+        else:
+            if not elem or not self._before(target):
+                return []
+            names = [elem]
+        return [(target, n) for n in names if _open_edge(target, n) and (target, n) not in self.guides]
+
+    def admits(self, obj, sub):
+        target, elem = _pick_ref(obj, sub)
+        if target is None:
+            return False
+        if self._pick_for() == "Profile":
+            return self._profile_ok(target, elem)
+        return bool(self._guide_rows(target, elem))
+
+    def take(self, obj, sub):
+        if not self.admits(obj, sub):
+            return False
+        target, elem = _pick_ref(obj, sub)
+        if self._pick_for() == "Profile":
+            self.profiles.append(target)
+            self._dirty.add("Profiles")
+            if len(self.profiles) == 2:
+                self._quiet(self.w_pick, self.w_pick.setCurrentIndex, 1)
+            return True
+        self.guides += self._guide_rows(target, elem)
+        self._dirty.add("Guides")
+        return True
+
+    # ---- list buttons
+    def _profile_up(self):
+        row = self.w_profiles.currentRow()
+        if self.done or not 0 < row < len(self.profiles):
+            return
+        self.profiles[row - 1], self.profiles[row] = self.profiles[row], self.profiles[row - 1]
+        self._dirty.add("Profiles")
+        self._cursor = ("profiles", row - 1)
+        self.refresh()
+
+    def _profile_down(self):
+        row = self.w_profiles.currentRow()
+        if self.done or not 0 <= row < len(self.profiles) - 1:
+            return
+        self.profiles[row + 1], self.profiles[row] = self.profiles[row], self.profiles[row + 1]
+        self._dirty.add("Profiles")
+        self._cursor = ("profiles", row + 1)
+        self.refresh()
+
+    def _profile_remove(self):
+        row = self.w_profiles.currentRow()
+        if self.done or not 0 <= row < len(self.profiles):
+            return
+        del self.profiles[row]
+        self._dirty.add("Profiles")
+        self._cursor = ("profiles", min(row, len(self.profiles) - 1))
+        self.refresh()
+
+    def _guide_remove(self):
+        row = self.w_guides.currentRow()
+        if self.done or not 0 <= row < len(self.guides):
+            return
+        del self.guides[row]
+        self._dirty.add("Guides")
+        self._cursor = ("guides", min(row, len(self.guides) - 1))
+        self.refresh()
+
+    # ---- feature
+    def _guide_links(self):
+        """[(object, [EdgeN, ...])], one entry per object in order of first appearance."""
+        out = []
+        for obj, name in self.guides:
+            for entry in out:
+                if entry[0] == obj:
+                    entry[1].append(name)
+                    break
+            else:
+                out.append((obj, [name]))
+        return out
+
+    def _sync(self):
+        fp = self.feature
+        if fp is None:
+            if len(self.profiles) < 2 or len(self.guides) < 2:
+                return _tr(self.ask)
+            before = list(self.body.Group)
+            try:
+                fp = PF.makeBoundary(self.body, list(self.profiles), self._guide_links(), subtractive=self.subtractive)
+            except Exception as e:
+                for obj in [o for o in self.body.Group if o not in before]:
+                    try:
+                        self.doc.removeObject(obj.Name)
+                    except Exception:
+                        pass
+                return str(e)
+            self.feature = fp
+            self._dirty.clear()
+            _set_visible(fp, True)
+            return self._feature_message()
+        if not self._dirty:
+            return self._feature_message()
+        errors = []
+        try:
+            if "Profiles" in self._dirty and [o.Name for o in fp.Profiles] != [o.Name for o in self.profiles]:
+                fp.Profiles = list(self.profiles)
+            if "Guides" in self._dirty:
+                links = self._guide_links()
+                if [(o.Name, tuple(s)) for o, s in fp.Guides] != [(o.Name, tuple(s)) for o, s in links]:
+                    fp.Guides = links
+        except Exception as e:
+            errors.append(str(e))
+        self._dirty.clear()
+        self.doc.recompute()
+        return next((e for e in errors if e), "") or self._feature_message()
+
+    def _gone(self):
+        msg = super()._gone()
+        if msg:
+            return msg
+        text = _tr("a sketch or feature the boundary uses no longer exists")
+        try:
+            for obj in self.profiles + self._guide_sketches():
+                if self.doc.getObject(obj.Name) != obj:
+                    return text
+            if not self.feature.Profiles or not self.feature.Guides:
+                return text
+        except Exception:
+            return text
+        return ""
+
+    @staticmethod
+    def _fill(widget, texts, row):
+        if [widget.item(i).text() for i in range(widget.count())] != texts:
+            widget.blockSignals(True)
+            try:
+                widget.clear()
+                widget.addItems(texts)
+            finally:
+                widget.blockSignals(False)
+        widget.blockSignals(True)
+        try:
+            widget.setCurrentRow(min(row, len(texts) - 1) if texts and row >= 0 else -1)
+        finally:
+            widget.blockSignals(False)
+
+    def _show_fields(self):
+        cursor = getattr(self, "_cursor", None)
+        self._cursor = None
+        prow, grow = self.w_profiles.currentRow(), self.w_guides.currentRow()
+        if cursor is not None:
+            if cursor[0] == "profiles":
+                prow = cursor[1]
+            else:
+                grow = cursor[1]
+        self._fill(self.w_profiles, [p.Label for p in self.profiles], prow)
+        self._fill(self.w_guides, ["%s:%s" % (o.Label, n) for o, n in self.guides], grow)
+        self._buttons()
+
+    def _settle_visibility(self):
+        fp = self.feature
+        _set_visible(fp, True)
+        _set_visible(fp.BaseFeature, False)
+        for obj in list(fp.Profiles) + [o for o, _s in self.guides] + [g[0] for g in fp.Guides if g]:
+            if obj is not None and obj.isDerivedFrom("Sketcher::SketchObject"):
+                _set_visible(obj, False)
+
+
+class BoundaryCutPanel(BoundaryPanel):
+    title = "Boundary cut"
+    types = ("PartDesign::FeatureSubtractivePython",)
+    subtractive = True
+
+
+# ----------------------------------------------------------------------------------------------
 # Commands
 # ----------------------------------------------------------------------------------------------
 
@@ -1427,6 +1751,8 @@ def edit_feature(feature):
         cls = IndentPanel
     elif isinstance(proxy, PF.TwistSweep):
         cls = TwistCutPanel if feature.TypeId == "PartDesign::FeatureSubtractivePython" else TwistPanel
+    elif isinstance(proxy, PF.Boundary):
+        cls = BoundaryCutPanel if feature.TypeId == "PartDesign::FeatureSubtractivePython" else BoundaryPanel
     else:
         return False
     cls(body, feature).show()
@@ -1516,12 +1842,34 @@ class _TwistCutCommand(_TwistCommand):
         return body is not None and MG._tip_has_solid(body)
 
 
+class _BoundaryCommand(_TwistCommand):
+    pixmap = "PartDesign_Boundary"
+    menu = "Boundary"
+    tip = "Add the solid bounded by closed sketches and guide curves, one surface between each pair of neighbouring guides"
+    status = "Add a boundary solid from profile sketches and guides"
+    panel_class = BoundaryPanel
+
+
+class _BoundaryCutCommand(_BoundaryCommand):
+    pixmap = "PartDesign_SubtractiveBoundary"
+    menu = "Boundary cut"
+    tip = "Cut the solid bounded by closed sketches and guide curves out of the body"
+    status = "Cut a boundary solid made from profile sketches and guides out of the body"
+    panel_class = BoundaryCutPanel
+
+    def _rule(self):
+        body = self._target()
+        return body is not None and MG._tip_has_solid(body)
+
+
 COMMANDS = (
     ("PartDesign_Dome", _DomeCommand),
     ("PartDesign_Rib", _RibCommand),
     ("PartDesign_Indent", _IndentCommand),
     ("PartDesign_TwistSweep", _TwistCommand),
     ("PartDesign_SubtractiveTwistSweep", _TwistCutCommand),
+    ("PartDesign_Boundary", _BoundaryCommand),
+    ("PartDesign_SubtractiveBoundary", _BoundaryCutCommand),
 )
 
 
