@@ -571,3 +571,83 @@ class TestLibraryFeature(Builders, unittest.TestCase):
         self.put(path, body, box)
         PL.readLibrary(path)
         self.assertIn(held.Name, FreeCAD.listDocuments())
+
+    # ---- R1: one anchor for export and insert, whatever carries the frame
+    def cube(self, name, plane, offset=None):
+        """A 20 mm cube centred on the origin of an empty body: square sketch on ``plane``, symmetric pad, fillet r1 on one top edge."""
+        body = self.doc.addObject("PartDesign::Body", "Src" + name)
+        origin = [o for o in body.Origin.OriginFeatures if o.Role == plane][0]
+        sk = body.newObject("Sketcher::SketchObject", "Sk" + name)
+        sk.AttachmentSupport = [(origin, "")]
+        sk.MapMode = "FlatFace"
+        if offset is not None:
+            sk.AttachmentOffset = FreeCAD.Placement(V(*offset), FreeCAD.Rotation())
+        pts = [V(-10, -10, 0), V(10, -10, 0), V(10, 10, 0), V(-10, 10, 0)]
+        for i in range(4):
+            sk.addGeometry(Part.LineSegment(pts[i], pts[(i + 1) % 4]))
+        self.doc.recompute()
+        pd = body.newObject("PartDesign::Pad", "Pd" + name)
+        pd.Profile = sk
+        pd.Length = 20
+        pd.SideType = "Symmetric"
+        self.doc.recompute()
+        scored = [(e.CenterOfMass.x + 2.1 * e.CenterOfMass.y + 3.3 * e.CenterOfMass.z, i) for i, e in enumerate(pd.Shape.Edges, 1)]
+        edge = max(scored)[1]
+        fl = body.newObject("PartDesign::Fillet", "Fl" + name)
+        fl.Base = (pd, ["Edge%d" % edge])
+        fl.Radius = 1
+        self.doc.recompute()
+        return [sk, pd, fl], pd.Shape.Edges[edge - 1].CenterOfMass
+
+    def test_l9_origin_attached_cube_keeps_its_fillet_edge(self):
+        want = 8000 - (1 - math.pi / 4) * 20
+        for plane, offset in (("XZ_Plane", None), ("YZ_Plane", None), ("XY_Plane", (0, 0, 5))):
+            group, centre = self.cube(plane, plane, offset)
+            path = self.lib("cube" + plane)
+            info = PL.exportLibrary(group, path)
+            self.assertEqual(info["roles"], [(plane, "origin-plane")])
+            target = self.doc.addObject("PartDesign::Body", "Tgt" + plane)
+            out = PL.insertLibrary(target, path)
+            self.check(target, want)
+            fillet = out[2]
+            obj, subs = fillet.Base
+            got = obj.Shape.getElement(subs[0]).CenterOfMass
+            self.assertLess((got - centre).Length, 1e-6, plane)
+
+    def test_l9_datum_plane_carries_the_frame_and_offset_moves_it(self):
+        body, box = self.body(self.doc, "SrcD", (60, 40, 10), box="SrcBoxD")
+        dp = body.newObject("PartDesign::Plane", "Dp")
+        dp.AttachmentSupport = [(box, face_of(box, (0, 0, 1)))]
+        dp.MapMode = "FlatFace"
+        self.doc.recompute()
+        sk = body.newObject("Sketcher::SketchObject", "SkD")
+        sk.AttachmentSupport = [(dp, "")]
+        sk.MapMode = "FlatFace"
+        sk.addGeometry(Part.Circle(V(0, 0, 0), V(0, 0, 1), 5))
+        self.doc.recompute()
+        pk = body.newObject("PartDesign::Pocket", "PkD")
+        pk.Profile = sk
+        pk.Type = 1
+        self.doc.recompute()
+        path = self.lib("datum")
+        self.assertEqual(PL.exportLibrary([dp, sk, pk], path)["roles"], [("face1", FACE)])
+        target, tbox = self.target("TD")
+        PL.insertLibrary(target, path, picks={"face1": (tbox, face_of(tbox, (0, 0, 1)))}, offset=(30, 10))
+        self.check(target, 60000 - 375 * math.pi)
+        self.assertFalse(target.Shape.isInside(V(30, 10, 7), 1e-6, True))
+        self.assertTrue(target.Shape.isInside(V(10, 30, 7), 1e-6, True))
+
+    # ---- R1: a VarSet property is a parameter whatever its group
+    def test_base_group_varset_property_is_a_parameter(self):
+        vs = self.doc.addObject("App::VarSet", "Params")
+        vs.addProperty("App::PropertyLength", "R", "Base", "radius")
+        vs.addProperty("App::PropertyLength", "D", "", "depth")
+        vs.R, vs.D = 5, 4
+        body, box = self.body(self.doc, "SrcG", (60, 40, 10), box="SrcBoxG")
+        group = self.hole(self.doc, body, (box, face_of(box, (0, 0, 1))), "G", centre=(20, 20), depth="Params.D", radius_param="Params.R")
+        path = self.lib("basegroup")
+        info = PL.exportLibrary(group, path)
+        self.assertEqual(info["params"], {"Params.R": 5.0, "Params.D": 4.0})
+        target, tbox = self.target("TG")
+        self.put(path, target, tbox, params={"Params.R": 8, "Params.D": 2})
+        self.check(target, 60000 - 128 * math.pi)

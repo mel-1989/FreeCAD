@@ -374,6 +374,24 @@ def _gather(members):
     return body, group
 
 
+def _is_frame_carrier(obj):
+    return obj.isDerivedFrom("Sketcher::SketchObject") or obj.TypeId == "PartDesign::Plane" or obj.isDerivedFrom("Part::Datum") and "AttachmentSupport" in obj.PropertiesList
+
+
+def _anchor_name(objects, roles):
+    """The name of the anchor and its kind. ``objects`` are the group's objects in chain order, ``roles`` the
+    (name, kind, member, property, index) entries. The anchor is the first sketch or datum plane attached to a
+    planar-face role, else the first attached to an origin role, else there is none (the body's origin frame)."""
+    for wanted in ("planar-face", "origin"):
+        for obj in objects:
+            if not _is_frame_carrier(obj):
+                continue
+            for _n, kind, member, prop, _i in roles:
+                if member == obj.Name and prop == "AttachmentSupport" and (kind == wanted or (wanted == "origin" and kind.startswith("origin"))):
+                    return obj.Name, wanted
+    return None, None
+
+
 def _origin_feature(body, obj):
     return obj.TypeId in ("App::Plane", "App::Line") and obj in body.Origin.OriginFeatures
 
@@ -435,14 +453,14 @@ def exportLibrary(members, path, names=None):
         raise ValueError("the role names must be different from each other")
     roles = [(new_names.get(n, n), k, m, p, i) if k == "planar-face" else (n, k, m, p, i) for n, k, m, p, i in roles]
 
-    anchor = next((m for m in group if m.isDerivedFrom("Sketcher::SketchObject")
-                   and any(r[1] == "planar-face" and r[2] == m.Name and r[3] == "AttachmentSupport" for r in roles)), None)
-    frame = anchor.Placement if anchor is not None else FreeCAD.Placement()
+    anchor_id, _anchor_kind = _anchor_name(group, roles)
+    anchor = _obj(group, anchor_id) if anchor_id is not None else None
+    frame = FreeCAD.Placement(anchor.Placement) if anchor is not None else FreeCAD.Placement()
     params = []
     for m in group:
         if _is_varset(m):
             for prop in m.PropertiesList:
-                if prop in VARSET_BASE or m.getGroupOfProperty(prop) in ("Base", ""):
+                if prop in VARSET_BASE:
                     continue
                 value = getattr(m, prop)
                 value = getattr(value, "Value", value)
@@ -596,7 +614,7 @@ def _insert(body, doc, lib, manifest, roles, face_roles, library_params, picks, 
 
         bindings = _rebind(body, copy, roles, picks)
         _apply_params(copy, library_params, params)
-        anchor = _position(body, copy, roles, picks, at, offset)
+        anchor = _position(body, copy, roles, picks, at, offset, list(manifest.Members))
 
         inserted = list(copies)
         allowed = _targets_ok(body, inserted)
@@ -663,15 +681,12 @@ def _apply_params(copy, library_params, params):
         setattr(copy[varset], prop, value)
 
 
-def _position(body, copy, roles, picks, at, offset):
+def _position(body, copy, roles, picks, at, offset, order):
     """Place the anchor sketch: library rotation, library translation plus ``offset`` or the picked vertex."""
-    anchor_name = next((m for _n, k, m, p, _i in roles if k == "planar-face" and p == "AttachmentSupport"
-                        and copy[m].isDerivedFrom("Sketcher::SketchObject")), None)
-    first = anchor_name
-    if first is None:
-        first = next((m for _n, k, m, p, _i in roles if p == "AttachmentSupport" and copy[m].isDerivedFrom("Sketcher::SketchObject")), None)
-    anchor = copy[first] if first is not None else None
-    if at is not None and anchor_name is None:
+    ordered = [copy[n] for n in order]
+    first, kind = _anchor_name(ordered, [(n, k, copy[m].Name, p, i) for n, k, m, p, i in roles])
+    anchor = copy[next(n for n in order if copy[n].Name == first)] if first is not None else None
+    if at is not None and kind != "planar-face":
         raise ValueError(MSG_OFF_FACE)
     if anchor is None:
         return None
