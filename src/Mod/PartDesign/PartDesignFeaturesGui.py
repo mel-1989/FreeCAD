@@ -1413,6 +1413,7 @@ class TwistCutPanel(TwistPanel):
 BOUNDARY_PICK_FOR = ("Profile", "Guide")
 MSG_NEED_PROFILES = "select at least two closed sketches as profiles"
 MSG_NEED_GUIDES = "select at least two guide edges"
+MSG_DEPENDS = "that sketch depends on the boundary and cannot be one of its profiles or guides"
 
 
 def _open_edge(obj, elem):
@@ -1542,8 +1543,24 @@ class BoundaryPanel(_Panel):
     def _guide_sketches(self):
         return [g[0] for g in self.guides]
 
+    def _depends(self, target):
+        """True when ``target`` depends on the boundary being edited (using it would close a cycle)."""
+        fp = self.feature
+        try:
+            return fp is not None and target != fp and fp in target.OutListRecursive
+        except Exception:
+            return False
+
+    def _refuse_cycle(self, target):
+        if self._depends(target):
+            self.say(_tr(MSG_DEPENDS))
+            return True
+        return False
+
     def _profile_ok(self, target, elem):
         if not target.isDerivedFrom("Sketcher::SketchObject") or MB._body_of(target) != self.body:
+            return False
+        if self._depends(target):
             return False
         if elem and not (elem.startswith("Edge") or elem.startswith("InternalFace")):
             return False
@@ -1555,9 +1572,11 @@ class BoundaryPanel(_Panel):
             return []
         if target.isDerivedFrom("PartDesign::Body") or target == self.feature or MB._body_of(target) != self.body:
             return []
+        if self._depends(target):
+            return []
         if target.isDerivedFrom("Sketcher::SketchObject"):
-            if target in self.profiles:
-                return []
+            if target in self.profiles or (not elem and _closed_profile(target)):
+                return []  # a whole closed sketch is a profile, never a set of guides
             names = [elem] if elem else ["Edge%d" % (i + 1) for i in range(len(target.Shape.Edges))]
         else:
             if not elem or not self._before(target):
@@ -1569,16 +1588,25 @@ class BoundaryPanel(_Panel):
         target, elem = _pick_ref(obj, sub)
         if target is None:
             return False
-        if self._pick_for() == "Profile":
+        if self._refuse_cycle(target):
+            return False
+        if self._pick_for() == "Profile" or self._whole_profile(target, elem):
             return self._profile_ok(target, elem)
         return bool(self._guide_rows(target, elem))
+
+    def _whole_profile(self, target, elem):
+        """A whole sketch that is one closed wire is a profile whatever Pick for says."""
+        return not elem and target.isDerivedFrom("Sketcher::SketchObject") and _closed_profile(target)
 
     def take(self, obj, sub):
         if not self.admits(obj, sub):
             return False
         target, elem = _pick_ref(obj, sub)
-        if self._pick_for() == "Profile":
-            self.profiles.append(target)
+        if self._pick_for() == "Profile" or self._whole_profile(target, elem):
+            if self._pick_for() != "Profile" and len(self.profiles) >= 2:
+                self.profiles.insert(len(self.profiles) - 1, target)  # between the ends, before the last profile
+            else:
+                self.profiles.append(target)
             self._dirty.add("Profiles")
             if len(self.profiles) == 2:
                 self._quiet(self.w_pick, self.w_pick.setCurrentIndex, 1)
