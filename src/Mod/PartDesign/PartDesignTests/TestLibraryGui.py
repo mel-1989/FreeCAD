@@ -534,3 +534,45 @@ class TestLibraryGui(Builders, __import__("unittest").TestCase):
         finally:
             FreeCAD.closeDocument(doc.Name)
         self.doc = FreeCAD.newDocument("LibGui")
+
+    # ---- slice 6b R1
+    def test_r1_a_row_click_sets_pick_for_to_face(self):
+        path = self.hole_lib("r1a")
+        target, box = self.target()
+        self.open_panel(path, select=[self.face(box)])
+        combo = self.widget(QtWidgets.QComboBox, "pickFor")
+        self.assertEqual(combo.currentText(), "Position")
+        roles = self.widget(QtWidgets.QListWidget, "roles")
+        roles.itemClicked.emit(roles.item(0))
+        pump()
+        self.assertEqual(combo.currentText(), "Face")
+        combo.setCurrentText("Position")
+        roles.setCurrentRow(0)
+        roles.itemClicked.emit(roles.item(0))
+        pump()
+        self.assertEqual(combo.currentText(), "Face")
+
+    def test_r1_changing_pick_for_leaves_the_group_alone(self):
+        path = self.hole_lib("r1b")
+        target, box = self.target()
+        panel = self.open_panel(path, select=[self.face(box)])
+        names = [o.Name for o in panel.inserted]
+        n = len(self.doc.Objects)
+        combo = self.widget(QtWidgets.QComboBox, "pickFor")
+        for text in ("Face", "Position", "Face"):
+            combo.setCurrentText(text)
+            pump()
+            self.assertEqual(([o.Name for o in panel.inserted], len(self.doc.Objects)), (names, n))
+        self.assertTrue(self.widget(QtWidgets.QCheckBox, "preview").isChecked())
+
+    def test_r1_the_gate_reason_names_the_preview_while_the_group_is_in(self):
+        path = self.hole_lib("r1c")
+        target, box = self.target()
+        panel = self.open_panel(path)
+        self.assertNotIn("Preview", panel._gate.notAllowedReason)
+        self.select(self.face(box))
+        self.assertTrue(panel.inserted)
+        self.assertIn("turn Preview off", panel._gate.notAllowedReason)
+        self.widget(QtWidgets.QCheckBox, "preview").setChecked(False)
+        pump()
+        self.assertNotIn("Preview", panel._gate.notAllowedReason)

@@ -127,6 +127,7 @@ class LibraryPanel(FG._Panel):
         self.inserted = []
         self.message = ""
         self.row = 0
+        self._key = None  # what the group in the document was built from
         self._used = False  # the transaction holds something an abort must remove
         self._editors = {}
         self._initial = {}
@@ -221,6 +222,7 @@ class LibraryPanel(FG._Panel):
         if self._busy or self.done:
             return
         self.row = self.w_roles.currentRow()
+        self._quiet(self.w_pick, self.w_pick.setCurrentIndex, 0)  # the next pick is meant for this row
         if self.inserted:
             self._quiet(self.w_preview, self.w_preview.setChecked, False)
             self.refresh()
@@ -328,9 +330,34 @@ class LibraryPanel(FG._Panel):
         if base is not None:
             FG._set_visible(base, False)
 
+    def _state_key(self):
+        picks = tuple((r, self.picks[r][0].Name, self.picks[r][1]) for r in self.face_roles if r in self.picks)
+        pos = (self.pos[0].Name, self.pos[1]) if self.pos else None
+        return (picks, pos, self.w_x.value(), self.w_y.value(), self.w_preview.isChecked(), repr(sorted(self._changed_params().items())))
+
+    def _register(self):
+        super()._register()
+        self._update_gate_reason()
+
+    def _update_gate_reason(self):
+        if self._gate is not None:
+            hidden = " (the body's own faces and vertices are hidden behind the preview: turn Preview off to pick them)"
+            self._gate.notAllowedReason = self.gate_reason + (hidden if self.inserted else "")
+
     def refresh(self, override=None):
         if self.done:
             return
+        key = self._state_key()
+        if key == self._key:  # only the pick routing changed: leave the group alone
+            self._busy = True
+            try:
+                self._show_fields()
+                self.say(override if override is not None else self.message)
+                self._update_gate_reason()
+            finally:
+                self._busy = False
+            return
+        self._key = key
         self._busy = True
         try:
             self._reset_transaction()
@@ -344,6 +371,7 @@ class LibraryPanel(FG._Panel):
             self.message = message
             self._show_fields()
             self.say(override if override is not None else message)
+            self._update_gate_reason()
         finally:
             self._busy = False
 
