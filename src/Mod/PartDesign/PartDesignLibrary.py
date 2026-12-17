@@ -39,6 +39,7 @@ MSG_OUTSIDE = "an outside reference was not rebound"
 MSG_FAILED = "the library feature failed"
 MSG_ONE_ANCHOR = "a library attaches outside through one sketch or datum plane"
 MSG_LANDING = "the profile does not lie on the target face"
+MSG_FOLDER = "the library path is a folder"
 MSG_OPEN_FILE = "the library file is open"
 MSG_UNREADABLE = "the library file could not be read"
 MSG_OFFSET = "the offset must be two numbers"
@@ -497,6 +498,10 @@ def exportLibrary(members, path, names=None):
     path = str(path)
     if not path.endswith(".FCStd"):
         raise ValueError(MSG_SUFFIX)
+    import os
+
+    if os.path.isdir(path):
+        raise ValueError("%s: %s" % (MSG_FOLDER, path))
     if _open_document_of(path) is not None:
         raise ValueError("%s: %s (saving over it would destroy the model)" % (MSG_OPEN_FILE, path))
     body, group = _gather(members)

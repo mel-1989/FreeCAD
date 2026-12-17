@@ -268,7 +268,7 @@ class TestLibraryGui(Builders, __import__("unittest").TestCase):
         self.select(self.face(box))
         self.assertEqual(self.roles(), ["face1: %s.%s" % (box.Label, face_of(box, (0, 0, 1)))])
         self.assertEqual(self.widget(QtWidgets.QComboBox, "pickFor").currentText(), "Position")
-        self.assertEqual(self.status(), "")
+        self.assertIn("Preview is on", self.status())
         self.assertEqual(len(panel.inserted), 2)
         self.ok()
         self.assertAlmostEqual(target.Shape.Volume, 60000 - 375 * math.pi, delta=TOL)
@@ -411,7 +411,7 @@ class TestLibraryGui(Builders, __import__("unittest").TestCase):
         self.widget(QtWidgets.QComboBox, "pickFor").setCurrentText("Face")
         pump()
         self.select(self.face(box))  # a good face afterwards
-        self.assertEqual(self.status(), "")
+        self.assertIn("Preview is on", self.status())
         self.assertTrue(panel.accept())
         pump(5)
         self.assertAlmostEqual(target.Shape.Volume, 60000 + 1600, delta=TOL)
@@ -454,7 +454,7 @@ class TestLibraryGui(Builders, __import__("unittest").TestCase):
         self.assertIn("the position vertex is not on the face", self.status())
         self.assertFalse(panel.accept())
         self.click_clear()
-        self.assertEqual(self.status(), "")
+        self.assertNotIn("not on the face", self.status())
         self.assertTrue(panel.accept())
         pump(5)
 
@@ -576,3 +576,110 @@ class TestLibraryGui(Builders, __import__("unittest").TestCase):
         self.widget(QtWidgets.QCheckBox, "preview").setChecked(False)
         pump()
         self.assertNotIn("Preview", panel._gate.notAllowedReason)
+
+    # ---- slice 6b R2
+    def test_r2_a_folder_is_refused_before_anything_is_written(self):
+        body, box = self.body(self.doc, "SrcF", (60, 40, 10), box="SrcBoxF")
+        sk, pk = self.hole(self.doc, body, (box, face_of(box, (0, 0, 1))), "F")
+        folder = self.lib("folder")
+        os.mkdir(folder)
+        with open(os.path.join(folder, "keep.txt"), "w") as f:
+            f.write("x")
+        link = self.lib("folderlink")
+        os.symlink(folder, link)
+        for target in (folder, link):
+            with self.assertRaises(ValueError) as cm:
+                PL.exportLibrary([sk, pk], target)
+            self.assertIn("the library path is a folder", str(cm.exception))
+            self.assertTrue(os.path.isdir(target))
+        self.assertTrue(os.path.exists(os.path.join(folder, "keep.txt")))
+        LG.choose_save_path = lambda: folder
+        self.select((pk.Name,))
+        FreeCADGui.runCommand(NAMES[0])
+        pump()
+        self.assertTrue(os.path.exists(os.path.join(folder, "keep.txt")))
+
+    def test_r2_an_added_suffix_asks_before_replacing(self):
+        body, box = self.body(self.doc, "SrcO", (60, 40, 10), box="SrcBoxO")
+        sk, pk = self.hole(self.doc, body, (box, face_of(box, (0, 0, 1))), "O")
+        existing = self.lib("foo")
+        with open(existing, "wb") as f:
+            f.write(b"old")
+        asked = []
+        answers = [False, True]
+        saved = LG.confirm_overwrite
+        LG.confirm_overwrite = lambda p: (asked.append(p), answers.pop(0))[1]
+        try:
+            LG.choose_save_path = lambda: existing[: -len(".FCStd")]
+            self.select((pk.Name,))
+            FreeCADGui.runCommand(NAMES[0])
+            pump()
+            with open(existing, "rb") as f:
+                self.assertEqual(f.read(), b"old")
+            FreeCADGui.runCommand(NAMES[0])
+            pump()
+            self.assertEqual(PL.readLibrary(existing)["members"], ["SkO", "PkO"])
+            self.assertEqual(asked, [existing, existing])
+            LG.choose_save_path = lambda: existing  # the dialog already asked: no second question
+            FreeCADGui.runCommand(NAMES[0])
+            pump()
+            self.assertEqual(len(asked), 2)
+        finally:
+            LG.confirm_overwrite = saved
+
+    def test_r2_ok_after_undo_inserts_again_as_one_step(self):
+        path = self.hole_lib("r2u")
+        target, box = self.target()
+        n0 = len(self.doc.Objects)
+        steps0 = len(self.doc.UndoNames)
+        self.open_panel(path, select=[self.face(box)])
+        self.assertGreater(len(self.doc.Objects), n0)
+        self.doc.undo()
+        pump()
+        self.assertEqual(len(self.doc.Objects), n0)
+        self.ok()
+        self.assertAlmostEqual(target.Shape.Volume, 60000 - 375 * math.pi, delta=TOL)
+        self.assertEqual(self.doc.UndoNames[0], "Insert library feature")
+        self.assertEqual(self.doc.RedoNames, [])
+        self.assertIsNotNone(self.doc.getObject("LibraryInsert"))
+        self.doc.undo()
+        self.assertEqual(len(self.doc.Objects), n0)
+        self.assertEqual(len(self.doc.UndoNames), steps0)
+
+    def test_r2_status_says_the_preview_is_on(self):
+        path = self.hole_lib("r2s")
+        target, box = self.target()
+        self.open_panel(path)
+        self.assertIn("pick a planar face", self.status())
+        self.select(self.face(box))
+        self.assertEqual(self.status(), "Preview is on: turn it off to pick on the body")
+        self.widget(QtWidgets.QCheckBox, "preview").setChecked(False)
+        pump()
+        self.assertEqual(self.status(), "")
+
+    def test_r2_parameters_with_one_property_name_are_labelled_in_full(self):
+        for name in ("Va", "Vb"):
+            vs = self.doc.addObject("App::VarSet", name)
+            vs.addProperty("App::PropertyLength", "R", "Base", "radius")
+            vs.R = 5
+        body, box = self.body(self.doc, "SrcL", (60, 40, 10), box="SrcBoxL")
+        sk = body.newObject("Sketcher::SketchObject", "SkL")
+        sk.AttachmentSupport = [(box, face_of(box, (0, 0, 1)))]
+        sk.MapMode = "FlatFace"
+        sk.addGeometry(Part.Circle(V(20, 20, 0), V(0, 0, 1), 5))
+        i = sk.addConstraint(__import__("Sketcher").Constraint("Radius", 0, 5))
+        sk.renameConstraint(i, "rr")
+        sk.setExpression("Constraints.rr", "Va.R + Vb.R - Va.R")
+        self.doc.recompute()
+        pk = body.newObject("PartDesign::Pocket", "PkL")
+        pk.Profile = sk
+        pk.Type = 1
+        self.doc.recompute()
+        path = self.lib("labels")
+        PL.exportLibrary([sk, pk], path)
+        target, tbox = self.target()
+        self.open_panel(path)
+        form = self.panel().form
+        labels = {w.buddy().objectName(): w.text() for w in form.findChildren(QtWidgets.QLabel) if w.buddy() is not None}
+        self.assertEqual(labels["param_Va_R"], "Va.R")
+        self.assertEqual(labels["param_Vb_R"], "Vb.R")

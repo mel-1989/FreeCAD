@@ -71,6 +71,14 @@ def choose_save_path():
     return path or ""
 
 
+def confirm_overwrite(path):
+    """Ask whether the file ``path`` may be replaced; True for yes."""
+    answer = QtWidgets.QMessageBox.question(
+        Gui.getMainWindow(), _tr(TITLE), _tr("%s already exists. Replace it?") % os.path.basename(path)
+    )
+    return answer == QtWidgets.QMessageBox.Yes
+
+
 def report(text):
     """Show a refusal or an error to the user."""
     FreeCAD.Console.PrintError("%s: %s\n" % (TITLE, text))
@@ -168,7 +176,7 @@ class LibraryPanel(FG._Panel):
     def _parameter(self, name, typeid, value):
         kind, suffix = _parameter_widget_kind(typeid, value)
         object_name = "param_" + name.replace(".", "_")
-        label = name.split(".")[-1]
+        label = name if sum(1 for n, _t, _v in self.parameters if n.split(".")[-1] == name.split(".")[-1]) > 1 else name.split(".")[-1]
         tip = "The library's parameter " + name
         if kind == "float":
             widget = self._spin(object_name, label, tip, float(value), suffix=suffix, lo=-RANGE, hi=RANGE)
@@ -295,7 +303,8 @@ class LibraryPanel(FG._Panel):
         self.inserted = []
         if not self._used:
             return
-        self.doc.abortTransaction()
+        if self.doc.HasPendingTransaction:
+            self.doc.abortTransaction()
         self.doc.openTransaction(self._transaction_name())
         self._used = False
         try:
@@ -335,6 +344,11 @@ class LibraryPanel(FG._Panel):
         pos = (self.pos[0].Name, self.pos[1]) if self.pos else None
         return (picks, pos, self.w_x.value(), self.w_y.value(), self.w_preview.isChecked(), repr(sorted(self._changed_params().items())))
 
+    def _shown_status(self, message):
+        if not message and self.inserted and self.w_preview.isChecked():
+            return _tr("Preview is on: turn it off to pick on the body")
+        return message
+
     def _register(self):
         super()._register()
         self._update_gate_reason()
@@ -352,7 +366,7 @@ class LibraryPanel(FG._Panel):
             self._busy = True
             try:
                 self._show_fields()
-                self.say(override if override is not None else self.message)
+                self.say(override if override is not None else self._shown_status(self.message))
                 self._update_gate_reason()
             finally:
                 self._busy = False
@@ -370,7 +384,7 @@ class LibraryPanel(FG._Panel):
             self.valid = not missing and not message
             self.message = message
             self._show_fields()
-            self.say(override if override is not None else message)
+            self.say(override if override is not None else self._shown_status(message))
             self._update_gate_reason()
         finally:
             self._busy = False
@@ -411,6 +425,13 @@ class LibraryPanel(FG._Panel):
         if missing:
             self.say(_tr(MSG_PICK) % missing[0])
             return False
+        if self.inserted and not self._still_in():
+            # Undo took the group out (and closed the panel's transaction): open a fresh one and insert again
+            self._used = False
+            self.inserted = []
+            if self.doc.HasPendingTransaction:
+                self.doc.abortTransaction()
+            self.doc.openTransaction(self._transaction_name())
         if not self.inserted:
             message = self._insert_now()
             if message:
@@ -426,6 +447,12 @@ class LibraryPanel(FG._Panel):
         self._used = False
         self._finish()
         return True
+
+    def _still_in(self):
+        try:
+            return all(self.doc.getObject(o.Name) == o for o in self.inserted) and any(o.Name.startswith(PL.MARKER) for o in self.doc.Objects)
+        except Exception:
+            return False
 
     def _settle_visibility(self):
         solids = [o for o in self.inserted if PL._is_solid(o)]
@@ -492,6 +519,8 @@ class _SaveLibraryCommand(MG._Command):
             return
         if not path.endswith(".FCStd"):
             path += ".FCStd"
+            if os.path.exists(path) and not confirm_overwrite(path):
+                return
         picks = _selected_picks()
         try:
             PL.exportLibrary(PL.libraryMembers(objects), path)
