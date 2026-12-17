@@ -6628,17 +6628,18 @@ void DocumentObjectItem::testStatus(bool resetStatus, QIcon& icon1, QIcon& icon2
 QVariant DocumentObjectItem::data(int column, int role) const
 {
     if (column == 0 && role == Qt::ToolTipRole && object()) {
-        const QString tip = object()->getToolTip();
-        if (!tip.isEmpty()) {
-            return tip;
-        }
-        // A feature that failed to recompute: one readable sentence (App/FailureMessages.cpp)
+        // A feature that failed to recompute: one readable sentence (App/FailureMessages.cpp). It goes
+        // first because every object has a tooltip of its own (type and internal name)
         App::DocumentObject* obj = object()->getObject();
         if (obj && obj->isAttachedToDocument() && obj->isError()) {
             const char* raw = obj->getDocument()->getErrorDescription(obj);
             if (raw) {
                 return QString::fromUtf8(App::describeFailure(obj, raw).sentence.c_str());
             }
+        }
+        const QString tip = object()->getToolTip();
+        if (!tip.isEmpty()) {
+            return tip;
         }
     }
     return QTreeWidgetItem::data(column, role);

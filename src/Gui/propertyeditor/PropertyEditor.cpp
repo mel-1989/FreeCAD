@@ -67,11 +67,6 @@ void refreshAccessibleTree(QTreeView* view)
     if (!QAccessible::isActive()) {
         return;
     }
-    // The reset deletes every cached cell. Qt's cocoa plugin looks up the row of each deleted cell and
-    // aborts (NSRangeException, index -1) when the cell lies in a collapsed group.
-    if (QGuiApplication::platformName() == QLatin1String("cocoa")) {
-        return;
-    }
     QAccessibleTableModelChangeEvent event(view, QAccessibleTableModelChangeEvent::ModelReset);
     QAccessible::updateAccessibility(&event);
 }
