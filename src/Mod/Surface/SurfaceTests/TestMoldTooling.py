@@ -138,11 +138,11 @@ def _identity(res, part, tol=1e-7):
     return _rel(res["core"].Volume + res["cavity"].Volume + part.Volume, res["block"].Volume) < tol
 
 
-def _a_ruled_plain_cup_surface(shape, pull, loop=None, margin=10.0):
-    """The probe's bad tool: a ruled surface between the plain 4-edge loop and a 4x scaled copy (not valid)."""
-    loop = MT.parting_loop(shape, pull) if loop is None else loop
-    outer = MT._scaled_wire(loop, 4.0, 15.0, 15.0)
-    return Part.makeRuledSurface(loop, outer)
+def _a_self_crossing_face(shape, pull, loop=None, margin=10.0):
+    """A bad tool: a bow-tie face across the block (not valid). The probe's ruled skirt on the plain cup, used here
+    before, became a correct tool when upstream 8ce93676e0 made Part.__sortEdges__ orient its edges."""
+    points = [V(-20, -20, 30), V(50, 50, 30), V(50, -20, 30), V(-20, 50, 30), V(-20, -20, 30)]
+    return Part.Face(Part.makePolygon(points))
 
 
 # ---------------------------------------------------------------------------
@@ -366,9 +366,9 @@ class TestMoldTooling(unittest.TestCase):
                 MT.split_block(_holed([(3, 15, 15)]), Z)
 
     def test_guard_invalid_tool(self):
-        # a skirt that is not valid (the probe's ruled surface on the plain cup)
-        with mock.patch.object(MT, "parting_surface", _a_ruled_plain_cup_surface):
-            with self.assertRaises(MT.MoldToolingError):
+        self.assertFalse(_a_self_crossing_face(None, None).isValid())
+        with mock.patch.object(MT, "parting_surface", _a_self_crossing_face):
+            with self.assertRaisesRegex(MT.MoldToolingError, "the parting surface is not valid"):
                 MT.split_block(_icup(), Z)
 
     def test_guard_tool_that_does_not_split(self):
