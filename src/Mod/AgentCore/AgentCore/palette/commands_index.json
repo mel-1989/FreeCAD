@@ -15,7 +15,6 @@
 {"menu": "Fence", "name": "Arch_Fence", "tip": "Creates a fence object from a selected section, post and path", "wb": "BIMWorkbench"},
 {"key": "F, R", "menu": "Frame", "name": "Arch_Frame", "tip": "Creates a frame object from a planar 2D object (the extrusion path(s)) and a profile. Make sure objects are selected in that order.", "wb": "BIMWorkbench"},
 {"key": "A, X", "menu": "Grid", "name": "Arch_Grid", "tip": "Creates a customizable grid object", "wb": "BIMWorkbench"},
-{"key": "I, S", "menu": "New IFC Spreadsheet", "name": "Arch_IfcSpreadsheet", "tip": "Creates a spreadsheet to store IFC properties of an object", "wb": "BIMWorkbench"},
 {"key": "L, V", "menu": "Level", "name": "Arch_Level", "tip": "Creates a building part object that represents a level", "wb": "BIMWorkbench"},
 {"menu": "Material", "name": "Arch_Material", "tip": "Creates or edits the material definition of a selected object.", "wb": "BIMWorkbench"},
 {"menu": "Material Tools", "name": "Arch_MaterialTools", "tip": "Material tools", "wb": "BIMWorkbench"},
