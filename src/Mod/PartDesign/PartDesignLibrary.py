@@ -610,6 +610,16 @@ def readLibrary(path):
         session.finish()
 
 
+def libraryParameters(path):
+    """``[(name, property type id, value)]`` of the parameters of a library file, in file order."""
+    session = _Session()
+    try:
+        doc = _open_library(str(path), session)
+        return [(name, kind, value) for name, kind, value in _parse_params(_manifest(doc))]
+    finally:
+        session.finish()
+
+
 # ----------------------------------------------------------------------------------------------
 # insert
 # ----------------------------------------------------------------------------------------------

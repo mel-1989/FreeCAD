@@ -28,12 +28,15 @@ set(PartDesign_MultibodyIcons
     MultibodyIcons/PartDesign_SubtractiveTwistSweep.svg
     MultibodyIcons/PartDesign_Boundary.svg
     MultibodyIcons/PartDesign_SubtractiveBoundary.svg
+    MultibodyIcons/PartDesign_SaveLibrary.svg
+    MultibodyIcons/PartDesign_InsertLibrary.svg
 )
 
 if(BUILD_GUI)
     list (APPEND PartDesign_Scripts
           PartDesignMultibodyGui.py
           PartDesignFeaturesGui.py
+          PartDesignLibraryGui.py
           InitGui.py
           TestPartDesignGui.py
           TestPartDesignPatternLabelsGui.py
@@ -102,6 +105,7 @@ if(BUILD_GUI)
         PartDesignTests/TestFeatureDepthGui.py
         PartDesignTests/TestTwistSweepGui.py
         PartDesignTests/TestBoundaryGui.py
+        PartDesignTests/TestLibraryGui.py
     )
 endif(BUILD_GUI)
 

@@ -52,6 +52,9 @@ from PartDesignTests.TestTwistSweepGui import TestTwistSweepGui
 # Boundary GUI (cad-fork G15 slice 5b)
 from PartDesignTests.TestBoundaryGui import TestBoundaryGui
 
+# Library GUI (cad-fork G15 slice 6b)
+from PartDesignTests.TestLibraryGui import TestLibraryGui
+
 
 # timer runs this class in order to access modal dialog
 class CallableCheckWorkflow:
