@@ -5875,10 +5875,10 @@ void PropertyXLink::Save(Base::Writer& writer) const
         writer.Stream() << writer.ind() << "<XLink name=\"" << _pcLink->getExportName();
     }
     else {
-        // Upstream 24ea8589aa wrote getDocumentPath() here, which is the linked document's absolute
-        // path whenever it is open, so every saved cross-document link carried a machine path and broke
-        // when the pair of files moved. Store it relative to the owner's file, computed from the live
-        // linked document (which keeps that commit's fix for a stale filePath), else the stored one.
+        // Upstream writes the stored filePath, which goes stale when the owner is saved into another
+        // directory (24ea8589aa wrote the linked document's absolute path instead and was reverted in
+        // 7726da8db1). Compute the path relative to the owner's file from the live linked document, so
+        // Save As and a moved pair of files both keep their links, and fall back to the stored one.
         // The live document's own file name comes first: DocInfo::myPath is not updated when the
         // linked document is saved under a new name (slotSaveDocument moves only the map key).
         std::string _relPath;
