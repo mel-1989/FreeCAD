@@ -39,6 +39,9 @@ MSG_OUTSIDE = "an outside reference was not rebound"
 MSG_FAILED = "the library feature failed"
 MSG_ONE_ANCHOR = "a library attaches outside through one sketch or datum plane"
 MSG_LANDING = "the profile does not lie on the target face"
+MSG_OPEN_FILE = "the library file is open"
+MSG_UNREADABLE = "the library file could not be read"
+MSG_OFFSET = "the offset must be two numbers"
 
 ORIGIN_KINDS = {"_Plane": "origin-plane", "_Axis": "origin-axis"}
 SKIP_PROPS = ("BaseFeature", "_Body")
@@ -176,6 +179,58 @@ def _same_file(a, b):
         return os.path.samefile(a, b)
     except OSError:
         return False
+
+
+def _open_document_of(path):
+    """The open document whose file is ``path`` (the same file by real path), else None."""
+    import os
+
+    real = os.path.realpath(path)
+    for doc in FreeCAD.listDocuments().values():
+        if doc.FileName and (os.path.realpath(doc.FileName) == real or _same_file(doc.FileName, path)):
+            return doc
+    return None
+
+
+def _check_offset(offset):
+    try:
+        pair = tuple(offset)
+    except TypeError:
+        raise ValueError(MSG_OFFSET)
+    if len(pair) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pair):
+        raise ValueError(MSG_OFFSET)
+    return pair
+
+
+def _open_library(path, session):
+    """The library document of ``path`` (opened hidden and tracked when this call opened it)."""
+    try:
+        doc, opened = _opened(path)
+    except Exception as e:
+        raise ValueError("%s: %s" % (MSG_UNREADABLE, e))
+    if opened:
+        session.track(doc)
+    return doc
+
+
+def _is_parameter(obj, prop):
+    """True for a user property of a parameter VarSet that a caller may set: a number, string or boolean that no
+    expression drives and that is neither read-only nor hidden."""
+    if prop in VARSET_BASE:
+        return False
+    for path, _expr in obj.ExpressionEngine:
+        path = path.lstrip(".")
+        if path == prop or path.startswith(prop + ".") or path.startswith(prop + "["):
+            return False
+    try:
+        state = list(obj.getPropertyStatus(prop)) + list(obj.getEditorMode(prop))
+    except Exception:
+        state = []
+    if "ReadOnly" in state or "Hidden" in state:
+        return False
+    value = getattr(obj, prop)
+    value = getattr(value, "Value", value)
+    return isinstance(value, (bool, int, float, str))
 
 
 class _Session:
@@ -442,6 +497,8 @@ def exportLibrary(members, path, names=None):
     path = str(path)
     if not path.endswith(".FCStd"):
         raise ValueError(MSG_SUFFIX)
+    if _open_document_of(path) is not None:
+        raise ValueError("%s: %s (saving over it would destroy the model)" % (MSG_OPEN_FILE, path))
     body, group = _gather(members)
     roles, inside_refs = _classify(body, group)
     carriers = []
@@ -468,7 +525,7 @@ def exportLibrary(members, path, names=None):
     for m in group:
         if _is_varset(m):
             for prop in m.PropertiesList:
-                if prop in VARSET_BASE:
+                if not _is_parameter(m, prop):
                     continue
                 value = getattr(m, prop)
                 value = getattr(value, "Value", value)
@@ -502,6 +559,39 @@ def exportLibrary(members, path, names=None):
     return readLibrary(path)
 
 
+def libraryMembers(objects):
+    """The members of a library group for a selection: the solid features among ``objects`` and every sketch
+    and datum object of their body that they need (followed through links; solid features, origin features and
+    parameter sets stop the walk), in the body's chain order. Raises ``ValueError`` like ``exportLibrary``."""
+    objs = list(dict.fromkeys(o for o in (objects or []) if isinstance(o, FreeCAD.DocumentObject)))
+    if not any(_is_solid(o) for o in objs):
+        raise ValueError(MSG_ONE_FEATURE)
+    body = None
+    for o in objs:
+        if _is_varset(o):
+            continue
+        parent = o.getParentGeoFeatureGroup()
+        if parent is None or not parent.isDerivedFrom("PartDesign::Body") or (body is not None and parent != body) \
+                or (body is not None and o.Document != body.Document):
+            raise ValueError(MSG_ONE_BODY)
+        body = parent
+    origin = {o.Name for o in body.Origin.OriginFeatures} | {body.Origin.Name}
+    wanted = {o.Name for o in objs if not _is_varset(o)}
+    queue = [o for o in objs if not _is_varset(o)]
+    while queue:
+        o = queue.pop(0)
+        for _prop, _kind, entries in _links(o):
+            for target, _subs in entries:
+                if target.Name in wanted or target.Name in origin or _is_solid(target) or _is_varset(target):
+                    continue
+                if target.getParentGeoFeatureGroup() != body:
+                    continue
+                wanted.add(target.Name)
+                queue.append(target)
+    ordered = [o for o in body.Group if o.Name in wanted]
+    return [o for o in objs if _is_varset(o)] + ordered
+
+
 def _obj(group, name):
     return next(o for o in group if o.Name == name)
 
@@ -514,9 +604,7 @@ def readLibrary(path):
     path = str(path)
     session = _Session()
     try:
-        doc, opened = _opened(path)
-        if opened:
-            session.track(doc)
+        doc = _open_library(path, session)
         return _description(doc)
     finally:
         session.finish()
@@ -562,22 +650,31 @@ def insertLibrary(body, path, picks=None, params=None, at=None, offset=(0, 0)):
     value, ``offset`` moves the group in the anchor's face frame and ``at`` is ``(object, "VertexN")``: the
     group's origin goes to that vertex (a number, the group does not follow the vertex later). The whole insert
     is one transaction: a refusal raises ``ValueError`` and leaves the document as it was."""
+    return _insert_checked(body, path, picks, params, at, offset, False)
+
+
+def insertLibraryHeld(body, path, picks=None, params=None, at=None, offset=(0, 0)):
+    """``insertLibrary`` for a caller that already holds the document's transaction (a task panel). The insert
+    neither opens, commits nor aborts a transaction: on a refusal it raises ``ValueError`` and the caller must
+    abort its transaction, which removes whatever the insert had made. The document's undo must be on."""
+    return _insert_checked(body, path, picks, params, at, offset, True)
+
+
+def _insert_checked(body, path, picks, params, at, offset, held):
     if body is None or not body.isDerivedFrom("PartDesign::Body"):
         raise ValueError("the first argument must be a PartDesign::Body")
     doc = body.Document
-    if doc.HasPendingTransaction or FreeCAD.getActiveTransaction() is not None:
+    if not held and (doc.HasPendingTransaction or FreeCAD.getActiveTransaction() is not None):
         raise ValueError(MSG_OPEN_TRANSACTION)
     path = str(path)
     if not path.endswith(".FCStd"):
         raise ValueError(MSG_SUFFIX)
     picks = dict(picks or {})
     params = dict(params or {})
-    offset = tuple(offset)
+    offset = _check_offset(offset)
     session = _Session()
     try:
-        lib, opened = _opened(path)
-        if opened:
-            session.track(lib)
+        lib = _open_library(path, session)
         manifest = _manifest(lib)
         roles = _parse_roles(manifest)
         library_params = {name: (kind, value) for name, kind, value in _parse_params(manifest)}
@@ -598,16 +695,17 @@ def insertLibrary(body, path, picks=None, params=None, at=None, offset=(0, 0)):
         member_names = list(manifest.Members)
         if any(lib.getObject(n) is None for n in member_names):
             raise ValueError(MSG_NO_MANIFEST)
-        return _insert(body, doc, lib, manifest, roles, face_roles, library_params, picks, params, at, offset, path)
+        return _insert(body, doc, lib, manifest, roles, face_roles, library_params, picks, params, at, offset, path, held)
     finally:
         session.finish()
 
 
-def _insert(body, doc, lib, manifest, roles, face_roles, library_params, picks, params, at, offset, path):
+def _insert(body, doc, lib, manifest, roles, face_roles, library_params, picks, params, at, offset, path, held=False):
     sources = [lib.getObject(n) for n in manifest.Members]
-    if doc.UndoMode == 0:
-        doc.UndoMode = 1
-    doc.openTransaction("Insert library feature")
+    if not held:
+        if doc.UndoMode == 0:
+            doc.UndoMode = 1
+        doc.openTransaction("Insert library feature")
     try:
         copies = doc.copyObject(sources, False)
         if len(copies) != len(sources) or any(c.TypeId != s.TypeId for c, s in zip(copies, sources)):
@@ -647,13 +745,16 @@ def _insert(body, doc, lib, manifest, roles, face_roles, library_params, picks, 
         marker.Members = inserted
         marker.Bindings = bindings
         marker.Parameters = ["%s=%r" % (name, _final_value(copy, library_params, params, name)) for name in library_params]
-        doc.commitTransaction()
+        if not held:
+            doc.commitTransaction()
         return inserted
     except ValueError:
-        doc.abortTransaction()
+        if not held:
+            doc.abortTransaction()
         raise
     except Exception as e:
-        doc.abortTransaction()
+        if not held:
+            doc.abortTransaction()
         raise ValueError("%s: %s" % (MSG_FAILED, e))
 
 
