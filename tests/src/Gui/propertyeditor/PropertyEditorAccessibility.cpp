@@ -2,7 +2,6 @@
 
 #include <QAccessible>
 #include <QCoreApplication>
-#include <QGuiApplication>
 #include <QScopeGuard>
 #include <QTest>
 
@@ -51,16 +50,6 @@ private Q_SLOTS:
             QVERIFY(accessible->child(index));
         }
         const auto group = view.model()->index(0, 0);
-        if (QGuiApplication::platformName() == QLatin1String("cocoa")) {
-            // The editor sends no reset here because Qt's cocoa plugin aborts on it; the cycles must still run
-            for (int cycle = 0; cycle < 3; ++cycle) {
-                view.collapse(group);
-                QCoreApplication::processEvents();
-                view.expand(group);
-                QCoreApplication::processEvents();
-            }
-            return;
-        }
         for (int cycle = 0; cycle < 3; ++cycle) {
             view.collapse(group);
             QCoreApplication::processEvents();
