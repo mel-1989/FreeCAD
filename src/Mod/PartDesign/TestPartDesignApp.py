@@ -79,3 +79,6 @@ from PartDesignTests.TestMultibodySplit import TestMultibodySplit, TestMultibody
 from PartDesignTests.TestFeatureDepth import TestFeatureDepth
 from PartDesignTests.TestTwistSweep import TestTwistSweep
 from PartDesignTests.TestBoundary import TestBoundary
+
+# Library features (cad-fork G15 slice 6a)
+from PartDesignTests.TestLibraryFeature import TestLibraryFeature

@@ -376,7 +376,7 @@ class TestBoundaryGui(FeatureCase):
         self.assertEqual(panel.profiles, [p[0], p[1]])
         self.pick_for("Guide")
         guide_bad = [(g[0].Name, "Vertex1"), (g[0].Name, "H_Axis"), (slab.Name, "Face1"), (slab.Name,), (body.Name,), (later.Name, "Edge1"),
-                     (obox.Name, "Edge1"), (p[0].Name,), (circle.Name,), (circle.Name, "Edge1"), (body.Origin.OriginFeatures[3].Name,)]
+                     (obox.Name, "Edge1"), (p[0].Name,), (circle.Name, "Edge1"), (body.Origin.OriginFeatures[3].Name,)]
         for item in guide_bad:
             self.select(item)
             self.assertEqual(panel.guides, [], item)
@@ -499,3 +499,40 @@ class TestBoundaryGui(FeatureCase):
         pump()
         self.assertEqual(self.panel().feature, fp)
         self.assertEqual(len(self.rows("guides")), 4)
+
+    # ---- R0 (slice 6a): iii and iv, a whole closed sketch picked under Guide is a profile; ii, a dependent is refused
+    def test_r0_whole_closed_sketch_under_guide_is_a_profile(self):
+        body, p, g = self.tower()
+        extra = self.square(body, 12, 35.0, name="Mid")
+        self.select(*self.whole(*p), *self.whole(*g))
+        self.command(NAMES[0])
+        panel = self.panel()
+        self.assertEqual(self.pick_for(), "Guide")
+        guides = list(panel.guides)
+        self.select((extra.Name,))
+        self.assertEqual(panel.profiles, [p[0], extra, p[1]])
+        self.assertEqual(panel.guides, guides)
+        self.assertEqual(self.pick_for(), "Guide")
+        self.assertFalse(panel._guide_rows(extra, ""))
+
+    def test_r0_dependent_sketch_refused_with_status(self):
+        body, p, g = self.tower()
+        fp = PF.makeBoundary(body, p, g)
+        pump()
+        self.gdoc.setEdit(fp)
+        pump()
+        panel = self.panel()
+        dep = body.newObject("Sketcher::SketchObject", "DepSk")
+        dep.AttachmentSupport = [(fp, "Face1")]
+        dep.MapMode = "FlatFace"
+        dep.addGeometry(Part.LineSegment(V(0, 0, 0), V(5, 5, 0)))
+        self.doc.recompute()
+        self.assertIn(fp, dep.OutListRecursive)
+        before = (list(panel.profiles), list(panel.guides))
+        for mode in ("Guide", "Profile"):
+            self.pick_for(mode)
+            panel.say("")
+            self.assertFalse(panel.admits(dep, "Edge1"))
+            self.assertIn("depends on the boundary", self.status())
+            self.select((dep.Name, "Edge1"))
+            self.assertEqual((panel.profiles, panel.guides), before)

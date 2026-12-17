@@ -740,3 +740,32 @@ class TestBoundary(FeatureCase):
             self.assertIn("each profile must be one closed planar wire", str(cm.exception))
             self.assertEqual(list(body.Group), group)
             self.assertEqual(body.Tip, tip)
+
+    # ---- R0 (slice 6a): a profile that is no closed planar wire is refused before anything is made
+    def test_r0_box_and_open_profiles_refused_with_no_feature(self):
+        body = self.slab()
+        other = self.circle(body, 10, Z1)
+        g = self.circle_guides(body, 10, 10)
+        tip = body.Tip
+        group, count = list(body.Group), len(self.doc.Objects)
+        for bad in ([body.Group[0], other], [other, body.Group[0]]):
+            with self.assertRaises(ValueError) as cm:
+                PF.makeBoundary(body, bad, g)
+            self.assertIn("each profile must be one closed planar wire", str(cm.exception))
+            self.assertEqual(list(body.Group), group)
+            self.assertEqual(body.Tip, tip)
+            self.assertEqual(len(self.doc.Objects), count)
+
+    def test_r0_part_feature_wire_still_builds(self):
+        body = self.slab()
+        wire = Part.makePolygon([V(20, 20, Z0), V(40, 20, Z0), V(40, 40, Z0), V(20, 40, Z0), V(20, 20, Z0)])
+        w0 = self.doc.addObject("Part::Feature", "Wire0")
+        w0.Shape = wire
+        w1 = self.doc.addObject("Part::Feature", "Wire1")
+        wire1 = wire.copy()
+        wire1.translate(V(0, 0, H))
+        w1.Shape = wire1
+        self.doc.recompute()
+        g = self.corner_guides(body, 10, 10)
+        fp = PF.makeBoundary(body, [w0, w1], g)
+        self.good(fp)
