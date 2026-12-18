@@ -1,0 +1,471 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""Tests for configurations and CSV design tables (cad-fork G15 slice 7a). Truth is the closed form: the plate
+len x wid x thk, less the hole (a cylinder and the Pappus ring of the rim fillet), plus the boss sqr x sqr x hgt.
+A second leg is a twin: the same body built fresh with plain values by the same builder."""
+
+import math
+import os
+import shutil
+import tempfile
+import time
+import unittest
+
+import FreeCAD
+import Part
+import Sketcher
+
+import PartDesignConfigurations as PC
+
+V = FreeCAD.Vector
+LIMIT = 30.0
+KEYS = ("len", "wid", "thk", "dia", "fil", "sqr", "hgt")
+HEADER = KEYS + ("SuppressHole", "SuppressBoss")
+ROWS = {
+    "S": (40, 30, 10, 10, 1, 10, 5, 0, 0),
+    "M": (60, 40, 12, 14, 2, 15, 6, 0, 0),
+    "B": (80, 50, 15, 20, 3, 20, 8, 0, 1),
+    "N": (50, 35, 10, 10, 1, 10, 5, 1, 0),
+}
+VOLUME = {"S": 11707.558735514, "M": 28262.579308260, "B": 55158.124530021, "N": 18000.000000000}
+
+
+def ring(R, r):
+    xb = r * (10 - 3 * math.pi) / (3 * (4 - math.pi))
+    return 2 * math.pi * (R + xb) * r * r * (1 - math.pi / 4)
+
+
+def closed(row):
+    ln, wd, th, dia, fil, sq, hg, sh, sb = row
+    v = ln * wd * th
+    if not sh:
+        v -= math.pi * (dia / 2) ** 2 * th + ring(dia / 2, fil)
+    if not sb:
+        v += sq * sq * hg
+    return v
+
+
+def make_sheet(doc, rows=ROWS, lengths=False, name="Table"):
+    sh = doc.addObject("Spreadsheet::Sheet", name)
+    for j, h in enumerate(HEADER):
+        sh.set(chr(66 + j) + "1", h)
+    for i, (n, row) in enumerate(rows.items(), 2):
+        sh.set("A%d" % i, n)
+        for j, v in enumerate(row):
+            sh.set(chr(66 + j) + str(i), "%s mm" % v if lengths and j in (0, 1, 2, 3, 4, 5, 6) else str(v))
+    doc.recompute()
+    return sh
+
+
+def rect(body, name, w, h, plane="XY_Plane"):
+    sk = body.newObject("Sketcher::SketchObject", name)
+    roles = [o.Role for o in body.Origin.OriginFeatures]
+    sk.AttachmentSupport = [(body.Origin.OriginFeatures[roles.index(plane)], "")]
+    sk.MapMode = "FlatFace"
+    pts = [V(0, 0, 0), V(w, 0, 0), V(w, h, 0), V(0, h, 0)]
+    for i in range(4):
+        sk.addGeometry(Part.LineSegment(pts[i], pts[(i + 1) % 4]))
+    for i in range(4):
+        sk.addConstraint(Sketcher.Constraint("Coincident", i, 2, (i + 1) % 4, 1))
+    sk.addConstraint(Sketcher.Constraint("Horizontal", 0))
+    sk.addConstraint(Sketcher.Constraint("Horizontal", 2))
+    sk.addConstraint(Sketcher.Constraint("Vertical", 1))
+    sk.addConstraint(Sketcher.Constraint("Vertical", 3))
+    sk.addConstraint(Sketcher.Constraint("Coincident", 0, 1, -1, 1))
+    sk.renameConstraint(sk.addConstraint(Sketcher.Constraint("DistanceX", 0, 1, 0, 2, w)), "c_w")
+    sk.renameConstraint(sk.addConstraint(Sketcher.Constraint("DistanceY", 1, 1, 1, 2, h)), "c_h")
+    return sk
+
+
+def build(doc, name, row, cfg=None, skip=(), prefix=""):
+    """The model body. ``cfg`` is the manager (bound) or None (plain values, the twin). ``skip`` lists bindings left out."""
+    ln, wd, th, dia, fil, sq, hg = row[:7]
+    body = doc.addObject("PartDesign::Body", name)
+    name = prefix
+    sk1 = rect(body, name + "Sk1", ln, wd)
+    pad1 = body.newObject("PartDesign::Pad", name + "Pad1")
+    pad1.Profile = sk1
+    pad1.Length = th
+    doc.recompute()
+    top = None
+    for i, f in enumerate(pad1.Shape.Faces, 1):
+        if type(f.Surface).__name__ == "Plane" and abs(f.CenterOfMass.z - th) < 1e-6 and f.normalAt(0, 0).z > 0.9:
+            top = "Face%d" % i
+    sk2 = body.newObject("Sketcher::SketchObject", name + "Sk2")
+    sk2.AttachmentSupport = [(pad1, [top])]
+    sk2.MapMode = "FlatFace"
+    sk2.addGeometry(Part.Circle(V(ln / 2, wd / 2, 0), V(0, 0, 1), dia / 2))
+    sk2.renameConstraint(sk2.addConstraint(Sketcher.Constraint("Diameter", 0, dia)), "c_dia")
+    sk2.renameConstraint(sk2.addConstraint(Sketcher.Constraint("DistanceX", -1, 1, 0, 3, ln / 2)), "c_cx")
+    sk2.renameConstraint(sk2.addConstraint(Sketcher.Constraint("DistanceY", -1, 1, 0, 3, wd / 2)), "c_cy")
+    pocket = body.newObject("PartDesign::Pocket", name + "Pocket")
+    pocket.Profile = sk2
+    pocket.Type = 1
+    doc.recompute()
+    edge = None
+    for i, e in enumerate(pocket.Shape.Edges, 1):
+        c = e.Curve
+        if type(c).__name__ == "Circle" and abs(c.Radius - dia / 2) < 1e-6 and abs(e.CenterOfMass.z - th) < 1e-6:
+            edge = "Edge%d" % i
+    fillet = body.newObject("PartDesign::Fillet", name + "Fillet")
+    fillet.Base = (pocket, [edge])
+    fillet.Radius = fil
+    doc.recompute()
+    sk3 = rect(body, name + "Sk3", sq, sq)
+    sk3.AttachmentOffset = FreeCAD.Placement(V(0, 0, th), FreeCAD.Rotation())
+    pad2 = body.newObject("PartDesign::Pad", name + "Pad2")
+    pad2.Profile = sk3
+    pad2.Length = hg
+    doc.recompute()
+    suppressed = []
+    if row[7]:
+        suppressed += [pocket, fillet]
+    if row[8]:
+        suppressed.append(pad2)
+    feats = {"Sk1": sk1, "Pad1": pad1, "Sk2": sk2, "Pocket": pocket, "Fillet": fillet, "Sk3": sk3, "Pad2": pad2}
+    if cfg is None:
+        for f in suppressed:
+            f.Suppressed = True
+        doc.recompute()
+    if cfg is not None:
+        plan = [(sk1, "Constraints.c_w", "len"), (sk1, "Constraints.c_h", "wid"), (pad1, "Length", "thk"),
+                (sk2, "Constraints.c_dia", "dia"), (fillet, "Radius", "fil"), (sk3, "Constraints.c_w", "sqr"),
+                (sk3, "Constraints.c_h", "sqr"), (sk3, "AttachmentOffset.Base.z", "thk"), (pad2, "Length", "hgt")]
+        for obj, prop, col in plan:
+            if "%s.%s" % (obj.Name, prop) not in skip:
+                PC.bind(cfg, obj, prop, col)
+        for prop, col in (("c_cx", "len"), ("c_cy", "wid")):
+            if "%s.Constraints.%s" % (sk2.Name, prop) not in skip:
+                sk2.setExpression("Constraints." + prop, "%s.%s / 2" % (cfg.Name, col))
+        PC.bindSuppression(cfg, [pocket, fillet], "SuppressHole")
+        PC.bindSuppression(cfg, [pad2], "SuppressBoss")
+    return body, feats
+
+
+def sig(body):
+    shape = body.Shape
+    assert len(shape.Solids) == 1 and shape.isValid()
+    s = shape.Solids[0]
+    bb = s.optimalBoundingBox(False, False)
+    return (s.Volume, (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax), tuple(s.CenterOfMass), len(s.Faces), len(s.Edges))
+
+
+def same(a, b, tol=1e-9):
+    flat = lambda t: [t[0], *t[1], *t[2]]
+    return max(abs(x - y) / max(1.0, abs(x)) for x, y in zip(flat(a), flat(b))) <= tol and a[3:] == b[3:]
+
+
+class TestConfigurations(unittest.TestCase):
+    def setUp(self):
+        self.t0 = time.time()
+        self.doc = FreeCAD.newDocument("TestConfigurations")
+        self.dir = tempfile.mkdtemp(prefix="cfgtest")
+        self.twins = {}
+
+    def tearDown(self):
+        FreeCAD.closeDocument(self.doc.Name)
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.assertLess(time.time() - self.t0, LIMIT)
+
+    # -- helpers ----------------------------------------------------------------------------
+    def model(self, lengths=False, **kw):
+        self.sheet = make_sheet(self.doc, lengths=lengths)
+        self.cfg = PC.makeConfigurations(self.doc, self.sheet)
+        self.body, self.f = build(self.doc, "Body", ROWS["S"], self.cfg, **kw)
+        self.doc.recompute()
+        return self.cfg, self.body
+
+    def twin(self, row):
+        if row not in self.twins:
+            b, _f = build(self.doc, "Twin" + row, ROWS[row], prefix="Tw" + row)
+            self.twins[row] = sig(b)
+            self.doc.removeObject(b.Name)
+        return self.twins[row]
+
+    def snapshot(self):
+        cfg = self.cfg
+        return (dict((o.Name, round(o.Shape.Volume, 9)) for o in self.doc.Objects if o.isDerivedFrom("PartDesign::Body")),
+                cfg.Active, list(cfg.Names), tuple(getattr(cfg, c) for c in cfg.Columns), self.doc.UndoCount, self.cfg.Table.getContents("B2"))
+
+    def refused(self, text, fn, *args):
+        with self.assertRaises(ValueError) as cm:
+            fn(*args)
+        self.assertIn(text, str(cm.exception))
+        return str(cm.exception)
+
+    def grid(self):
+        return PC._read_grid(self.sheet)
+
+    # -- K1 ---------------------------------------------------------------------------------
+    def switching(self, lengths):
+        cfg, body = self.model(lengths)
+        first = {}
+        for n in ["S", "M", "B", "N", "S", "N", "B", "M", "S"]:
+            out = PC.activate(cfg, n)
+            self.assertEqual(out["active"], n)
+            self.assertAlmostEqual(out["bodies"]["Body"], VOLUME[n], delta=1e-6)
+            s = sig(body)
+            self.assertAlmostEqual(s[0], closed(ROWS[n]), delta=1e-6)
+            self.assertTrue(same(s, self.twin(n)), n)
+            if n in first:
+                self.assertTrue(same(s, first[n]), "revisit " + n)
+            first.setdefault(n, s)
+            if n != "N":
+                self.assertIn("Up-to-date", self.f["Fillet"].State)
+
+    def test_switching_plain_numbers(self):
+        self.switching(False)
+
+    def test_switching_lengths(self):
+        self.switching(True)
+
+    # -- K2, K3 -----------------------------------------------------------------------------
+    def test_suppression_binding_refusals(self):
+        self.sheet = make_sheet(self.doc)
+        cfg = self.cfg = PC.makeConfigurations(self.doc, self.sheet)
+        body, f = build(self.doc, "Body", ROWS["S"])
+        self.refused("uses an element of", PC.bindSuppression, cfg, [f["Pocket"]], "SuppressHole")
+        self.refused(PC.MSG_FIRST, PC.bindSuppression, cfg, [f["Pad1"]], "SuppressHole")
+        self.refused(PC.MSG_ONLY_FEATURES, PC.bindSuppression, cfg, [f["Sk2"]], "SuppressHole")
+        self.refused(PC.MSG_ONLY_FEATURES, PC.bindSuppression, cfg, [body], "SuppressHole")
+        PC.bindSuppression(cfg, [f["Fillet"]], "SuppressBoss")
+        msg = self.refused("uses an element of", PC.bindSuppression, cfg, [f["Pocket"]], "SuppressHole")
+        self.assertIn("Fillet.Base", msg)
+        self.assertEqual([p for o in self.doc.Objects for p, _e in PC._expressions(o) if p == "Suppressed"], ["Suppressed"])
+        self.assertFalse(f["Pocket"].ExpressionEngine)
+        self.refused("is not a suppression column", PC.bindSuppression, cfg, [f["Pad2"]], "len")
+
+    def test_dependent_added_after_binding(self):
+        cfg, body = self.model()
+        fillet2 = self.doc.addObject("PartDesign::Fillet", "Fillet2")
+        body.insertObject(fillet2, self.f["Fillet"], True)
+        top = self.f["Fillet"].Shape
+        edge = None
+        for i, e in enumerate(top.Edges, 1):
+            c = e.Curve
+            if type(c).__name__ == "Circle" and abs(c.Radius - 5) < 1e-6 and abs(e.CenterOfMass.z) < 1e-6:
+                edge = "Edge%d" % i
+        fillet2.Base = (self.f["Fillet"], [edge])
+        fillet2.Radius = 0.5
+        self.doc.recompute()
+        before = self.snapshot()
+        msg = self.refused("uses an element of", PC.activate, cfg, "N")
+        self.assertIn("Fillet2", msg)
+        self.assertIn("Pocket", msg)
+        self.assertEqual(self.snapshot(), before)
+        PC.activate(cfg, "S")
+        self.assertAlmostEqual(sig(body)[0], VOLUME["S"] - ring(5, 0.5), delta=1e-6)
+        report = PC.checkConfigurations(cfg)
+        self.assertTrue(any("Fillet2" in p for p in report["rows"]["N"]))
+        self.assertEqual([r for r in ("S", "M", "B") if report["rows"][r]], [])
+
+    # -- K4, K5, activate refusals ------------------------------------------------------------
+    def test_failed_row_is_restored(self):
+        cfg, body = self.model()
+        PC.activate(cfg, "M")
+        self.sheet.set("A6", "Bad")
+        for j, v in enumerate(ROWS["S"]):
+            self.sheet.set(chr(66 + j) + "6", str(v))
+        self.sheet.set("F6", "30")
+        PC.reloadTable(cfg)
+        PC.activate(cfg, "S")
+        before, shape = self.snapshot(), sig(body)
+        undo = self.doc.UndoCount
+        msg = self.refused("the configuration Bad failed", PC.activate, cfg, "Bad")
+        self.assertIn("Fillet", msg)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.doc.UndoCount, undo)
+        self.assertEqual(cfg.Active, "S")
+        self.assertTrue(same(sig(body), shape))
+        self.assertEqual([o.Name for o in self.doc.Objects if "Invalid" in o.State], [])
+
+    def test_undo_and_redo_are_one_step(self):
+        cfg, body = self.model()
+        PC.activate(cfg, "S")
+        count = self.doc.UndoCount
+        PC.activate(cfg, "M")
+        self.assertEqual(self.doc.UndoCount, count + 1)
+        self.assertEqual(self.doc.UndoNames[0], "Activate configuration M")
+        self.doc.undo()
+        self.doc.recompute()
+        self.assertTrue(same(sig(body), self.twin("S")))
+        self.assertEqual(cfg.Active, "S")
+        self.doc.redo()
+        self.doc.recompute()
+        self.assertTrue(same(sig(body), self.twin("M")))
+
+    def test_activate_refusals_change_nothing(self):
+        cfg, body = self.model()
+        PC.activate(cfg, "S")
+        before = self.snapshot()
+        self.refused("the table has no configuration Z", PC.activate, cfg, "Z")
+        self.doc.openTransaction("held")
+        self.refused("a transaction is already open", PC.activate, cfg, "M")
+        self.doc.abortTransaction()
+        self.assertEqual(self.snapshot(), before)
+        self.sheet.set("D3", "abc")
+        self.doc.recompute()
+        self.assertTrue(any("the cell D3" in p for p in PC.checkConfigurations(cfg)["rows"]["M"]))
+        self.refused("the cell D3", PC.activate, cfg, "M")
+        self.assertEqual(cfg.Active, "S")
+
+    # -- K6, K7 -----------------------------------------------------------------------------
+    def with_header(self, col, name):
+        sheet = make_sheet(self.doc, name="T" + name)
+        sheet.set(chr(66 + col) + "1", name)
+        return sheet
+
+    def test_column_name_refusals(self):
+        count = len(self.doc.Objects)
+        for name in ("L", "W", "2x", "Active", "d", "h"):
+            sheet = self.with_header(0, name)
+            self.refused("the column name %s cannot be used" % name, PC.makeConfigurations, self.doc, sheet)
+            self.doc.removeObject(sheet.Name)
+        self.assertEqual(len(self.doc.Objects), count)
+        sheet = make_sheet(self.doc, name="Ok")
+        sheet.set("B1", "len2")
+        sheet.set("C1", "wid2")
+        PC.makeConfigurations(self.doc, sheet, "Fine")
+        self.assertEqual(len(self.doc.Objects), count + 2)
+
+    def test_table_refusals(self):
+        sheet = make_sheet(self.doc)
+        n = len(self.doc.Objects)
+        self.refused(PC.MSG_SHEET, PC.makeConfigurations, self.doc, self.doc.addObject("App::FeaturePython", "X"))
+        empty = self.doc.addObject("Spreadsheet::Sheet", "Empty")
+        self.refused(PC.MSG_EMPTY, PC.makeConfigurations, self.doc, empty)
+        cases = [("C1", "len", "appears twice"), ("A3", "S", "appears twice"), ("A4", "", "the cell"), ("B2", "abc", "the cell B2"),
+                 ("B3", "5 deg", "the cell B3"), ("J2", "2", "the cell J2"), ("B4", "", "the cell B4"), ("B5", "3 kg", "the cell B5"),
+                 ("C2", "12 mm", "the cell C2")]
+        for addr, text, expect in cases:
+            was = sheet.getContents(addr)
+            if text:
+                sheet.set(addr, text)
+            else:
+                sheet.clear(addr)
+            self.doc.recompute()
+            self.refused(expect, PC.makeConfigurations, self.doc, sheet)
+            sheet.clear(addr)
+            if was:
+                sheet.set(addr, was.lstrip("="))
+        self.doc.recompute()
+        self.assertEqual(len(self.doc.Objects), n + 2)
+        self.assertTrue(PC.makeConfigurations(self.doc, sheet))
+
+    def test_bound_column_cannot_be_removed(self):
+        cfg, body = self.model()
+        self.sheet.removeColumns("F", 1)
+        self.doc.recompute()
+        contents, before = self.grid(), self.snapshot()
+        msg = self.refused("the column fil is used by", PC.reloadTable, cfg)
+        self.assertIn("Fillet.Radius", msg)
+        self.assertEqual(self.snapshot(), before)
+        path = os.path.join(self.dir, "nofil.csv")
+        lines = ["name," + ",".join(h for h in HEADER if h != "fil")]
+        for n, row in ROWS.items():
+            lines.append(n + "," + ",".join(str(v) for h, v in zip(HEADER, row) if h != "fil"))
+        open(path, "w").write("\n".join(lines) + "\n")
+        self.refused("the column fil is used by", PC.importTable, cfg, path)
+        self.assertEqual(self.grid(), contents)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_edits_follow_and_missing_name(self):
+        cfg, body = self.model()
+        PC.activate(cfg, "M")
+        row = list(ROWS["M"])
+        self.sheet.set("D3", "13")
+        self.doc.recompute()
+        row[2] = 13
+        self.assertAlmostEqual(sig(body)[0], closed(tuple(row)), delta=1e-6)
+        PC.activate(cfg, "S")
+        self.sheet.set("A2", "S2")
+        self.doc.recompute()
+        self.assertIn("Invalid", cfg.State)
+        self.assertIn("is not in the table", cfg.getStatusString())
+        self.assertAlmostEqual(sig(body)[0], VOLUME["S"], delta=1e-6)
+        PC.reloadTable(cfg)
+        self.assertEqual(cfg.Active, "S2")
+        self.assertAlmostEqual(sig(body)[0], VOLUME["S"], delta=1e-6)
+
+    # -- K8 ---------------------------------------------------------------------------------
+    def csv_text(self, delim, quote_name=False, lengths=False):
+        lines = [delim.join(("name",) + HEADER)]
+        for n, row in ROWS.items():
+            cells = [n if not (quote_name and n == "S") else '"S%sx"' % delim]
+            cells += ["%s mm" % v if lengths and j < 7 else str(v) for j, v in enumerate(row)]
+            lines.append(delim.join(cells))
+        return "\r\n".join(lines) + "\r\n"
+
+    def test_csv_import_and_round_trip(self):
+        cfg, body = self.model()
+        for delim in (",", ";", "\t"):
+            for lengths in (False, True):
+                path = os.path.join(self.dir, "t.csv")
+                open(path, "w", newline="").write(self.csv_text(delim, True, lengths))
+                PC.importTable(cfg, path)
+                self.assertEqual(list(cfg.Names), ["S%sx" % delim, "M", "B", "N"])
+                for n, key in zip(cfg.Names, ROWS):
+                    PC.activate(cfg, n)
+                    self.assertAlmostEqual(sig(body)[0], VOLUME[key], delta=1e-6)
+        out = os.path.join(self.dir, "out.csv")
+        PC.exportTable(cfg, out)
+        text = open(out, newline="").read()
+        self.assertIn("40 mm", text)
+        self.assertIn("\r\n", text)
+        contents, props = self.grid(), [getattr(cfg, c) for c in cfg.Columns]
+        PC.importTable(cfg, out)
+        self.assertEqual(self.grid(), contents)
+        self.assertEqual([getattr(cfg, c) for c in cfg.Columns], props)
+        out2 = os.path.join(self.dir, "out2.csv")
+        PC.exportTable(cfg, out2)
+        self.assertEqual(open(out2, newline="").read(), text)
+        direct = PC.makeConfigurations(self.doc, self.sheet, "Direct")
+        self.assertEqual([list(direct.Names), list(direct.Columns)], [list(cfg.Names), list(cfg.Columns)])
+
+    def test_csv_refusals_leave_the_table(self):
+        cfg, body = self.model()
+        contents, before = self.grid(), self.snapshot()
+        self.refused(PC.MSG_UNREADABLE, PC.importTable, cfg, os.path.join(self.dir, "missing.csv"))
+        good = os.path.join(self.dir, "good.csv")
+        open(good, "w").write(self.csv_text(","))
+        self.refused(PC.MSG_UNREADABLE, PC.importTable, cfg, good, "|")
+        bad = os.path.join(self.dir, "bad.csv")
+        for edit in (lambda t: t.replace("11,", "11,", 1).replace("40,", "abc,", 1), lambda t: t.replace("len", "W", 1),
+                     lambda t: t.replace(",0,0\r\n", ",2,0\r\n", 1), lambda t: t.replace("\r\nM,", "\r\nS,", 1)):
+            open(bad, "w", newline="").write(edit(self.csv_text(",")))
+            self.assertRaises(ValueError, PC.importTable, cfg, bad)
+            self.assertEqual(self.grid(), contents)
+            self.assertEqual(self.snapshot(), before)
+
+    # -- K9, bind -----------------------------------------------------------------------------
+    def test_check_reports_unbound_constraint(self):
+        cfg, body = self.model(skip=("Sk2.Constraints.c_cy",))
+        report = PC.checkConfigurations(cfg)
+        self.assertEqual(report["unbound"], ["Sk2.c_cy"])
+        self.assertEqual(len(report["bindings"]), len(set(report["bindings"])))
+        self.assertIn("Pad1.Length=thk", report["bindings"])
+        self.assertIn("Pocket.Suppressed=SuppressHole", report["bindings"])
+        self.assertEqual(report["rows"], {n: [] for n in ROWS})
+
+    def test_bind_refusals(self):
+        cfg, body = self.model()
+        self.refused("the table has no column nope", PC.bind, cfg, self.f["Pad1"], "Length", "nope")
+        self.refused("use bindSuppression", PC.bind, cfg, self.f["Pad1"], "Length", "SuppressHole")
+        self.refused("already driven", PC.bind, cfg, self.f["Pad1"], "Length", "thk")
+        self.refused("cannot be bound", PC.bind, cfg, cfg, "Label", "len")
+        self.refused("cannot be bound", PC.bind, cfg, self.sheet, "Label", "len")
+
+    # -- K10 ----------------------------------------------------------------------------------
+    def test_persistence(self):
+        cfg, body = self.model()
+        PC.activate(cfg, "B")
+        path = os.path.join(self.dir, "saved.FCStd")
+        self.doc.saveAs(path)
+        FreeCAD.closeDocument(self.doc.Name)
+        self.doc = FreeCAD.openDocument(path)
+        cfg = self.doc.getObject("Configurations")
+        self.assertEqual(type(cfg.Proxy).__name__, "ConfigurationTable")
+        self.doc.recompute()
+        self.assertEqual(cfg.Active, "B")
+        self.assertAlmostEqual(sig(self.doc.getObject("Body"))[0], VOLUME["B"], delta=1e-6)
+        PC.activate(cfg, "S")
+        self.assertAlmostEqual(sig(self.doc.getObject("Body"))[0], VOLUME["S"], delta=1e-6)

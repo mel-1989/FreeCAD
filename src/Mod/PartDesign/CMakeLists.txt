@@ -14,6 +14,7 @@ set(PartDesign_Scripts
     PartDesignMultibody.py
     PartDesignFeatures.py
     PartDesignLibrary.py
+    PartDesignConfigurations.py
 )
 
 set(PartDesign_MultibodyIcons
@@ -94,6 +95,7 @@ set(PartDesign_TestScripts
     PartDesignTests/TestTwistSweep.py
     PartDesignTests/TestBoundary.py
     PartDesignTests/TestLibraryFeature.py
+    PartDesignTests/TestConfigurations.py
     PartDesignTests/TestSketch.py
 )
 
