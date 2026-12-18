@@ -10,6 +10,9 @@ bound to those properties by ordinary expressions (``<Manager>.<column>``) and a
 restores everything when the row cannot be recomputed. The manager lives outside the body, because a body member
 that refers to a property of its own body is a cycle.
 
+``activate`` needs the document's undo: when ``UndoMode`` is 0 it sets it to 1 and leaves it on (the same reading as
+the feature libraries of slice 6a), because one undo step per switch is part of the contract.
+
 Behaviour comes from FreeCAD's own spreadsheet, expression and feature-suppression documentation, from generic
 design-table practice, and from RFC 4180 for the CSV form. No other vendor's format or wording is mirrored.
 """
@@ -122,6 +125,13 @@ def _address(col, row):
 def _split(addr):
     m = ADDRESS.match(addr)
     return _col_number(m.group(1)), int(m.group(2))
+
+
+def _table(cfg):
+    sheet = cfg.Table
+    if sheet is None or getattr(sheet, "TypeId", "") != "Spreadsheet::Sheet":
+        raise ValueError(MSG_SHEET)
+    return sheet
 
 
 def _read_grid(sheet):
@@ -402,15 +412,18 @@ def _first_solid(body):
 
 
 def _dependents(doc, targets):
-    """[(dependent, property, target)]: objects that hold a link with a non-empty sub-element name into a target."""
+    """[(dependent, property, target)]: objects that link to a target through a sub-element name or any other link
+    (a pattern's Originals), apart from the body's own bookkeeping (BaseFeature, _Body, Group, Tip, Origin)."""
     out = []
     names = {t.Name for t in targets}
     for obj in doc.Objects:
         for prop, _kind, entries in _PL._links(obj):
             if prop in LINK_PROPS_SKIP:
                 continue
+            if obj.TypeId == "PartDesign::Body" and prop in ("Group", "Tip", "Origin"):
+                continue
             for target, subs in entries:
-                if target.Name in names and any(s for s in subs):
+                if target.Name in names and target.Name != obj.Name:
                     out.append((obj, prop, target))
     return out
 
@@ -507,7 +520,7 @@ def _used_columns(cfg, model):
 def reloadTable(cfg):
     """Take structural changes of the table (rows, columns, kinds). Returns ``checkConfigurations(cfg)``."""
     doc = cfg.Document
-    model = _build_model(doc, _read_grid(cfg.Table))
+    model = _build_model(doc, _read_grid(_table(cfg)))
     _used_columns(cfg, model)
     _apply_model(cfg, model)
     doc.recompute()
@@ -516,7 +529,8 @@ def reloadTable(cfg):
 
 def bind(cfg, obj, prop, column):
     """Drive ``obj.prop`` by the manager's column. Never recomputes."""
-    if obj is None or obj == cfg or obj == cfg.Table:
+    table = _table(cfg)
+    if obj is None or obj == cfg or obj == table:
         raise ValueError("the manager and its table cannot be bound")
     if column not in cfg.Columns:
         raise ValueError("the table has no column %s" % column)
@@ -580,7 +594,7 @@ def _volume(body):
 def activate(cfg, name):
     """Make ``name`` the active configuration inside one transaction. Returns {"active", "bodies"}."""
     doc = cfg.Document
-    grid = _read_grid(cfg.Table)
+    grid = _read_grid(_table(cfg))
     if name not in _row_names(grid) or name not in list(cfg.Names):
         raise ValueError("the table has no configuration %s" % name)
     if doc.HasPendingTransaction or FreeCAD.getActiveTransaction() is not None:
@@ -589,6 +603,8 @@ def activate(cfg, name):
     if problems:
         raise ValueError("; ".join(problems))
     before = {o.Name for o in doc.Objects if "Invalid" in o.State}
+    bodies = _bound_bodies(cfg)
+    single = {n for n, b in bodies.items() if len(b.Shape.Solids) == 1}
     if doc.UndoMode == 0:
         doc.UndoMode = 1
     doc.openTransaction("Activate configuration %s" % name)
@@ -597,15 +613,21 @@ def activate(cfg, name):
         cfg.Active = name
         doc.recompute()
         for o in doc.Objects:
-            if "Invalid" in o.State and o.Name not in before:
-                failed = o.Name
+            if "Invalid" in o.State and (o.Name not in before or _body_of(o) in bodies.values()):
+                failed = "%s is invalid" % o.Name
                 break
+        if failed is None:
+            for n in sorted(single):
+                count = len(bodies[n].Shape.Solids)
+                if count != 1:
+                    failed = "the body %s has %d solids" % (n, count)
+                    break
     except Exception as e:
-        failed = "%s (%s)" % (cfg.Name, e)
+        failed = "%s is invalid (%s)" % (cfg.Name, e)
     if failed is not None:
         doc.abortTransaction()
         doc.recompute()
-        raise ValueError("the configuration %s failed: %s cannot be recomputed" % (name, failed))
+        raise ValueError("the configuration %s failed: %s" % (name, failed))
     doc.commitTransaction()
     return {"active": name, "bodies": {n: _volume(b) for n, b in _bound_bodies(cfg).items()}}
 
@@ -613,7 +635,7 @@ def activate(cfg, name):
 def checkConfigurations(cfg):
     """Report without switching anything: bindings, per-row problems, named driving constraints that nothing drives."""
     doc = cfg.Document
-    grid = _read_grid(cfg.Table)
+    grid = _read_grid(_table(cfg))
     bindings = []
     for obj in doc.Objects:
         if obj == cfg:
@@ -699,7 +721,7 @@ def _write_cells(sheet, grid):
 def importTable(cfg, path, delimiter=None):
     """Replace the table's cells by the CSV file at ``path`` and reload the manager. Nothing changes on a refusal."""
     doc = cfg.Document
-    sheet = cfg.Table
+    sheet = _table(cfg)
     raw = _read_csv(path, delimiter)
     new = {}
     for addr, text in raw.items():
@@ -731,7 +753,7 @@ def _fmt(value):
 
 def exportTable(cfg, path):
     """Write the table as CSV (comma, RFC 4180): lengths with mm, angles with deg, suppression cells as 0 or 1."""
-    grid = _read_grid(cfg.Table)
+    grid = _read_grid(_table(cfg))
     names = _row_names(grid)
     columns = list(cfg.Columns)
     rows = [[_label(grid.get("A1", ""))] + columns]

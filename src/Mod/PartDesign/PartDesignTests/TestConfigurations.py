@@ -469,3 +469,59 @@ class TestConfigurations(unittest.TestCase):
         self.assertAlmostEqual(sig(self.doc.getObject("Body"))[0], VOLUME["B"], delta=1e-6)
         PC.activate(cfg, "S")
         self.assertAlmostEqual(sig(self.doc.getObject("Body"))[0], VOLUME["S"], delta=1e-6)
+
+    # -- repair R1 --------------------------------------------------------------------------
+    def pattern(self, body, f, after):
+        lp = self.doc.addObject("PartDesign::LinearPattern", "Repeat")
+        body.addObject(lp)
+        xaxis = [o for o in body.Origin.OriginFeatures if o.Role == "X_Axis"][0]
+        lp.Originals = [f["Pocket"]]
+        lp.Direction = (xaxis, [""])
+        lp.Length = 10
+        lp.Occurrences = 2
+        body.Tip = lp
+        self.doc.recompute()
+        return lp
+
+    def test_pattern_originals_are_dependents(self):
+        self.sheet = make_sheet(self.doc)
+        cfg = self.cfg = PC.makeConfigurations(self.doc, self.sheet)
+        body, f = build(self.doc, "Body", ROWS["S"])
+        self.pattern(body, f, False)
+        msg = self.refused("uses an element of", PC.bindSuppression, cfg, [f["Pocket"], f["Fillet"]], "SuppressHole")
+        self.assertIn("Repeat.Originals", msg)
+        self.assertFalse(f["Pocket"].ExpressionEngine)
+
+    def test_pattern_added_after_binding_refuses_activate(self):
+        cfg, body = self.model()
+        self.pattern(body, self.f, True)
+        before = self.snapshot()
+        msg = self.refused("uses an element of", PC.activate, cfg, "N")
+        self.assertIn("Repeat", msg)
+        self.assertEqual(self.snapshot(), before)
+        PC.activate(cfg, "M")
+
+    def test_degenerate_rows_are_refused(self):
+        cfg, body = self.model()
+        for name, ln in (("Neg", -5), ("Zero", 0)):
+            r = 6 if name == "Neg" else 7
+            self.sheet.set("A%d" % r, name)
+            for j, v in enumerate(ROWS["S"]):
+                self.sheet.set(chr(66 + j) + str(r), str(ln if j == 0 else v))
+        PC.reloadTable(cfg)
+        PC.activate(cfg, "S")
+        before, shape, undo = self.snapshot(), sig(body), self.doc.UndoCount
+        for name in ("Neg", "Zero"):
+            self.refused("the configuration %s failed" % name, PC.activate, cfg, name)
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(self.doc.UndoCount, undo)
+            self.assertTrue(same(sig(body), shape))
+            self.assertEqual([o.Name for o in self.doc.Objects if "Invalid" in o.State], [])
+        PC.activate(cfg, "M")
+
+    def test_deleted_table_is_a_value_error(self):
+        cfg, body = self.model()
+        self.doc.removeObject(self.sheet.Name)
+        for fn, args in ((PC.activate, (cfg, "M")), (PC.checkConfigurations, (cfg,)), (PC.reloadTable, (cfg,)),
+                         (PC.bind, (cfg, self.f["Pad1"], "Radius", "len"))):
+            self.refused(PC.MSG_SHEET, fn, *args)
