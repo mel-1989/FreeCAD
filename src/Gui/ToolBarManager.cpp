@@ -21,6 +21,8 @@
  ***************************************************************************/
 
 
+#include <algorithm>
+
 #include <QAction>
 #include <QApplication>
 #include <QHBoxLayout>
@@ -177,6 +179,47 @@ ToolBar::ToolBar(QWidget* parent)
     : QToolBar(parent)
 {
     setupConnections();
+}
+
+void ToolBar::setHugContents(bool hug)
+{
+    hugContents = hug;
+    updateHugSize();
+}
+
+void ToolBar::updateHugSize()
+{
+    // a widget with a maximum size is not stretched by the main window's toolbar layout
+    setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    if (!hugContents || isFloating()) {
+        return;
+    }
+    if (orientation() == Qt::Horizontal) {
+        setMaximumWidth(std::max(sizeHint().width(), minimumSizeHint().width()));
+    }
+    else {
+        setMaximumHeight(std::max(sizeHint().height(), minimumSizeHint().height()));
+    }
+}
+
+bool ToolBar::event(QEvent* event)
+{
+    const bool result = QToolBar::event(event);
+    if (hugContents) {
+        switch (event->type()) {
+            case QEvent::ActionAdded:
+            case QEvent::ActionRemoved:
+            case QEvent::ActionChanged:
+            case QEvent::StyleChange:
+            case QEvent::Polish:
+            case QEvent::Show:
+                updateHugSize();
+                break;
+            default:
+                break;
+        }
+    }
+    return result;
 }
 
 void ToolBar::undock()
@@ -379,6 +422,42 @@ void ToolBarGrip::updateSize()
 }
 
 // -----------------------------------------------------------
+
+namespace
+{
+// Toolbars of the top row; every other toolbar belongs to a workbench
+bool isTopRowToolBar(const QString& name)
+{
+    static const QStringList names = {
+        QStringLiteral("File"),
+        QStringLiteral("Edit"),
+        QStringLiteral("Workbench"),
+        QStringLiteral("View"),
+        QStringLiteral("Structure"),
+        QStringLiteral("Help"),
+        QStringLiteral("Macro"),
+        QStringLiteral("Clipboard"),
+        QStringLiteral("Individual Views"),
+    };
+    return names.contains(name);
+}
+
+std::string themeToolbarString(const char* name)
+{
+    auto* manager = Application::Instance ? Application::Instance->styleParameterManager() : nullptr;
+    if (!manager) {
+        return {};
+    }
+    auto value = manager->resolve(name);
+    if (!value) {
+        return {};
+    }
+    if (const auto* text = value->tryGet<std::string>()) {
+        return *text;
+    }
+    return value->toString();
+}
+}  // namespace
 
 ToolBarManager* ToolBarManager::_instance = nullptr;  // NOLINT
 
@@ -808,6 +887,7 @@ void ToolBarManager::setup(ToolBarItem* toolBarItems)
     }
 
     setMovable(!areToolBarsLocked());
+    applyThemeToolbars();
 }
 
 void ToolBarManager::setup(ToolBarItem* item, QToolBar* toolbar) const
@@ -872,6 +952,19 @@ void ToolBarManager::saveState() const
 
             QByteArray toolbarName = toolbar->objectName().toUtf8();
             hPref->SetBool(toolbarName.constData(), toolbar->isVisible());
+
+            if (themeToolbarString("WorkbenchToolbarArea") == "bottom"
+                && !isTopRowToolBar(toolbar->objectName())) {
+                const Qt::ToolBarArea area = getMainWindow()->toolBarArea(toolbar);
+                if (area != Qt::NoToolBarArea) {
+                    auto areas = App::GetApplication().GetUserParameter().GetGroup(
+                        "BaseApp/MainWindow/ToolbarAreas");
+                    areas->SetInt(toolbarName.constData(), static_cast<int>(area));
+                    if (area != Qt::BottomToolBarArea) {
+                        areas->GetGroup("ThemePlaced")->RemoveBool(toolbarName.constData());
+                    }
+                }
+            }
         }
     }
 }
@@ -1188,6 +1281,78 @@ bool ToolBarManager::eventFilter(QObject* source, QEvent* ev)
             break;
     }
     return res;
+}
+
+void ToolBarManager::applyThemeToolbars()
+{
+    const std::string hug = themeToolbarString("ToolbarsHugContents");
+    const bool hugOn = hug == "true" || hug == "1" || hug == "yes";
+    const bool bottom = themeToolbarString("WorkbenchToolbarArea") == "bottom";
+
+    // areas of workbench toolbars: the user's own placement and the ones the theme chose
+    auto areas = App::GetApplication().GetUserParameter().GetGroup(
+        "BaseApp/MainWindow/ToolbarAreas");
+    auto autoPlaced = areas->GetGroup("ThemePlaced");
+    auto* mainWindow = getMainWindow();
+    int bottomWidth = 0;
+    const int maxWidth = mainWindow->width();
+    int rows = 0;
+
+    for (ToolBar* toolbar : toolBars()) {
+        toolbar->setHugContents(hugOn);
+
+        const QString qname = toolbar->objectName();
+        const std::string name = qname.toStdString();
+        if (isTopRowToolBar(qname) || name.empty()) {
+            continue;
+        }
+        const Qt::ToolBarArea area = mainWindow->toolBarArea(toolbar);
+        if (area == Qt::NoToolBarArea) {
+            continue;  // in the menu bar, the status bar or floating
+        }
+        const bool placed = autoPlaced->GetBool(name.c_str(), false);
+
+        if (bottom) {
+            // a toolbar the user moved keeps its area; a new one goes to the bottom
+            const int saved = areas->GetInt(name.c_str(), 0);
+            const bool userChoice = saved != 0 && saved != Qt::BottomToolBarArea
+                && !(placed && area == Qt::BottomToolBarArea);
+            Qt::ToolBarArea target = area;
+            if (userChoice) {
+                target = Qt::ToolBarArea(saved);
+            }
+            else if (!placed && area == Qt::TopToolBarArea) {
+                target = Qt::BottomToolBarArea;
+                autoPlaced->SetBool(name.c_str(), true);
+            }
+            if (target != area) {
+                const bool wasHidden = toolbar->isHidden();
+                mainWindow->removeToolBarBreak(toolbar);
+                mainWindow->addToolBar(target, toolbar);
+                toolbar->setVisible(!wasHidden);
+            }
+            if (target == Qt::BottomToolBarArea && !toolbar->isHidden() && autoPlaced->GetBool(name.c_str(), false)) {
+                // at most two rows: break when the row would run past the window
+                const int width = toolbar->sizeHint().width();
+                mainWindow->removeToolBarBreak(toolbar);
+                if (bottomWidth > 0 && bottomWidth + width > maxWidth && rows < 1) {
+                    mainWindow->insertToolBarBreak(toolbar);
+                    bottomWidth = 0;
+                    ++rows;
+                }
+                bottomWidth += width;
+            }
+        }
+        else if (placed) {
+            if (area == Qt::BottomToolBarArea) {
+                const bool wasHidden = toolbar->isHidden();
+                mainWindow->removeToolBarBreak(toolbar);
+                mainWindow->addToolBar(Qt::TopToolBarArea, toolbar);
+                toolbar->setVisible(!wasHidden);
+            }
+            autoPlaced->RemoveBool(name.c_str());
+        }
+    }
 }
 
 void ToolBarManager::retranslate() const

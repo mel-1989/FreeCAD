@@ -48,9 +48,14 @@ FILE(GLOB Theme_fonts RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
 
 SOURCE_GROUP("fonts" FILES ${Theme_fonts})
 
+FILE(GLOB Theme_images RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/sky_clouds_*.png")
+
+SOURCE_GROUP("theme_images" FILES ${Theme_images})
+
 
 ADD_CUSTOM_TARGET(Stylesheets_data ALL
-    SOURCES ${Stylesheets_Files} ${Parameters_Files} ${Images_Files} ${Images_Files2} ${Overlay_Stylesheets_Files} ${Overlay_icons} ${Open_Sky_icons} ${Theme_fonts}
+    SOURCES ${Stylesheets_Files} ${Parameters_Files} ${Images_Files} ${Images_Files2} ${Overlay_Stylesheets_Files} ${Overlay_icons} ${Open_Sky_icons} ${Theme_fonts} ${Theme_images}
 )
 
 fc_copy_sources(Stylesheets_data "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_DATADIR}/Gui/Stylesheets"
@@ -61,7 +66,8 @@ fc_copy_sources(Stylesheets_data "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_DATADIR}/G
                                   ${Overlay_Stylesheets_Files}
                                   ${Overlay_icons}
                                   ${Open_Sky_icons}
-                                  ${Theme_fonts})
+                                  ${Theme_fonts}
+                                  ${Theme_images})
 
 INSTALL(
     FILES
@@ -110,4 +116,10 @@ INSTALL(
         ${Theme_fonts}
     DESTINATION
         ${CMAKE_INSTALL_DATADIR}/Gui/Stylesheets/fonts
+)
+INSTALL(
+    FILES
+        ${Theme_images}
+    DESTINATION
+        ${CMAKE_INSTALL_DATADIR}/Gui/Stylesheets
 )

@@ -136,8 +136,16 @@ public:
     void undock();
     void updateCustomGripVisibility();
 
+    /// Makes the toolbar end at its last button instead of filling the rest of its row
+    void setHugContents(bool hug);
+
 protected:
     void setupConnections();
+    bool event(QEvent* event) override;
+
+private:
+    void updateHugSize();
+    bool hugContents {false};
 };
 
 /**
@@ -167,6 +175,12 @@ public:
     void saveState() const;
     void restoreState() const;
     void retranslate() const;
+
+    /** Applies the theme parameters ToolbarsHugContents and WorkbenchToolbarArea ("bottom").
+     * Without them toolbars behave as always; a toolbar the theme moved to the bottom goes
+     * back to the top when the parameter is gone.
+     */
+    void applyThemeToolbars();
 
     bool areToolBarsLocked() const;
     void setToolBarsLocked(bool locked) const;

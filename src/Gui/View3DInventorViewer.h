@@ -573,6 +573,7 @@ public:
     );
     /// Shows or removes the sketch edit background; call when the edit state or the theme changes
     void updateEditBackground();
+<<<<<<< HEAD
 
     /// True while this viewer shows the flat sketch wash (a theme asked for it).
     bool isShowingEditWash() const
@@ -580,6 +581,10 @@ public:
         return editBackground.active;
     }
 
+=======
+    /// Picks up the style parameter ViewBackgroundImage (clouds over the gradient)
+    void updateBackgroundImage();
+>>>>>>> agent/G08b-open-sky-core
     /** @} */
     void setNavigationType(Base::Type);
 

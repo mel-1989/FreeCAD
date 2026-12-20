@@ -116,6 +116,38 @@ I('body','<path d="M12 3.5 19.5 7.7v8.6L12 20.5 4.5 16.3V7.7z" class="t"/><path 
 I('origin','<path d="M12 12V4M12 12l-6.5 4M12 12l6.5 4"/><circle cx="12" cy="12" r="1.6" class="k"/>')
 I('sketchnode','<path d="M4 15 10 11.5l10 5-6 3z" class="t"/>')
 
+# --- icons drawn for this project in the same language (not part of the first 66) ---
+I('part','<path d="M12 3.5 19.5 7.7v8.6L12 20.5 4.5 16.3V7.7z"/><path d="M4.5 7.7 12 12l7.5-4.3M12 12v8.5"/><path d="M4.5 7.7 12 3.5l7.5 4.2L12 12z" class="t"/>')
+I('folder','<path d="M3.5 6.5h6l2 2.5h9v9.5h-17z" class="t"/><path d="M3.5 9h17"/>')
+I('link','<rect x="3" y="9" width="11" height="6.5" rx="3.25"/><rect x="10" y="8.5" width="11" height="6.5" rx="3.25" class="t"/>')
+I('linkgroup','<rect x="3" y="4" width="11" height="6" rx="3"/><rect x="10" y="3.5" width="11" height="6" rx="3" class="t"/><rect x="3" y="14" width="11" height="6" rx="3"/><rect x="10" y="13.5" width="11" height="6" rx="3" class="t"/>')
+I('varset','<path d="M8.5 4.5c-2 0-3 1-3 3v2c0 1.5-.8 2.5-2 2.5 1.2 0 2 1 2 2.5v2c0 2 1 3 3 3M15.5 4.5c2 0 3 1 3 3v2c0 1.5.8 2.5 2 2.5-1.2 0-2 1-2 2.5v2c0 2-1 3-3 3"/><circle cx="12" cy="12" r="2.4" class="t"/>')
+I('whatsthis','<path d="M4.5 4.5v13l3.4-3.2 2.4 5 2.1-1-2.4-4.9h4.6z" class="t"/><path d="M15.5 4.8a2.4 2.4 0 1 1 3.4 2.2c-.8.4-1.1.9-1.1 1.7"/><circle cx="17.8" cy="11.2" r=".9" class="k"/>')
+I('mass','<path d="M7.5 9h9l3.5 10.5H4z" class="t"/><circle cx="12" cy="5.8" r="2.3"/>')
+I('axis','<path d="M5 19 19 5"/><path d="M12.5 5H19v6.5"/><circle cx="5" cy="19" r="1.7" class="k"/>')
+I('plane','<path d="M3.5 17 7.5 7h13l-4 10z" class="t"/>')
+I('point','<circle cx="12" cy="12" r="2.3" class="k"/><path d="M12 4.5v3.2M12 16.3v3.2M4.5 12h3.2M16.3 12h3.2"/>')
+I('document','<path d="M6 3.5h8l4 4V20.5H6z"/><path d="M14 3.5v4h4"/><path d="M6 14h12v6.5H6z" class="t"/>')
+I('pathpattern','<path d="M3.5 18c3-9 9 2 17-10"/><rect x="3.5" y="15" width="4.5" height="4.5" class="t"/><rect x="9.5" y="9.5" width="4.5" height="4.5"/><rect x="16" y="4.5" width="4.5" height="4.5" class="d"/>')
+I('pointpattern','<circle cx="7" cy="7" r="2.6" class="t"/><circle cx="17" cy="7" r="2.6"/><circle cx="7" cy="17" r="2.6"/><circle cx="17" cy="17" r="2.6" class="d"/>')
+I('defeature','<path d="M4 4h10M4 4v16h16V10"/><path d="M14 4h6v6z" class="d"/><path d="M12 12l3.5 3.5M12 15.5 15.5 12"/>')
+I('external','<circle cx="9" cy="14" r="5.5" class="d"/><path d="M13 10l6-6M14 4h5v5"/>')
+I('intersect','<circle cx="9.5" cy="12" r="6" class="d"/><circle cx="14.5" cy="12" r="6" class="d"/><circle cx="12" cy="12" r="0" class="k"/><circle cx="12" cy="6.4" r="1.4" class="k"/><circle cx="12" cy="17.6" r="1.4" class="k"/>')
+I('offset','<rect x="3.5" y="5" width="17" height="14" rx="3"/><rect x="8" y="9" width="8" height="6" rx="1.5" class="d"/>')
+I('spoint','<circle cx="12" cy="12" r="2.6" class="k"/>')
+I('square','<rect x="5.5" y="5.5" width="13" height="13"/><circle cx="5.5" cy="5.5" r="1.4" class="k"/><circle cx="18.5" cy="18.5" r="1.4" class="k"/>')
+I('triangle','<path d="M12 4.5 20 19H4z"/><circle cx="12" cy="4.5" r="1.4" class="k"/>')
+I('schamfer','<path d="M5 4v10l6 6h9"/><path d="M5 14l6 6" class="d"/>')
+I('ellipse','<ellipse cx="12" cy="12" rx="9" ry="5.5"/><circle cx="12" cy="12" r="1.4" class="k"/>')
+I('ellipse3','<ellipse cx="12" cy="12" rx="9" ry="5.5"/><circle cx="3" cy="12" r="1.4" class="k"/><circle cx="21" cy="12" r="1.4" class="k"/><circle cx="12" cy="6.5" r="1.4" class="k"/>')
+I('chor','<path d="M3.5 12h17"/><circle cx="3.5" cy="12" r="1.6" class="k"/><circle cx="20.5" cy="12" r="1.6" class="k"/><path d="M9 7.5h6M9 16.5h6" class="d"/>')
+I('cver','<path d="M12 3.5v17"/><circle cx="12" cy="3.5" r="1.6" class="k"/><circle cx="12" cy="20.5" r="1.6" class="k"/><path d="M7.5 9v6M16.5 9v6" class="d"/>')
+I('dimv','<path d="M5 4h14M5 20h14M12 4v16"/><path d="M9.8 7.5 12 4l2.2 3.5M9.8 16.5 12 20l2.2-3.5"/>')
+I('radius','<circle cx="12" cy="12" r="8"/><path d="M12 12l5.7-5.7"/><circle cx="12" cy="12" r="1.5" class="k"/>')
+I('diameter','<circle cx="12" cy="12" r="8"/><path d="M5.5 17.5 18.5 6.5"/>')
+I('angle','<path d="M4 19h16M4 19 17 7"/><path d="M11 19a7 7 0 0 0-2.5-5.3"/>')
+I('pointon','<path d="M4 18 20 6"/><circle cx="12" cy="12" r="1.7" class="k"/><circle cx="12" cy="12" r="5"/>')
+
 
 # --- FreeCAD pixmap names that use each drawing ---
 NAMES = {
@@ -171,7 +203,35 @@ NAMES = {
     "check": ["Sketcher_LeaveSketch"],
     # tree
     "sketchnode": ["Sketcher_Sketch"],
+    # workbench, structure, help and datum glyphs
+    "body": ["PartDesignWorkbench"], "editsketch_wb": ["SketcherWorkbench"],
+    "part": ["Geofeaturegroup"], "folder": ["folder"], "link": ["Link"], "linkgroup": ["LinkGroup"],
+    "varset": ["VarSet"], "whatsthis": ["WhatsThis"], "mass": ["MassPropertiesIcon"],
+    "axis": ["Std_Axis"], "plane": ["Std_Plane"], "point": ["Std_Point", "PartDesign_Point"],
+    "document": ["Document"], "origin": ["Std_CoordinateSystem", "PartDesign_CoordinateSystem"],
+    "dline": ["PartDesign_Line"],
+    # remaining patterns and features
+    "polar_c": ["PartDesign_CircularPattern"], "pathpattern": ["PartDesign_PathPattern"],
+    "pointpattern": ["PartDesign_PointPattern"], "defeature": ["PartDesign_Defeaturing"],
+    # more sketch tools
+    "external": ["Sketcher_Projection"], "intersect": ["Sketcher_Intersection"],
+    "offset": ["Sketcher_Offset"], "section_s": ["Sketcher_ViewSection"],
+    "spoint": ["Sketcher_CreatePoint"], "square": ["Sketcher_CreateSquare"],
+    "triangle": ["Sketcher_CreateTriangle"], "schamfer": ["Sketcher_CreateChamfer"],
+    "ellipse": ["Sketcher_CreateEllipseByCenter"], "ellipse3": ["Sketcher_CreateEllipse_3points"],
+    # more constraints
+    "chor": ["Constraint_Horizontal"], "cver": ["Constraint_Vertical"],
+    "dimension_h": ["Constraint_HorizontalDistance", "Constraint_Length"],
+    "dimv": ["Constraint_VerticalDistance"], "radius": ["Constraint_Radius", "Constraint_Radiam"],
+    "diameter": ["Constraint_Diameter"], "angle": ["Constraint_InternalAngle"],
+    "block_l": ["Constraint_Lock"], "pointon": ["Constraint_PointOnObject"],
 }
+# drawings that reuse another drawing under a second key
+ALIAS = {"editsketch_wb": "editsketch", "polar_c": "polar", "section_s": "section",
+         "dimension_h": "dimension", "block_l": "block"}
+for _key, _target in ALIAS.items():
+    ICONS[_key] = ICONS[_target]
+ICONS["dline"] = ICONS["line"]
 
 ATTRS = {
     "t": f'fill="{TINT}" fill-opacity="0.22"',
