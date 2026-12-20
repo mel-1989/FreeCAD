@@ -878,3 +878,50 @@ class TestConfigurations(unittest.TestCase):
         PC.activate(cfg, "B")
         self.assertAlmostEqual(self.f["Sk3"].AttachmentOffset.Base.x, -1, delta=1e-12)
         self.assertAlmostEqual(sig(body)[0], VOLUME["B"], delta=1e-6)
+
+    # -- 7b repair R2 -------------------------------------------------------------------------
+    def one_pad(self):
+        body = self.doc.addObject("PartDesign::Body", "Plate")
+        sk = rect(body, "PSk", 40, 30)
+        pad = body.newObject("PartDesign::Pad", "PPad")
+        pad.Profile = sk
+        pad.Length = 10
+        self.doc.recompute()
+        sheet = self.doc.addObject("Spreadsheet::Sheet", "PTable")
+        for addr, text in (("B1", "len"), ("C1", "wid"), ("A2", "S"), ("B2", "40 mm"), ("C2", "30 mm"), ("A3", "Flat"),
+                           ("B3", "40 mm"), ("C3", "30 mm")):
+            sheet.set(addr, text)
+        self.doc.recompute()
+        cfg = PC.makeConfigurations(self.doc, sheet, "PCfg")
+        PC.bind(cfg, sk, "Constraints.c_w", "len")
+        PC.bind(cfg, sk, "Constraints.c_h", "wid")
+        self.doc.recompute()
+        self.sheet, self.cfg = sheet, cfg
+        return cfg, body
+
+    def test_r2_a_body_without_volume_is_refused(self):
+        cfg, body = self.one_pad()
+        PC.setCell(cfg, "Flat", "len", "1e-9")  # another row: only its kind is checked
+        before = self.snapshot()
+        msg = self.refused("the configuration Flat failed", PC.activate, cfg, "Flat")
+        self.assertIn("the body Plate has no volume", msg)
+        self.assertEqual(cfg.Active, "S")
+        self.assertAlmostEqual(body.Shape.Volume, 12000, delta=1e-6)
+        self.assertEqual(self.doc.UndoCount, before[4])
+        msg = self.refused("the configuration S failed", PC.setCell, cfg, "S", "wid", "1e-9")
+        self.assertIn("the body Plate has no volume", msg)
+        self.assertEqual(self.sheet.getContents("C2"), "=30 mm")
+        self.assertAlmostEqual(body.Shape.Volume, 12000, delta=1e-6)
+
+    def test_r2_numbers_that_are_not_finite(self):
+        cfg, body = self.one_pad()
+        for text in ("1e400", "1e400 mm", "-1e400", "nan"):
+            msg = self.refused("is not a finite number", PC.setCell, cfg, "Flat", "len", text)
+            self.assertIn("the cell B3", msg)
+        self.assertEqual(self.sheet.getContents("B3"), "=40 mm")
+        path = os.path.join(self.dir, "inf.csv")
+        open(path, "w", newline="").write("name,len,wid\r\nS,40 mm,30 mm\r\nBig,1e400 mm,30 mm\r\n")
+        before = self.snapshot()
+        msg = self.refused("is not a finite number", PC.importTable, cfg, path)
+        self.assertIn("the cell B3", msg)
+        self.assertEqual(self.snapshot(), before)

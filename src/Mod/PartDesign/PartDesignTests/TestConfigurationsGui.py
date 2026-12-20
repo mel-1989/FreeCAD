@@ -564,3 +564,28 @@ class TestConfigurationsGui(unittest.TestCase):
         self.assertEqual(cfg.Active, "M")
         self.assertAlmostEqual(doc.getObject("Body").Shape.Volume, VOLUME["M"], delta=1e-6)
         self.assertAlmostEqual(PC.activate(cfg, "B")["bodies"]["Body"], VOLUME["B"], delta=1e-6)
+
+    # ---- one manipulator, one order (repair R2)
+    def test_all_fork_commands_have_one_manipulator_and_one_order(self):
+        import PartDesignFeaturesGui as FG
+        import PartDesignLibraryGui as LG
+        import PartDesignMultibodyGui as MG
+
+        for module in (FG, LG, CG):
+            self.assertFalse(hasattr(module, "_manipulator"), module.__name__)
+        self.assertIsNotNone(MG._manipulator)
+        order = [n for m in (MG, FG, LG, CG) for n, _c in m.COMMANDS]
+        self.assertEqual(MG._Manipulator.names, order)
+        FreeCADGui.activateWorkbench("PartDesignWorkbench")
+        pump()
+        texts = [FreeCADGui.Command.get(n).getInfo()["menuText"] for n in order]
+        mw = FreeCADGui.getMainWindow()
+        bars = [t for t in mw.findChildren(QtWidgets.QToolBar) if all(any(a.text() == x for a in t.actions()) for x in texts)]
+        self.assertEqual([t.windowTitle() for t in bars], ["Part Design Modeling Features"])
+        self.assertEqual([a.text() for a in bars[0].actions() if a.text() in texts], texts)
+        found = []
+        for top in mw.menuBar().actions():
+            menu = top.menu()
+            if menu is not None and all(any(a.text() == x for a in menu.actions()) for x in texts):
+                found.append([a.text() for a in menu.actions() if a.text() in texts])
+        self.assertEqual(found, [texts])

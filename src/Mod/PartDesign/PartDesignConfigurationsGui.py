@@ -693,32 +693,10 @@ class _ConfigurationsCommand(MG._Command):
 COMMANDS = (("PartDesign_Configurations", _ConfigurationsCommand),)
 
 
-class _Manipulator:
-    """Appends the command after PartDesign_InsertLibrary in the Modeling Features toolbar and the Part Design menu."""
-
-    toolbar = "Part Design Modeling Features"
-
-    def modifyToolBars(self):
-        return [{"append": name, "toolBar": self.toolbar} for name, _cls in COMMANDS]
-
-    def modifyMenuBar(self):
-        out, anchor = [], "PartDesign_InsertLibrary"
-        for name, _cls in COMMANDS:
-            out.append({"insert": name, "menuItem": anchor, "after": ""})
-            anchor = name
-        return out
-
-
-_manipulator = None
-
-
 def register():
-    global _manipulator
     for name, cls in COMMANDS:
         Gui.addCommand(name, cls())
-    if _manipulator is None:
-        _manipulator = _Manipulator()
-        Gui.addWorkbenchManipulator(_manipulator)
+    MG.place([name for name, _cls in COMMANDS])
 
 
 register()

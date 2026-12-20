@@ -1900,23 +1900,6 @@ COMMANDS = (
     ("PartDesign_SubtractiveBoundary", _BoundaryCutCommand),
 )
 
-
-class _Manipulator:
-    """Appends the commands after PartDesign_InsertIntoNewPart in the Modeling Features toolbar and the Part Design menu."""
-
-    toolbar = "Part Design Modeling Features"
-
-    def modifyToolBars(self):
-        return [{"append": name, "toolBar": self.toolbar} for name, _cls in COMMANDS]
-
-    def modifyMenuBar(self):
-        out, anchor = [], "PartDesign_InsertIntoNewPart"
-        for name, _cls in COMMANDS:
-            out.append({"insert": name, "menuItem": anchor, "after": ""})
-            anchor = name
-        return out
-
-
 class _DocumentWatcher:
     """Closes the open panel when its document is closed under it (checked one turn of the event loop later)."""
 
@@ -1938,19 +1921,16 @@ class _DocumentWatcher:
 
 
 _document_watcher = None
-_manipulator = None
 
 
 def register():
-    global _manipulator, _document_watcher
+    global _document_watcher
     for name, cls in COMMANDS:
         Gui.addCommand(name, cls())
     if _document_watcher is None:
         _document_watcher = _DocumentWatcher()
         FreeCAD.addDocumentObserver(_document_watcher)
-    if _manipulator is None:
-        _manipulator = _Manipulator()
-        Gui.addWorkbenchManipulator(_manipulator)
+    MG.place([name for name, _cls in COMMANDS])
 
 
 register()

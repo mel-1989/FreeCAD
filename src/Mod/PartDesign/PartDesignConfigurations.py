@@ -19,6 +19,7 @@ design-table practice, and from RFC 4180 for the CSV form. No other vendor's for
 
 import csv
 import io
+import math
 import re
 
 import FreeCAD
@@ -39,7 +40,9 @@ MSG_ALREADY = "already driven"
 MSG_USE_SUPPRESSION = "use bindSuppression"
 
 TOL = 1e-9
+NO_VOLUME = 1e-6  # mm^3: a bound body with a solid and no more volume than this is a failed row
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+LEADING_NUMBER = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?(?=\s|$)")
 NUMBER = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 DECIMAL_COMMA = re.compile(r"^([+-]?\d*),(\d+)((?:\s.*)?)$")
 ADDRESS = re.compile(r"^([A-Z]+)(\d+)$")
@@ -181,11 +184,19 @@ def _classify(text):
     if t == "":
         return "empty", None
     if NUMBER.match(t):
-        return "number", float(t)
+        v = float(t)
+        return ("number", v) if math.isfinite(v) else ("nonfinite", None)
+    if re.match(r"^[+-]?(nan|inf(inity)?)(?=\s|$)", t, re.I):
+        return "nonfinite", None
+    lead = LEADING_NUMBER.match(t)
+    if lead and not math.isfinite(float(lead.group(0))):
+        return "nonfinite", None
     try:
         q = FreeCAD.Units.Quantity(t)
     except Exception:
         return "text", None
+    if not math.isfinite(q.Value):
+        return "nonfinite", None
     unit = q.Unit
     if unit == FreeCAD.Units.Length:
         return "length", q.getValueAs("mm").Value
@@ -198,7 +209,7 @@ def _classify(text):
 
 def _describe(kind):
     return {"empty": "is empty", "text": "is text", "other": "has a unit other than mm or deg", "number": "is a plain number",
-            "length": "is a length", "angle": "is an angle"}.get(kind, kind)
+            "length": "is a length", "angle": "is an angle", "nonfinite": "is not a finite number"}.get(kind, kind)
 
 
 def _property_kind(fp, column):
@@ -639,6 +650,12 @@ def _switch_failure(cfg, before, bodies, single):
         count = len(b.Shape.Solids) if b is not None else 0
         if count != 1:
             return "the body %s has %d solids" % (n, count)
+    for b in bodies:
+        try:
+            if b.Shape.Solids and b.Shape.Volume <= NO_VOLUME:
+                return "the body %s has no volume" % b.Name
+        except Exception:
+            pass
     return None
 
 
