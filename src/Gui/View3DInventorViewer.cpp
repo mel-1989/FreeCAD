@@ -2095,6 +2095,9 @@ void View3DInventorViewer::setGradientBackgroundColor(
 // rule are unaffected.
 static void syncSketchEditingFlag()
 {
+    if (!Application::Instance) {
+        return;  // a timer that fired during shutdown
+    }
     bool on = false;
     if (auto* view = qobject_cast<View3DInventor*>(Application::Instance->activeView())) {
         on = view->getViewer() && view->getViewer()->isShowingEditWash();
@@ -2114,8 +2117,12 @@ static void scheduleSketchEditingFlagSync()
     static bool connected = false;
     if (!connected) {
         connected = true;
-        static fastsignals::scoped_connection conn = Application::Instance->signalActivateView.connect(
-            [](const MDIView*) { QTimer::singleShot(0, [] { syncSketchEditingFlag(); }); }
+        // never destroyed: a static scoped_connection would disconnect from a signal that
+        // is gone by the time static destruction runs
+        [[maybe_unused]] static auto* conn = new fastsignals::scoped_connection(
+            Application::Instance->signalActivateView.connect(
+                [](const MDIView*) { QTimer::singleShot(0, [] { syncSketchEditingFlag(); }); }
+            )
         );
     }
     QTimer::singleShot(0, [] { syncSketchEditingFlag(); });
