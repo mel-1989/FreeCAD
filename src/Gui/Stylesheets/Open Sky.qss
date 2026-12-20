@@ -2992,3 +2992,30 @@ QSint--ActionGroup QFrame[class="header"] QToolButton, QSint--ActionGroup QFrame
 SpreadsheetGui--SheetView, TechDrawGui--MDIViewPage, TechDrawGui--MDIViewPage QGraphicsView, QMdiSubWindow > QTextBrowser, QTextBrowser { background-color: @DialogFill; }
 SpreadsheetGui--SheetView QLabel { color: @Ink; }
 SpreadsheetGui--SheetView QTableView { background-color: @FieldFill; gridline-color: @FieldBorder; }
+
+
+/* ---- round two ---- */
+/* tree: visible expand arrows (a ::branch rule removes the native ones), one chip per row */
+QTreeView::branch:has-children:!has-siblings:closed, QTreeView::branch:closed:has-children:has-siblings { image: url(qss:@IconsLocationFolderName/arrow-right-@StylesheetIconsColor.svg); }
+QTreeView::branch:open:has-children:!has-siblings, QTreeView::branch:open:has-children:has-siblings { image: url(qss:@IconsLocationFolderName/arrow-down-@StylesheetIconsColor.svg); }
+QTreeView::item:selected, QTreeView::item:selected:active, QTreeView::item:selected:!active {
+  background-color: @SelectionFill; border: 1.5px solid @SelectionBorder; border-radius: 10px; color: @Ink;
+}
+/* property editor: hairlines, quiet group rows, small pill pair for View / Data */
+Gui--PropertyEditor--PropertyEditor { gridline-color: rgba(70, 83, 108, 14); color: @Ink2; font-weight: 500; qproperty-groupBackground: transparent; qproperty-groupTextColor: @Ink; }
+QTabWidget#propertyTab > QTabBar::tab { background: @ButtonFill; color: @Ink2; border: 1px solid @FieldBorder; border-radius: 12px; padding: 3px 12px; margin: 4px 2px; min-height: 16px; }
+QTabWidget#propertyTab > QTabBar::tab:selected { background: @PrimaryButtonFill; color: @PrimaryButtonText; border-color: @PrimaryButtonFill; }
+/* task panel: one card, sections split by space, no nested boxes */
+QSint--ActionGroup, QSint--ActionGroup QFrame[class="header"], QSint--ActionGroup QFrame[class="content"] { border: none; border-radius: 0px; background: transparent; margin: 0px; }
+QSint--ActionGroup { margin-bottom: 14px; }
+QSint--ActionGroup QFrame[class="header"] { padding: 2px 4px 2px 6px; min-height: 28px; }
+QSint--ActionGroup QFrame[class="header"] QToolButton, QSint--ActionGroup QFrame[class="header"] QLabel { padding-left: 4px; }
+QSint--ActionGroup QFrame[class="content"] { padding: 4px 6px 4px 6px; }
+Gui--TaskView--TaskView QScrollBar:vertical { width: 8px; }
+/* errors: dark orange text keeps 4.5:1; #ff4d00 stays for fills and icons */
+QLabel[error="true"], QLabel#errorLabel { color: @ErrorText; }
+/* horizon zone: tab bar and status zone continue the sky's bottom colour */
+QMdiArea, QMdiArea > QTabBar, QMdiArea > QWidget { background: transparent; }
+QTreeView::branch:selected, QTreeView::branch:selected:active, QTreeView::branch:selected:!active, QTreeView::branch:selected:hover, QTreeView::branch:has-children:selected { background: none; background-color: transparent; border-image: none; }
+QTabBar#mdiAreaTabBar, QMdiArea QTabBar#mdiAreaTabBar { background: transparent; background-color: transparent; border: none; }
+QTabBar#mdiAreaTabBar::tab { margin: 4px 3px; }

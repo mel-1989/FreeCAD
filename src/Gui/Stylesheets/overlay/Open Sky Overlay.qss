@@ -180,7 +180,7 @@ Gui--TreePanel QTreeView, Gui--PropertyEditor--PropertyEditor {
   alternate-background-color: transparent;
   color: @Ink;
 }
-Gui--PropertyEditor--PropertyEditor { qproperty-itemBackground: transparent; qproperty-groupBackground: @HoverFill; qproperty-groupTextColor: @Ink; }
+Gui--PropertyEditor--PropertyEditor { qproperty-itemBackground: transparent; qproperty-groupBackground: transparent; qproperty-groupTextColor: @Ink; gridline-color: rgba(70, 83, 108, 14); color: @Ink2; font-weight: 500; }
 Gui--OverlayTitleBar, Gui--OverlaySplitterHandle { background-color: transparent; }
 Gui--OverlayTabWidget::pane { background-color: transparent; border: none; }
 Gui--OverlayToolButton { border: 1px solid transparent; border-radius: 12px; }
@@ -189,8 +189,10 @@ Gui--OverlayToolButton:checked, Gui--OverlayToolButton::pressed { background-col
 Gui--OverlayTabWidget QHeaderView::section { background: transparent; }
 
 /* content sits inside the card: the dock widgets fill the whole overlay rectangle, so each gets its own inset */
-Gui--TreePanel Gui--TreeWidget { margin: 20px 14px 14px 14px; }
+Gui--TreePanel Gui--TreeWidget { margin: 10px 14px 10px 14px; }
 Gui--TaskView--TaskPanel QScrollArea { margin: 20px 14px 14px 14px; }
 Gui--PropertyView { padding: 20px 14px 10px 14px; }
 Gui--PropertyEditor--PropertyEditor { margin: 20px 14px 0px 14px; border: none; }
 QTabWidget#propertyTab::tab-bar { alignment: center; }
+QTreeView::branch:selected, QTreeView::branch:selected:active, QTreeView::branch:selected:!active { background: none; background-color: transparent; border-image: none; }
+QSint--ActionGroup, QSint--ActionGroup QFrame[class="header"], QSint--ActionGroup QFrame[class="content"] { border: none; border-radius: 0px; background: transparent; }
