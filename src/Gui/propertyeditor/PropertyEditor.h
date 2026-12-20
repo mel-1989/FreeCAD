@@ -69,6 +69,8 @@ class GuiExport PropertyEditor: public QTreeView
     Q_PROPERTY(QBrush groupBackground READ groupBackground WRITE setGroupBackground DESIGNABLE true SCRIPTABLE true)  // clazy:exclude=qproperty-without-notify
     Q_PROPERTY(QColor groupTextColor  READ groupTextColor  WRITE setGroupTextColor  DESIGNABLE true SCRIPTABLE true)  // clazy:exclude=qproperty-without-notify
     Q_PROPERTY(QBrush itemBackground  READ itemBackground  WRITE setItemBackground  DESIGNABLE true SCRIPTABLE true)  // clazy:exclude=qproperty-without-notify
+    Q_PROPERTY(QColor gridColor  READ gridColor  WRITE setGridColor  DESIGNABLE true SCRIPTABLE true)  // clazy:exclude=qproperty-without-notify
+    Q_PROPERTY(QColor nameTextColor  READ nameTextColor  WRITE setNameTextColor  DESIGNABLE true SCRIPTABLE true)  // clazy:exclude=qproperty-without-notify
     // clang-format on
 
 public:
@@ -102,6 +104,11 @@ public:
     void setGroupTextColor(const QColor& c);
     QBrush itemBackground() const;
     void setItemBackground(const QBrush& c);
+    // optional theme colours; an invalid colour (the default) keeps the stock look
+    QColor gridColor() const { return gridColorValue; }
+    void setGridColor(const QColor& c) { gridColorValue = c; }
+    QColor nameTextColor() const { return nameTextColorValue; }
+    void setNameTextColor(const QColor& c) { nameTextColorValue = c; }
 
     bool isBinding() const
     {
@@ -191,6 +198,8 @@ private:
     App::DocumentT transactionDocument;
 
     QColor groupColor;
+    QColor gridColorValue;
+    QColor nameTextColorValue;
     QBrush background;
     QBrush _itemBackground;
 

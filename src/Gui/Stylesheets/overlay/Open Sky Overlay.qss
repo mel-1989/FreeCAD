@@ -196,3 +196,13 @@ Gui--PropertyEditor--PropertyEditor { margin: 20px 14px 0px 14px; border: none; 
 QTabWidget#propertyTab::tab-bar { alignment: center; }
 QTreeView::branch:selected, QTreeView::branch:selected:active, QTreeView::branch:selected:!active { background: none; background-color: transparent; border-image: none; }
 QSint--ActionGroup, QSint--ActionGroup QFrame[class="header"], QSint--ActionGroup QFrame[class="content"] { border: none; border-radius: 0px; background: transparent; }
+
+/* dock title text and grip buttons sit outside the card margin: show them only on hover */
+Gui--OverlaySplitterHandle { color: transparent; }
+Gui--OverlayToolButton:!hover:!checked { image: none; }
+Gui--PropertyEditor--PropertyEditor { qproperty-gridColor: @GridHair; qproperty-nameTextColor: @Ink2; }
+Gui--OverlayTabWidget Gui--OverlaySplitterHandle { color: transparent; font-size: 0px; qproperty-hintColor: transparent; }
+Gui--OverlayTabWidget Gui--OverlaySplitterHandle Gui--OverlayToolButton[objectName^="OBTN"], Gui--OverlayTabWidget Gui--OverlaySplitterHandle Gui--OverlayToolButton { image: none; background: transparent; border: none; }
+Gui--OverlayTitleBar Gui--OverlayToolButton[objectName^="OBTN"]:!hover:!checked { image: none; }
+Gui--OverlayTitleBar, Gui--OverlaySplitterHandle { max-height: 0px; min-height: 0px; }
+Gui--OverlaySizeGrip { max-width: 0px; max-height: 0px; }

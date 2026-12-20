@@ -3019,3 +3019,11 @@ QMdiArea, QMdiArea > QTabBar, QMdiArea > QWidget { background: transparent; }
 QTreeView::branch:selected, QTreeView::branch:selected:active, QTreeView::branch:selected:!active, QTreeView::branch:selected:hover, QTreeView::branch:has-children:selected { background: none; background-color: transparent; border-image: none; }
 QTabBar#mdiAreaTabBar, QMdiArea QTabBar#mdiAreaTabBar { background: transparent; background-color: transparent; border: none; }
 QTabBar#mdiAreaTabBar::tab { margin: 4px 3px; }
+
+/* ---- round three ---- */
+/* while a sketch shows the wash, the window around it is washed too; pills keep a hairline */
+QMainWindow[sketchEditing="true"] { background: @SketchEditBackgroundColor; background-color: @SketchEditBackgroundColor; }
+QMainWindow[sketchEditing="true"] QToolBar, QMainWindow[sketchEditing="true"] QStatusBar { border: 1px solid @FieldBorder; }
+QMainWindow[sketchEditing="true"] QTabBar#mdiAreaTabBar::tab:selected { border: 1px solid @FieldBorder; }
+QTreeView::item { border-radius: 10px; }
+Gui--PropertyEditor--PropertyEditor { qproperty-gridColor: @GridHair; qproperty-nameTextColor: @Ink2; }

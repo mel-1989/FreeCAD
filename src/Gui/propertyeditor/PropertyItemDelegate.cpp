@@ -87,6 +87,9 @@ void PropertyItemDelegate::paint(
         //
         // option.state &= ~QStyle::State_Selected;
     }
+    else if (index.column() == 0 && parent() && parent()->property("nameTextColor").value<QColor>().isValid()) {
+        option.palette.setColor(QPalette::Text, parent()->property("nameTextColor").value<QColor>());
+    }
     else if (index.column() == 1) {
         option.state &= ~QStyle::State_Selected;
         if (property && property->isReadOnly()) {
@@ -166,6 +169,12 @@ void PropertyItemDelegate::paint(
         &opt,
         qobject_cast<QWidget*>(parent())
     ));
+    if (parent()) {
+        QColor themed = parent()->property("gridColor").value<QColor>();
+        if (themed.isValid()) {
+            color = themed;
+        }
+    }
     painter->setPen(QPen(color));
     if (index.column() == 1 || !(property && property->isSeparator())) {
         int right = (option.direction == Qt::LeftToRight) ? option.rect.right() : option.rect.left();

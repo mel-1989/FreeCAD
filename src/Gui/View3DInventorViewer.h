@@ -573,6 +573,13 @@ public:
     );
     /// Shows or removes the sketch edit background; call when the edit state or the theme changes
     void updateEditBackground();
+
+    /// True while this viewer shows the flat sketch wash (a theme asked for it).
+    bool isShowingEditWash() const
+    {
+        return editBackground.active;
+    }
+
     /** @} */
     void setNavigationType(Base::Type);
 

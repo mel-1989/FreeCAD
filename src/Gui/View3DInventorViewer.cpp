@@ -105,6 +105,7 @@
 #include <QScopeGuard>
 #include <QSurfaceFormat>
 #include <QTimer>
+#include <QStyle>
 #include <QVariantAnimation>
 #include <QWheelEvent>
 
@@ -135,6 +136,7 @@
 #include "Inventor/SoFCBoundingBox.h"
 #include "Inventor/SoMouseWheelEvent.h"
 #include "MainWindow.h"
+#include "View3DInventor.h"
 #include "Multisample.h"
 #include "NaviCube.h"
 #include "Navigation/NavigationStyle.h"
@@ -1334,8 +1336,14 @@ void View3DInventorViewer::init()
     updateColors();
 }
 
+static void syncSketchEditingFlag();
+
 View3DInventorViewer::~View3DInventorViewer()
 {
+    if (editBackground.active) {
+        editBackground.active = false;
+        QTimer::singleShot(0, [] { syncSketchEditingFlag(); });
+    }
     rubberbandOverlayRenderer.reset();
 
     // to prevent following OpenGL error message: "Texture is not valid in the current context.
@@ -2079,8 +2087,47 @@ void View3DInventorViewer::setGradientBackgroundColor(
     pcBackGround->setColorGradient(fromColor, toColor, midColor);
 }
 
+// Marks the main window with the dynamic property sketchEditing while the active 3D view shows
+// the sketch wash, so a theme's style sheet can paint the window around it. Themes without such a
+// rule are unaffected.
+static void syncSketchEditingFlag()
+{
+    bool on = false;
+    if (auto* view = qobject_cast<View3DInventor*>(Application::Instance->activeView())) {
+        on = view->getViewer() && view->getViewer()->isShowingEditWash();
+    }
+    if (auto* mw = getMainWindow()) {
+        if (mw->property("sketchEditing").toBool() != on) {
+            mw->setProperty("sketchEditing", on);
+            mw->style()->unpolish(mw);
+            mw->style()->polish(mw);
+            mw->update();
+        }
+    }
+}
+
+static void scheduleSketchEditingFlagSync()
+{
+    static bool connected = false;
+    if (!connected) {
+        connected = true;
+        static fastsignals::scoped_connection conn = Application::Instance->signalActivateView.connect(
+            [](const MDIView*) { QTimer::singleShot(0, [] { syncSketchEditingFlag(); }); }
+        );
+    }
+    QTimer::singleShot(0, [] { syncSketchEditingFlag(); });
+}
+
 void View3DInventorViewer::updateEditBackground()
 {
+    struct Sync
+    {
+        ~Sync()
+        {
+            scheduleSketchEditingFlagSync();
+        }
+    } sync;
+
     std::optional<QColor> wash;
     if (editViewProvider
         && editViewProvider->isDerivedFrom(Base::Type::fromName("SketcherGui::ViewProviderSketch"))) {
