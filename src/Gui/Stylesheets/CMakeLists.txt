@@ -36,19 +36,19 @@ FILE(GLOB Overlay_icons RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
 SOURCE_GROUP("overlay_icons" FILES ${Overlay_icons})
 
 # Theme icon sets and fonts, selected by IconThemeFolderName and ApplicationFontsFolderName
-FILE(GLOB Open_Sky_icons RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+FILE(GLOB Open_Sky_icons RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/icons_open_sky/*.svg")
 
 SOURCE_GROUP("icons_open_sky" FILES ${Open_Sky_icons})
 
-FILE(GLOB Theme_fonts RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+FILE(GLOB Theme_fonts RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*.ttf"
     "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*.otf"
     "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*.txt")
 
 SOURCE_GROUP("fonts" FILES ${Theme_fonts})
 
-FILE(GLOB Theme_images RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+FILE(GLOB Theme_images RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/sky_clouds_*.png")
 
 SOURCE_GROUP("theme_images" FILES ${Theme_images})
