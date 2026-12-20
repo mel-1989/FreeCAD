@@ -1254,3 +1254,10 @@ def setCell(cfg, name, column, text):
     except Exception as e:
         raise ValueError("the configuration %s failed: %s is invalid (%s)" % (name, cfg.Name, e))
     return cfg
+
+
+def importTableStep(cfg, path, delimiter=None):
+    """``importTable`` as one undo step ("Import configuration table"); nothing changes on a refusal."""
+    doc = cfg.Document
+    _check_idle(doc)
+    return _transact(doc, "Import configuration table", lambda: importTable(cfg, path, delimiter))

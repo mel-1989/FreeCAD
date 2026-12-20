@@ -76,6 +76,9 @@ class PartDesignWorkbench(Workbench):
         # library feature commands and insert panel (cad-fork G15 slice 6b)
         import PartDesignLibraryGui  # noqa: F401
 
+        # configurations command and panel (cad-fork G15 slice 7b)
+        import PartDesignConfigurationsGui  # noqa: F401
+
     def GetClassName(self):
         return "PartDesignGui::Workbench"
 
