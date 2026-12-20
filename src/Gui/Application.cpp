@@ -2907,6 +2907,7 @@ void Application::setStyleSheet(const QString& qssFile, bool tiledBackground)
         // the theme may bring or drop a sketch edit background; the viewers pick it up now
         for (QWidget* window : mw->windows()) {
             if (auto* view = qobject_cast<View3DInventor*>(window)) {
+                view->getViewer()->updateBackgroundImage();
                 view->getViewer()->updateEditBackground();
             }
         }

@@ -573,6 +573,8 @@ public:
     );
     /// Shows or removes the sketch edit background; call when the edit state or the theme changes
     void updateEditBackground();
+    /// Picks up the style parameter ViewBackgroundImage (clouds over the gradient)
+    void updateBackgroundImage();
     /** @} */
     void setNavigationType(Base::Type);
 

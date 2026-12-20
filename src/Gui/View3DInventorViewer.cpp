@@ -24,6 +24,8 @@
 #include <FCConfig.h>
 
 #include <algorithm>
+#include <QImage>
+#include <QHash>
 #include <cmath>
 #include <format>
 #include <optional>
@@ -1284,6 +1286,7 @@ void View3DInventorViewer::init()
     setViewing(false);
 
     setBackgroundColor(QColor(25, 25, 25));  // NOLINT
+    updateBackgroundImage();
     setGradientBackground(Background::LinearGradient);
 
     // set some callback functions for user interaction
@@ -2077,6 +2080,33 @@ void View3DInventorViewer::setGradientBackgroundColor(
         return;
     }
     pcBackGround->setColorGradient(fromColor, toColor, midColor);
+}
+
+void View3DInventorViewer::updateBackgroundImage()
+{
+    static QHash<QString, QImage> loaded;
+    QString file;
+    if (auto* manager = Base::provideService<StyleParameters::ParameterManager>()) {
+        if (auto value = manager->resolve("ViewBackgroundImage")) {
+            if (const auto* text = value->tryGet<std::string>()) {
+                file = QString::fromStdString(*text);
+            }
+        }
+    }
+    if (file.isEmpty()) {
+        pcBackGround->clearOverlayImage();
+        return;
+    }
+    auto it = loaded.find(file);
+    if (it == loaded.end()) {
+        it = loaded.insert(file, QImage(QStringLiteral("qss:") + file));
+    }
+    if (it->isNull()) {
+        pcBackGround->clearOverlayImage();
+    }
+    else {
+        pcBackGround->setOverlayImage(*it);
+    }
 }
 
 void View3DInventorViewer::updateEditBackground()
