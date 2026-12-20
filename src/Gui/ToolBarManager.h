@@ -219,6 +219,8 @@ protected:
 
 private:
     void setupParameters();
+    void scheduleThemeDock();
+    void layoutThemeDock();
     void setupStatusBar();
     void setupMenuBar();
     void setupConnection();
@@ -254,6 +256,9 @@ private:
     int _statusBarIconSize = 0;
     int _menuBarIconSize = 0;
     bool blockRestore = false;
+    bool inDockLayout = false;
+    bool dockLayoutPending = false;
+    QString dockSignature;
 };
 
 }  // namespace Gui

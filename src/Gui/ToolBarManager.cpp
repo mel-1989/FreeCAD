@@ -1249,10 +1249,16 @@ void ToolBarManager::onToggleStatusBarWidget(QWidget* widget, bool visible)
 bool ToolBarManager::eventFilter(QObject* source, QEvent* ev)
 {
     bool res = false;
+    if (source == getMainWindow() && ev->type() == QEvent::Resize) {
+        scheduleThemeDock();
+    }
     switch (ev->type()) {
         case QEvent::Show:
         case QEvent::Hide:
             if (auto toolbar = qobject_cast<QToolBar*>(source)) {
+                if (!inDockLayout && !toolbar->property("fcSpacer").toBool()) {
+                    scheduleThemeDock();
+                }
                 auto parent = toolbar->parentWidget();
                 if (parent == menuBarLeftAreaWidget || parent == menuBarRightAreaWidget) {
                     menuBarTimer.start(10);
@@ -1294,9 +1300,6 @@ void ToolBarManager::applyThemeToolbars()
         "BaseApp/MainWindow/ToolbarAreas");
     auto autoPlaced = areas->GetGroup("ThemePlaced");
     auto* mainWindow = getMainWindow();
-    int bottomWidth = 0;
-    const int maxWidth = mainWindow->width();
-    int rows = 0;
 
     for (ToolBar* toolbar : toolBars()) {
         toolbar->setHugContents(hugOn);
@@ -1331,17 +1334,6 @@ void ToolBarManager::applyThemeToolbars()
                 mainWindow->addToolBar(target, toolbar);
                 toolbar->setVisible(!wasHidden);
             }
-            if (target == Qt::BottomToolBarArea && !toolbar->isHidden() && autoPlaced->GetBool(name.c_str(), false)) {
-                // at most two rows: break when the row would run past the window
-                const int width = toolbar->sizeHint().width();
-                mainWindow->removeToolBarBreak(toolbar);
-                if (bottomWidth > 0 && bottomWidth + width > maxWidth && rows < 1) {
-                    mainWindow->insertToolBarBreak(toolbar);
-                    bottomWidth = 0;
-                    ++rows;
-                }
-                bottomWidth += width;
-            }
         }
         else if (placed) {
             if (area == Qt::BottomToolBarArea) {
@@ -1353,6 +1345,151 @@ void ToolBarManager::applyThemeToolbars()
             autoPlaced->RemoveBool(name.c_str());
         }
     }
+
+    if (bottom) {
+        mainWindow->installEventFilter(this);
+        layoutThemeDock();
+    }
+    else {
+        dockSignature.clear();
+        for (auto* spacer : mainWindow->findChildren<QToolBar*>(QStringLiteral("ThemeDockSpacer"),
+                                                                  Qt::FindDirectChildrenOnly)) {
+            spacer->hide();
+        }
+        for (auto* tb : mainWindow->findChildren<QToolBar*>()) {
+            if (tb->property("fcSpacer").toBool()) {
+                tb->hide();
+            }
+        }
+    }
+}
+
+void ToolBarManager::scheduleThemeDock()
+{
+    if (dockLayoutPending || themeToolbarString("WorkbenchToolbarArea") != "bottom") {
+        return;
+    }
+    dockLayoutPending = true;
+    QTimer::singleShot(30, this, [this]() {
+        dockLayoutPending = false;
+        layoutThemeDock();
+    });
+}
+
+// Theme dock: the workbench toolbars the theme placed at the bottom are ordered
+// (helpers, modeling, dress-up, transformation, the rest), wrapped into at most
+// three rows and centred with transparent spacer toolbars at the start of each row.
+void ToolBarManager::layoutThemeDock()
+{
+    if (inDockLayout) {
+        return;
+    }
+    inDockLayout = true;
+    auto* mw = getMainWindow();
+    auto autoPlaced = App::GetApplication().GetUserParameter().GetGroup(
+        "BaseApp/MainWindow/ToolbarAreas/ThemePlaced");
+
+    auto rank = [](const QString& n) {
+        const QString l = n.toLower();
+        if (l.contains(QStringLiteral("helper"))) {
+            return 0;
+        }
+        if (l.contains(QStringLiteral("modeling"))) {
+            return 1;
+        }
+        if (l.contains(QStringLiteral("dress"))) {
+            return 2;
+        }
+        if (l.contains(QStringLiteral("transform"))) {
+            return 3;
+        }
+        return 4;
+    };
+
+    QList<ToolBar*> items;
+    for (ToolBar* tb : toolBars()) {
+        const std::string name = tb->objectName().toStdString();
+        if (name.empty() || tb->isHidden() || mw->toolBarArea(tb) != Qt::BottomToolBarArea
+            || !autoPlaced->GetBool(name.c_str(), false)) {
+            continue;
+        }
+        items.push_back(tb);
+    }
+    std::stable_sort(items.begin(), items.end(), [&](ToolBar* l, ToolBar* r) {
+        return rank(l->objectName()) < rank(r->objectName());
+    });
+
+    const int gap = 8;
+    const int avail = std::max(200, mw->width() - 24);
+    std::vector<std::vector<ToolBar*>> rows(1);
+    std::vector<int> widths(1, 0);
+    QString signature = QString::number(avail);
+    for (ToolBar* tb : items) {
+        const int w = tb->sizeHint().width() + gap;
+        signature += QLatin1Char('|') + tb->objectName() + QLatin1Char(':') + QString::number(w);
+        if (!rows.back().empty() && widths.back() + w > avail && rows.size() < 3) {
+            rows.emplace_back();
+            widths.push_back(0);
+        }
+        rows.back().push_back(tb);
+        widths.back() += w;
+    }
+    if (signature == dockSignature) {
+        inDockLayout = false;
+        return;
+    }
+    dockSignature = signature;
+
+    auto spacer = [&](int i) {
+        const QString name = QStringLiteral("ThemeDockSpacer%1").arg(i);
+        auto* sp = mw->findChild<QToolBar*>(name, Qt::FindDirectChildrenOnly);
+        if (!sp) {
+            sp = new QToolBar(mw);
+            sp->setObjectName(name);
+            sp->setProperty("fcSpacer", true);
+            sp->setMovable(false);
+            sp->setFloatable(false);
+            sp->setAllowedAreas(Qt::BottomToolBarArea);
+            sp->toggleViewAction()->setVisible(false);
+            sp->setIconSize(QSize(1, 1));
+            sp->setFocusPolicy(Qt::NoFocus);
+        }
+        return sp;
+    };
+
+    for (auto* tb : mw->findChildren<QToolBar*>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (tb->property("fcSpacer").toBool()) {
+            mw->removeToolBar(tb);
+            tb->hide();
+        }
+    }
+    for (ToolBar* tb : items) {
+        mw->removeToolBarBreak(tb);
+        mw->removeToolBar(tb);
+    }
+    int spacerIndex = 0;
+    // the bottom area stacks its first row lowest, so add the rows last to first
+    for (size_t k = 0; k < rows.size(); ++k) {
+        const size_t r = rows.size() - 1 - k;
+        if (rows[r].empty()) {
+            continue;
+        }
+        if (k > 0) {
+            mw->addToolBarBreak(Qt::BottomToolBarArea);
+        }
+        const int pad = (avail - widths[r]) / 2;
+        if (pad > 12) {
+            QToolBar* sp = spacer(spacerIndex++);
+            sp->setFixedWidth(pad);
+            mw->addToolBar(Qt::BottomToolBarArea, sp);
+            sp->show();
+        }
+        for (ToolBar* tb : rows[r]) {
+            mw->addToolBar(Qt::BottomToolBarArea, tb);
+            tb->show();
+        }
+    }
+    inDockLayout = false;
 }
 
 void ToolBarManager::retranslate() const
