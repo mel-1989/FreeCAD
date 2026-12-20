@@ -61,6 +61,12 @@ public:
     QString externalThemePath;
     bool externalThemeEnabled {false};
     bool preferExternal {true};
+
+    // Theme icon set: a folder below the style sheet search path ("qss:") and the two colours
+    // that replace the ink and tint colours the icons are drawn with. Empty when the active
+    // theme does not define one.
+    QString themeIconFolder;
+    ColorMap themeIconColors;
 };
 }  // namespace Gui
 
@@ -250,6 +256,58 @@ void BitmapFactoryInst::clearCache()
     d->svgCache.clear();
 }
 
+void BitmapFactoryInst::setThemeIcons(const QString& folder, const QColor& ink, const QColor& tint)
+{
+    ColorMap colors;
+    if (!folder.isEmpty()) {
+        // the colours the theme icon files are drawn with, see Stylesheets/icons_open_sky
+        colors[0x14213d] = static_cast<unsigned long>(ink.rgb() & 0xffffff);
+        colors[0x3340e8] = static_cast<unsigned long>(tint.rgb() & 0xffffff);
+    }
+    if (folder == d->themeIconFolder && colors == d->themeIconColors) {
+        return;
+    }
+    d->themeIconFolder = folder;
+    d->themeIconColors = colors;
+    clearCache();
+}
+
+bool BitmapFactoryInst::hasThemeIcons() const
+{
+    return !d->themeIconFolder.isEmpty();
+}
+
+QString BitmapFactoryInst::findInThemeIcons(const QString& name) const
+{
+    if (d->themeIconFolder.isEmpty() || name.isEmpty() || name.contains(QLatin1Char(':'))
+        || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))) {
+        return {};
+    }
+    QString base = name;
+    if (base.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
+        base.chop(4);
+    }
+    if (base.contains(QLatin1Char('.'))) {
+        return {};
+    }
+    const QFileInfo fi(QStringLiteral("qss:%1/%2.svg").arg(d->themeIconFolder, base));
+    return fi.exists() ? fi.filePath() : QString();
+}
+
+bool BitmapFactoryInst::loadThemePixmap(const QString& name, QPixmap& icon) const
+{
+    const QString path = findInThemeIcons(name);
+    if (path.isEmpty()) {
+        return false;
+    }
+    QFile file(path);
+    if (!file.open(QFile::ReadOnly | QFile::Text)) {
+        return false;
+    }
+    icon = pixmapFromSvg(file.readAll(), QSize(64, 64), d->themeIconColors);
+    return !icon.isNull();
+}
+
 void BitmapFactoryInst::reloadExternalThemeSettings()
 {
     configureExternalTheme();
@@ -396,6 +454,11 @@ QPixmap BitmapFactoryInst::findPixmapNoFallback(const char* name) const
         }
     }
 
+    // the active theme's own icon set comes before the stock icons
+    if (icon.isNull()) {
+        loadThemePixmap(fn, icon);
+    }
+
     if (icon.isNull()) {
         QList<QByteArray> formats = QImageReader::supportedImageFormats();
         formats.prepend("SVG");
@@ -467,6 +530,11 @@ QPixmap BitmapFactoryInst::pixmap(const char* name) const
     }
 
     // try to find it in the 'icons' search paths
+    // the active theme's own icon set comes before the stock icons
+    if (icon.isNull()) {
+        loadThemePixmap(fn, icon);
+    }
+
     if (icon.isNull()) {
         QList<QByteArray> formats = QImageReader::supportedImageFormats();
         formats.prepend("SVG");  // check first for SVG to use special import mechanism
@@ -531,6 +599,7 @@ QPixmap BitmapFactoryInst::pixmapFromSvg(
             + QString::number(size.height()) + QLatin1Char('|') + QString::number(dpr)
             + QLatin1Char('|') + QString::number(d->externalThemeEnabled)
             + QString::number(d->preferExternal) + QLatin1Char('|') + d->externalThemePath
+            + QLatin1Char('|') + d->themeIconFolder
             + QLatin1Char('|') + QIcon::themeName() + QLatin1Char('|')
             + QDir::searchPaths(QStringLiteral("icons")).join(QLatin1Char(';'));
         for (const auto& colorToColor : colorMapping) {
@@ -550,6 +619,12 @@ QPixmap BitmapFactoryInst::pixmapFromSvg(
 
     if (iconPath.isEmpty() && d->externalThemeEnabled && d->preferExternal) {
         iconPath = findInExternalTheme(fn);
+    }
+
+    bool themed = false;
+    if (iconPath.isEmpty()) {
+        iconPath = findInThemeIcons(fn);
+        themed = !iconPath.isEmpty();
     }
 
     // try to find it in the 'icons' search paths
@@ -576,7 +651,14 @@ QPixmap BitmapFactoryInst::pixmapFromSvg(
         QFile file(iconPath);
         if (file.open(QFile::ReadOnly | QFile::Text)) {
             QByteArray content = file.readAll();
-            icon = pixmapFromSvg(content, size * dpr, colorMapping);
+            if (themed) {
+                ColorMap mapping = d->themeIconColors;
+                mapping.insert(colorMapping.begin(), colorMapping.end());
+                icon = pixmapFromSvg(content, size * dpr, mapping);
+            }
+            else {
+                icon = pixmapFromSvg(content, size * dpr, colorMapping);
+            }
         }
     }
 
