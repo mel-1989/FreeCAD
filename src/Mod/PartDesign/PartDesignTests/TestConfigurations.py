@@ -822,3 +822,59 @@ class TestConfigurations(unittest.TestCase):
         path = os.path.join(self.dir, "x.csv")
         open(path, "w", newline="").write(text)
         return path
+
+    # -- 7b repair R1: App::PropertyLength clamps at zero ----------------------------------------
+    def offset_column(self):
+        cfg, body = self.built()
+        PC.addDimension(cfg, self.f["Sk3"], "AttachmentOffset.Base.x", "offx")
+        self.doc.clearUndos()
+        return cfg, body
+
+    def test_r1_set_cell_negative_retypes_the_column(self):
+        cfg, body = self.offset_column()
+        self.assertEqual(cfg.getTypeIdOfProperty("offx"), "App::PropertyLength")
+        PC.setCell(cfg, "M", "offx", "-2.25")
+        self.assertEqual(self.doc.UndoCount, 1)
+        self.assertEqual(cfg.getTypeIdOfProperty("offx"), "App::PropertyDistance")
+        out = PC.activate(cfg, "M")
+        self.assertAlmostEqual(cfg.offx.Value, -2.25, delta=1e-12)
+        self.assertAlmostEqual(self.f["Sk3"].AttachmentOffset.Base.x, -2.25, delta=1e-12)
+        self.assertAlmostEqual(out["bodies"]["Body"], VOLUME["M"], delta=1e-6)
+        self.assertIn(("AttachmentOffset.Base.x", "Configurations.offx"), PC._expressions(self.f["Sk3"]))
+        PC.activate(cfg, "S")
+        PC.setCell(cfg, "M", "offx", "0")
+        self.assertEqual(cfg.getTypeIdOfProperty("offx"), "App::PropertyLength")
+        self.doc.undo()
+        self.doc.recompute()
+        self.assertEqual(cfg.getTypeIdOfProperty("offx"), "App::PropertyDistance")
+        self.assertEqual(self.sheet.getContents("K3"), "=-2.25 mm")
+        # on the active row
+        PC.setCell(cfg, "S", "offx", "-1")
+        self.assertAlmostEqual(self.f["Sk3"].AttachmentOffset.Base.x, -1, delta=1e-12)
+
+    def test_r1_import_negative_length(self):
+        cfg, body = self.offset_column()
+        path = os.path.join(self.dir, "neg.csv")
+        PC.exportTable(cfg, path)
+        text = open(path, newline="").read().replace("0 mm\r\n", "-2.25 mm\r\n", 1)
+        open(path, "w", newline="").write(text)
+        PC.importTable(cfg, path)
+        self.assertEqual(cfg.getTypeIdOfProperty("offx"), "App::PropertyDistance")
+        PC.activate(cfg, "M")
+        PC.activate(cfg, "S")
+        self.assertAlmostEqual(self.f["Sk3"].AttachmentOffset.Base.x, -2.25, delta=1e-12)
+
+    def test_r1_hand_edit_is_refused_until_reload(self):
+        cfg, body = self.offset_column()
+        self.sheet.set("K4", "=-1 mm")
+        self.doc.recompute()
+        before = self.snapshot()
+        msg = self.refused("the cell K4 is negative; reload the table", PC.activate, cfg, "B")
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(any("the cell K4 is negative" in p for p in PC.checkConfigurations(cfg)["rows"]["B"]))
+        PC.activate(cfg, "M")  # rows without a negative cell still switch
+        PC.reloadTable(cfg)
+        self.assertEqual(cfg.getTypeIdOfProperty("offx"), "App::PropertyDistance")
+        PC.activate(cfg, "B")
+        self.assertAlmostEqual(self.f["Sk3"].AttachmentOffset.Base.x, -1, delta=1e-12)
+        self.assertAlmostEqual(sig(body)[0], VOLUME["B"], delta=1e-6)

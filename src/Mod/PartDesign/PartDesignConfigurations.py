@@ -75,7 +75,7 @@ class ConfigurationTable:
         row = names.index(active) + 2
         for i, column in enumerate(list(fp.Columns)):
             kind = _property_kind(fp, column)
-            value = _cell_value(grid, _address(i + 2, row), kind)
+            value = _cell_value(grid, _address(i + 2, row), kind, _clamps(fp, column))
             setattr(fp, column, value)
 
     def onChanged(self, fp, prop):
@@ -207,14 +207,23 @@ def _property_kind(fp, column):
     except Exception:
         raise ValueError("the manager has no property %s (reload the table)" % column)
     kinds = {"App::PropertyFloat": "number", "App::PropertyLength": "length", "App::PropertyAngle": "angle",
-             "App::PropertyBool": "bool"}
+             "App::PropertyBool": "bool", "App::PropertyDistance": "length"}
     if tid not in kinds:
         raise ValueError("the manager property %s has an unexpected type" % column)
     return kinds[tid]
 
 
-def _cell_value(grid, addr, kind):
-    """The value of a cell for a column of ``kind``, or ValueError naming the cell."""
+def _clamps(fp, column):
+    """True when the manager property of ``column`` is an App::PropertyLength, which clamps negative values to zero."""
+    try:
+        return fp.getTypeIdOfProperty(column) == "App::PropertyLength"
+    except Exception:
+        return False
+
+
+def _cell_value(grid, addr, kind, clamped=False):
+    """The value of a cell for a column of ``kind``, or ValueError naming the cell. ``clamped``: the column's property
+    would clamp a negative length to zero, so a negative cell is refused instead of applied wrongly."""
     k, v = _classify(grid.get(addr, ""))
     if kind == "bool":
         if k == "number" and v in (0.0, 1.0):
@@ -223,6 +232,8 @@ def _cell_value(grid, addr, kind):
     if k != kind:
         raise ValueError("the cell %s %s, but its column holds %s" % (addr, _describe(k), {"number": "plain numbers",
                          "length": "lengths", "angle": "angles"}[kind]))
+    if clamped and kind == "length" and v < 0:
+        raise ValueError("the cell %s is negative; reload the table" % addr)
     return v
 
 
@@ -333,6 +344,14 @@ _TYPES = {"number": "App::PropertyFloat", "length": "App::PropertyLength", "angl
           "bool": "App::PropertyBool"}
 
 
+def _column_type(kind, values):
+    """The property type of a column. App::PropertyLength clamps at zero, so a length column that holds a negative
+    cell is an App::PropertyDistance (also a length), which does not."""
+    if kind == "length" and any(v < 0 for v in values):
+        return "App::PropertyDistance"
+    return _TYPES[kind]
+
+
 def _apply_model(cfg, model):
     """Make the manager's columns and names those of ``model``; the active name stays when it still exists."""
     old_columns = list(cfg.Columns)
@@ -341,11 +360,12 @@ def _apply_model(cfg, model):
     for name in old_columns:
         if name not in keep and name in cfg.PropertiesList:
             cfg.removeProperty(name)
-    for name, kind, _v in model.columns:
-        if name in cfg.PropertiesList and cfg.getTypeIdOfProperty(name) != _TYPES[kind]:
+    for name, kind, values in model.columns:
+        want = _column_type(kind, values)
+        if name in cfg.PropertiesList and cfg.getTypeIdOfProperty(name) != want:
             cfg.removeProperty(name)
         if name not in cfg.PropertiesList:
-            cfg.addProperty(_TYPES[kind], name, GROUP, "Configuration column")
+            cfg.addProperty(want, name, GROUP, "Configuration column")
     cfg.Names = list(model.names)
     cfg.Columns = [name for name, _k, _v in model.columns]
     cfg.Active = list(model.names)
@@ -456,7 +476,7 @@ def _dependent_problems(doc, guarded, accepted):
     return problems
 
 
-def _row_problems(cfg, grid, row_name):
+def _row_problems(cfg, grid, row_name, retyping=()):
     names = _row_names(grid)
     if row_name not in names:
         return ["the table has no configuration %s" % row_name]
@@ -465,7 +485,8 @@ def _row_problems(cfg, grid, row_name):
     values = {}
     for i, column in enumerate(list(cfg.Columns)):
         try:
-            values[column] = _cell_value(grid, _address(i + 2, row), _property_kind(cfg, column))
+            values[column] = _cell_value(grid, _address(i + 2, row), _property_kind(cfg, column),
+                                         _clamps(cfg, column) and column not in retyping)
         except ValueError as e:
             problems.append(str(e))
     bound = _suppression_bindings(cfg)
@@ -1223,23 +1244,39 @@ def setCell(cfg, name, column, text):
     else:
         trial[addr] = new_text
     try:
-        _cell_value(trial, addr, kind)
+        _cell_value(trial, addr, kind)  # the kind only: a negative length retypes the column below
     except ValueError as e:
         raise ValueError(("the configuration %s failed: %s" % (name, e)) if active else str(e))
     if active:
         _check_idle(doc)
-        problems = _row_problems(cfg, trial, name)
+        problems = _row_problems(cfg, trial, name, retyping=(column,))
         if problems:
             raise ValueError("the configuration %s failed: %s" % (name, "; ".join(problems)))
         before = {o.Name for o in doc.Objects if "Invalid" in o.State}
         bodies = _bound_bodies(cfg)
         single = {n for n, b in bodies.items() if len(b.Shape.Solids) == 1}
 
+    want = None
+    if kind == "length":
+        col = list(cfg.Columns).index(column) + 2
+        values = []
+        for r in range(2, len(names) + 2):
+            try:
+                values.append(_cell_value(trial, _address(col, r), "length"))
+            except ValueError:
+                pass
+        want = _column_type("length", values)
+        if cfg.getTypeIdOfProperty(column) == want:
+            want = None
+
     def work():
         if new_text == "":
             sheet.clear(addr)
         else:
             sheet.set(addr, new_text)
+        if want is not None:
+            cfg.removeProperty(column)
+            cfg.addProperty(want, column, GROUP, "Configuration column")
         cfg.touch()
         doc.recompute()
         if active:
