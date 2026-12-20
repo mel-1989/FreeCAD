@@ -77,6 +77,7 @@
 #include "BitmapFactory.h"
 #include "Action.h"
 #include "Command.h"
+#include "ToolBarManager.h"
 #include "CommandActionPy.h"
 #include "CommandPy.h"
 #include "Control.h"
@@ -2898,6 +2899,9 @@ void Application::setStyleSheet(const QString& qssFile, bool tiledBackground)
     applyThemeResources(*this);
     if (!d->startingUp && (hadThemeIcons || BitmapFactory().hasThemeIcons())) {
         refreshCommandIcons(*this);
+    }
+    if (!d->startingUp) {
+        ToolBarManager::getInstance()->applyThemeToolbars();
     }
     if (!d->startingUp) {
         // the theme may bring or drop a sketch edit background; the viewers pick it up now
