@@ -1,16 +1,20 @@
 
 SET(Stylesheets_Files
     "FreeCAD.qss"
+    "Open Sky.qss"
     "defaults.qss"
 )
 
 SET(Parameters_Files
     "parameters/FreeCAD Dark.yaml"
     "parameters/FreeCAD Light.yaml"
+    "parameters/Open Sky.yaml"
+    "parameters/Open Sky Dusk.yaml"
 )
 
 SET(Overlay_Stylesheets_Files
     "overlay/Freecad Overlay.qss"
+    "overlay/Open Sky Overlay.qss"
 )
 
 # Find all the image files

@@ -35,5 +35,25 @@
       <tag>background</tag>
       <tag>dark</tag>
     </preferencepack>
+    <preferencepack>
+      <name>Open Sky</name>
+      <type>Theme</type>
+      <description>A painted midday sky behind the 3D view, with glass toolbars and cards over it.</description>
+      <version>1.0.0</version>
+      <tag>background</tag>
+      <tag>light</tag>
+      <tag>glass</tag>
+      <tag>restores-previous</tag>
+    </preferencepack>
+    <preferencepack>
+      <name>Open Sky Dusk</name>
+      <type>Theme</type>
+      <description>Open Sky at dusk: indigo, violet and ember behind the 3D view.</description>
+      <version>1.0.0</version>
+      <tag>background</tag>
+      <tag>dark</tag>
+      <tag>glass</tag>
+      <tag>restores-previous</tag>
+    </preferencepack>
   </content>
 </package>
