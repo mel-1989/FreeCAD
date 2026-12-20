@@ -2967,6 +2967,8 @@ QTreeView::item:selected, QTreeView::item:selected:active {
 QListView::item:selected, QListView::item:selected:active {
   background-color: @SelectionFill; border: 1.5px solid @SelectionBorder; color: @Ink;
 }
+QTreeView, QListView, QTableView, QColumnView { show-decoration-selected: 0; }
+Gui--PropertyEditor--PropertyEditor { gridline-color: rgba(70, 83, 108, 40); }
 QTreeView::branch, QTreeView::branch:selected, QTreeView::branch:hover { background: transparent; }
 Gui--PropertyEditor--PropertyEditor { qproperty-groupBackground: @HoverFill; qproperty-groupTextColor: @Ink; qproperty-itemBackground: transparent; }
 
@@ -2985,3 +2987,8 @@ QSint--ActionGroup QFrame[class="header"] { border-radius: 12px; font-family: "I
 QSint--ActionGroup QFrame[class="header"] QToolButton, QSint--ActionGroup QFrame[class="header"] QLabel {
   font-family: "Instrument Serif"; font-size: 20px; font-style: italic; font-weight: 400;
 }
+
+/* Document views other than the 3D view sit on a solid fill, never on bare sky */
+SpreadsheetGui--SheetView, TechDrawGui--MDIViewPage, TechDrawGui--MDIViewPage QGraphicsView, QMdiSubWindow > QTextBrowser, QTextBrowser { background-color: @DialogFill; }
+SpreadsheetGui--SheetView QLabel { color: @Ink; }
+SpreadsheetGui--SheetView QTableView { background-color: @FieldFill; gridline-color: @FieldBorder; }
