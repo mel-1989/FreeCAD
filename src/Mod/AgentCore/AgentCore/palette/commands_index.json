@@ -536,6 +536,7 @@
 {"menu": "Additive Primitive", "name": "PartDesign_CompPrimitiveAdditive", "tip": "Creates an additive primitive", "wb": "PartDesignWorkbench"},
 {"menu": "Subtractive Primitive", "name": "PartDesign_CompPrimitiveSubtractive", "tip": "Creates a subtractive primitive", "wb": "PartDesignWorkbench"},
 {"menu": "Create Datum", "name": "PartDesign_CompSketches", "tip": "Creates a datum object or local coordinate system", "wb": "PartDesignWorkbench"},
+{"menu": "Configurations...", "name": "PartDesign_Configurations", "tip": "Drive the dimensions and suppressed features of a body from a table of named configurations, and switch, edit, import and export them", "wb": "PartDesignWorkbench"},
 {"menu": "Local Coordinate System", "name": "PartDesign_CoordinateSystem", "tip": "Creates a new local coordinate system", "wb": "PartDesignWorkbench"},
 {"menu": "Defeaturing", "name": "PartDesign_Defeaturing", "tip": "Removes selected faces from a solid", "wb": "PartDesignWorkbench"},
 {"menu": "Dome", "name": "PartDesign_Dome", "tip": "Raise a spherical or elliptical dome on a circular planar face, or press it in as a dent with Reverse", "wb": "PartDesignWorkbench"},
