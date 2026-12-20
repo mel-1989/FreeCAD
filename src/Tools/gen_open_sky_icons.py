@@ -148,6 +148,63 @@ I('diameter','<circle cx="12" cy="12" r="8"/><path d="M5.5 17.5 18.5 6.5"/>')
 I('angle','<path d="M4 19h16M4 19 17 7"/><path d="M11 19a7 7 0 0 0-2.5-5.3"/>')
 I('pointon','<path d="M4 18 20 6"/><circle cx="12" cy="12" r="1.7" class="k"/><circle cx="12" cy="12" r="5"/>')
 
+# --- more glyphs: gears, multibody, twist, draw styles, sketch element list ---
+HEXO='M12 4 20 8.5v7L12 20l-8-4.5v-7z'
+I('gear','<circle cx="12" cy="12" r="3" class="t"/><path d="M12 3.5l1.6 2.6 3-.9.4 3.1 3 .9-1.4 2.8 1.4 2.8-3 .9-.4 3.1-3-.9-1.6 2.6-1.6-2.6-3 .9-.4-3.1-3-.9L5 12 3.6 9.2l3-.9.4-3.1 3 .9z"/>')
+I('sprocket','<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.4" class="t"/><circle cx="12" cy="3.8" r="1.4" class="k"/><circle cx="19.1" cy="7.9" r="1.4" class="k"/><circle cx="19.1" cy="16.1" r="1.4" class="k"/><circle cx="12" cy="20.2" r="1.4" class="k"/><circle cx="4.9" cy="16.1" r="1.4" class="k"/><circle cx="4.9" cy="7.9" r="1.4" class="k"/>')
+I('bodiesfolder','<path d="M3.5 6.5h6l2 2.5h9v9.5h-17z"/><path d="M12 10.5l3.5 2v4L12 18.5l-3.5-2v-4z" class="t"/>')
+I('intonewpart','<path d="M12 10l7 3.5v5L12 22l-7-3.5v-5z" class="t"/><path d="M12 2.5v8M9 7.5l3 3 3-3"/>')
+I('mbsplit','<path d="M12 3.5 19.5 7.7V11H4.5V7.7z" class="t"/><path d="M4.5 13.5H19.5v2.8L12 20.5l-7.5-4.2z"/><path d="M3 12.2h18" class="d"/>')
+I('piece2body','<path d="M3.5 10l4-2 4 2v4.5l-4 2-4-2z" class="t"/><path d="M12.5 12.3h3M14.3 10.6l1.7 1.7-1.7 1.7"/><path d="M17.5 8l3 1.7v4.6l-3 1.7-3-1.7V9.7z" class="d"/>')
+TWIST='<path d="M7 3.5c0 5 10 5 10 8.5s-10 3.5-10 8.5"/><path d="M17 3.5c0 5-10 5-10 8.5s10 3.5 10 8.5"%s/>'
+I('twist',TWIST%' class="t"')
+I('s_twist','<g class="d">'+TWIST%''+'</g>')
+I('s_boundary','<path d="M3.5 8C8 5.5 16 5.5 20.5 8v9C16 14.5 8 14.5 3.5 17z" class="d"/><circle cx="3.5" cy="8" r="1.3" class="k"/><circle cx="20.5" cy="8" r="1.3" class="k"/><circle cx="3.5" cy="17" r="1.3" class="k"/><circle cx="20.5" cy="17" r="1.3" class="k"/>')
+I('shaft','<path d="M3.5 9.5h4v-3h9v3h4v5h-4v3h-9v-3h-4z" class="t"/>')
+I('ds_asis','<path d="'+HEXO+'"/><path d="M12 4 20 8.5 12 13 4 8.5z" class="t"/>')
+I('ds_flat','<path d="'+HEXO+'" class="t"/><path d="M12 13v7M4 8.5 12 13l8-4.5"/>')
+I('ds_shaded','<path d="'+HEXO+'" class="t" stroke="none"/>')
+I('ds_wire','<path d="'+HEXO+'"/><path d="M12 13v7M4 8.5 12 13l8-4.5"/><path d="M12 4v9" />')
+I('ds_nosh','<path d="'+HEXO+'"/><path d="M12 13v7M4 8.5 12 13l8-4.5"/>')
+I('ds_points','<circle cx="12" cy="4" r="1.5" class="k"/><circle cx="20" cy="8.5" r="1.5" class="k"/><circle cx="20" cy="15.5" r="1.5" class="k"/><circle cx="12" cy="20" r="1.5" class="k"/><circle cx="4" cy="15.5" r="1.5" class="k"/><circle cx="4" cy="8.5" r="1.5" class="k"/><circle cx="12" cy="13" r="1.5" class="k"/>')
+I('align','<path d="M3.5 17 9 14l9 4.6-5.5 3z" class="t"/><path d="M12 3.5v9M8.8 9.5l3.2 3.2 3.2-3.2"/>')
+I('constr','<path d="M4.5 19.5 19.5 4.5" class="d"/><circle cx="4.5" cy="19.5" r="1.7" class="k"/><circle cx="19.5" cy="4.5" r="1.7" class="k"/>')
+I('toggleactive','<path d="M5 12.5l4.5 4.5L19 7"/><rect x="3.5" y="3.5" width="17" height="17" rx="3.5" class="d"/>')
+# sketch element list: the curve in dashes, the picked part solid or marked with a dot
+CURVES={
+ 'Line':('<path d="M5 19 19 5"%s/>',{'start':(5,19),'end':(19,5),'mid':(12,12)}),
+ 'Arc':('<path d="M5 18a11 11 0 0 1 14-12"%s/>',{'start':(5,18),'end':(19,6),'mid':(10,9.5)}),
+ 'Circle':('<circle cx="12" cy="12" r="7.5"%s/>',{'mid':(12,12),'start':(19.5,12),'end':(19.5,12)}),
+ 'BSpline':('<path d="M4 17c3-12 6 2 9-5s5-4 7-6"%s/>',{'start':(4,17),'end':(20,6),'mid':(12,11)}),
+ 'Ellipse':('<ellipse cx="12" cy="12" rx="9" ry="5.5"%s/>',{'mid':(12,12),'f1':(7,12),'f2':(17,12),'start':(21,12),'end':(21,12)}),
+ 'Elliptical_Arc':('<path d="M4 17a9 6 0 0 1 16-8"%s/>',{'start':(4,17),'end':(20,9),'mid':(12,12.5)}),
+ 'Hyperbolic_Arc':('<path d="M5 4c1 9 5 13 14 15"%s/>',{'start':(5,4),'end':(19,19),'mid':(8,16)}),
+ 'Point':('<path d="M12 12h0"%s/>',{'start':(12,12),'mid':(12,12)}),
+ 'Text':('<path d="M6 6.5h12M12 6.5V19"%s/>',{'start':(6,6.5),'end':(18,6.5),'mid':(12,12)}),
+ 'Parabolic_Arc':('<path d="M5 5c1 14 13 14 14 0"%s/>',{'start':(5,5),'end':(19,5),'mid':(12,17)}),
+}
+ELEMENTS={}
+def element(name):
+    n=name[len('Sketcher_Element_'):]
+    fam=None
+    for k in sorted(CURVES,key=len,reverse=True):
+        if n.startswith(k): fam=k; break
+    if fam is None: return None
+    path,pts=CURVES[fam]
+    rest=n[len(fam):].lower()
+    if 'edge' in rest or rest=='_all' or rest in ('',):
+        return path%''
+    if 'axis' in rest:
+        ax='<path d="M3 12h18"/>' if 'major' in rest else '<path d="M12 6.5v11"/>'
+        return path%' class="d"'+ax
+    key='mid'
+    if 'start' in rest: key='start'
+    elif 'end' in rest: key='end'
+    elif 'focus1' in rest: key='f1'
+    elif 'focus2' in rest: key='f2'
+    x,y=pts.get(key,(12,12))
+    return path%' class="d"'+'<circle cx="%s" cy="%s" r="2.3" class="k"/>'%(x,y)
+
 
 # --- FreeCAD pixmap names that use each drawing ---
 NAMES = {
@@ -156,7 +213,7 @@ NAMES = {
     "undo": ["edit-undo"], "redo": ["edit-redo"], "recompute": ["view-refresh"],
     # view toolbar
     "fitall": ["zoom-all"], "fitsel": ["zoom-selection"], "iso": ["view-axonometric"],
-    "front": ["view-front"], "drawstyle": ["DrawStyleAsIs"], "section": ["Std_ToggleClipPlane"],
+    "front": ["view-front"], "drawstyle": ["DrawStyleHiddenLine"], "section": ["Std_ToggleClipPlane"],
     "measure": ["umf-measurement"],
     # Part Design: helpers
     "newbody": ["PartDesign_Body"], "newsketch": ["Sketcher_NewSketch"],
@@ -225,13 +282,26 @@ NAMES = {
     "dimv": ["Constraint_VerticalDistance"], "radius": ["Constraint_Radius", "Constraint_Radiam"],
     "diameter": ["Constraint_Diameter"], "angle": ["Constraint_InternalAngle"],
     "block_l": ["Constraint_Lock"], "pointon": ["Constraint_PointOnObject"],
+    # gears, multibody, twist, draw styles, view and toggles
+    "gear": ["PartDesign_InvoluteGear"], "sprocket": ["PartDesign_Sprocket"],
+    "bodiesfolder": ["PartDesign_BodiesFolder"], "intonewpart": ["PartDesign_InsertIntoNewPart"],
+    "mbsplit": ["PartDesign_MultibodySplit"], "piece2body": ["PartDesign_PieceToBody"],
+    "twist": ["PartDesign_TwistSweep"], "s_twist": ["PartDesign_SubtractiveTwistSweep"],
+    "s_boundary": ["PartDesign_SubtractiveBoundary"], "shaft": ["PartDesign_WizardShaft"],
+    "ds_asis": ["DrawStyleAsIs"], "ds_flat": ["DrawStyleFlatLines"], "ds_shaded": ["DrawStyleShaded"],
+    "ds_wire": ["DrawStyleWireFrame"], "ds_nosh": ["DrawStyleNoShading"],
+    "ds_points": ["DrawStylePoints"], "align": ["align-to-selection"],
+    "constr": ["Sketcher_ToggleConstruction"], "toggleactive": ["Sketcher_ToggleActiveConstraint"],
 }
+
 # drawings that reuse another drawing under a second key
 ALIAS = {"editsketch_wb": "editsketch", "polar_c": "polar", "section_s": "section",
          "dimension_h": "dimension", "block_l": "block"}
 for _key, _target in ALIAS.items():
     ICONS[_key] = ICONS[_target]
 ICONS["dline"] = ICONS["line"]
+
+ELEMENT_NAMES = ["Sketcher_Element_" + n for n in ['Arc_Edge', 'Arc_EndPoint', 'Arc_MidPoint', 'Arc_StartingPoint', 'BSpline_Edge', 'BSpline_EndPoint', 'BSpline_StartPoint', 'Circle_Edge', 'Circle_MidPoint', 'Ellipse_All', 'Ellipse_CentrePoint', 'Ellipse_Edge_1', 'Ellipse_Edge_2', 'Ellipse_Focus1', 'Ellipse_Focus2', 'Ellipse_MajorAxis', 'Ellipse_MinorAxis', 'Elliptical_Arc_Centre_Point', 'Elliptical_Arc_Edge', 'Elliptical_Arc_End_Point', 'Elliptical_Arc_Start_Point', 'Hyperbolic_Arc_Centre_Point', 'Hyperbolic_Arc_Edge', 'Hyperbolic_Arc_End_Point', 'Hyperbolic_Arc_Start_Point', 'Line_Edge', 'Line_EndPoint', 'Line_StartingPoint', 'Parabolic_Arc_Centre_Point', 'Parabolic_Arc_Edge', 'Parabolic_Arc_End_Point', 'Parabolic_Arc_Start_Point', 'Point_StartingPoint', 'Text_EndPoint', 'Text_StartPoint']]
 
 ATTRS = {
     "t": f'fill="{TINT}" fill-opacity="0.22"',
@@ -279,6 +349,16 @@ def main():
             with open(os.path.join(out, pixmap + ".svg"), "w", encoding="utf-8") as f:
                 f.write(text)
             count += 1
+    import glob
+    elems = 0
+    for name in ELEMENT_NAMES:
+        body = element(name)
+        if body:
+            ICONS[name] = body
+            with open(os.path.join(out, name + ".svg"), "w", encoding="utf-8") as f:
+                f.write(svg(name))
+            elems += 1
+    print(f"{elems} sketch element icons")
     print(f"{len(NAMES)} drawings, {count} files in {out}")
 
 
