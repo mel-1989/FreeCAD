@@ -2857,7 +2857,8 @@ QToolBar:horizontal, QToolBar:vertical {
   border-radius: 19px;
   padding: 0px 8px;
 }
-QToolBar:only-one { background-color: transparent; border: none; }
+QToolBar:only-one { background-color: @PillFill; border: 1px solid @GlassBorder; }
+QToolBar[fcSpacer="true"], QToolBar[fcSpacer="true"]:only-one { background: transparent; border: none; margin: 0px; padding: 0px; }
 QToolBar::handle:horizontal, QToolBar::handle:vertical { image: none; width: 4px; height: 4px; background: transparent; }
 QToolBar::separator:horizontal { background: @FieldBorder; width: 1px; margin: 8px 6px; }
 QToolBar::separator:vertical { background: @FieldBorder; height: 1px; margin: 6px 8px; }
@@ -2969,7 +2970,7 @@ QListView::item:selected, QListView::item:selected:active {
 }
 QTreeView, QListView, QTableView, QColumnView { show-decoration-selected: 0; }
 Gui--PropertyEditor--PropertyEditor { gridline-color: rgba(70, 83, 108, 40); }
-QTreeView::branch, QTreeView::branch:selected, QTreeView::branch:hover { background: transparent; }
+QTreeView::branch, QTreeView::branch:hover { background: transparent; }
 Gui--PropertyEditor--PropertyEditor { qproperty-groupBackground: @HoverFill; qproperty-groupTextColor: @Ink; qproperty-itemBackground: transparent; }
 
 /* Dialog page lists and tables keep a field look */
@@ -3016,7 +3017,6 @@ Gui--TaskView--TaskView QScrollBar:vertical { width: 8px; }
 QLabel[error="true"], QLabel#errorLabel { color: @ErrorText; }
 /* horizon zone: tab bar and status zone continue the sky's bottom colour */
 QMdiArea, QMdiArea > QTabBar, QMdiArea > QWidget { background: transparent; }
-QTreeView::branch:selected, QTreeView::branch:selected:active, QTreeView::branch:selected:!active, QTreeView::branch:selected:hover, QTreeView::branch:has-children:selected { background: none; background-color: transparent; border-image: none; }
 QTabBar#mdiAreaTabBar, QMdiArea QTabBar#mdiAreaTabBar { background: transparent; background-color: transparent; border: none; }
 QTabBar#mdiAreaTabBar::tab { margin: 4px 3px; }
 

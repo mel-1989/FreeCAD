@@ -2138,7 +2138,7 @@ void View3DInventorViewer::updateBackgroundImage()
     }
     auto it = loaded.find(file);
     if (it == loaded.end()) {
-        it = loaded.insert(file, QImage(QStringLiteral("qss:") + file));
+        it = loaded.insert(file, QImage(QStringLiteral("qss:") + file + QStringLiteral(".png")));
     }
     if (it->isNull()) {
         pcBackGround->clearOverlayImage();
