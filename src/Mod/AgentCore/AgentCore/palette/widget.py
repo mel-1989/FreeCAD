@@ -150,9 +150,9 @@ class PaletteDialog(QtWidgets.QDialog):
     def refill(self, text=None):
         text = self.edit.text() if text is None else text
         self.shown = self.model.results(text)
-        self.list.setUpdatesEnabled(False)
         self.list.clear()
-        grey = inactive_colour(self.list)
+        grey = inactive_colour(self.list)   # before updates go off: a list that may not paint is missing from the grab
+        self.list.setUpdatesEnabled(False)
         for e in self.shown:
             item = QtWidgets.QListWidgetItem("%s    -    %s" % (e["menu"], self.model.wb_label(e)))
             item.setToolTip("%s\n%s" % (e["name"], e["tip"]))
