@@ -526,6 +526,238 @@ class TestConfigurations(unittest.TestCase):
                          (PC.bind, (cfg, self.f["Pad1"], "Radius", "len"))):
             self.refused(PC.MSG_SHEET, fn, *args)
 
+
+# ------------------------------------------------------------------------------------------------
+# slice 7b: repair R0 and the table-building calls
+# ------------------------------------------------------------------------------------------------
+    def unbound(self):
+        self.body, self.f = build(self.doc, "Body", ROWS["S"])
+        self.doc.recompute()
+        return self.body, self.f
+
+    def items(self, with_hgt=True):
+        f = self.f
+        out = [(f["Sk1"], "Constraints.c_w", "len"), (f["Sk1"], "Constraints.c_h", "wid"), (f["Pad1"], "Length", "thk"),
+               (f["Sk2"], "Constraints.c_dia", "dia"), (f["Fillet"], "Radius", "fil"), (f["Sk3"], "Constraints.c_w", "sqr"),
+               (f["Sk3"], "Constraints.c_h", "sqr"), (f["Sk3"], "AttachmentOffset.Base.z", "thk")]
+        if with_hgt:
+            out.append((f["Pad2"], "Length", "hgt"))
+        return out
+
+    def built(self, cfg=None):
+        """The full S, M, B, N table made through the calls only; the model is S."""
+        body, f = (self.body, self.f) if cfg is not None else self.unbound()
+        if cfg is None:
+            cfg = PC.createTable(body, self.items(False), "S")
+        self.cfg = cfg
+        self.sheet = cfg.Table
+        PC.addDimension(cfg, f["Pad2"], "Length", "hgt")
+        for prop, col in (("c_cx", "len"), ("c_cy", "wid")):
+            f["Sk2"].setExpression("Constraints." + prop, "%s.%s / 2" % (cfg.Name, col))
+        PC.addSuppression(cfg, [f["Pocket"], f["Fillet"]], "SuppressHole")
+        PC.addSuppression(cfg, [f["Pad2"]], "SuppressBoss")
+        for n in ("M", "B", "N"):
+            PC.addConfiguration(cfg, n, "S")
+            for col, v in zip(HEADER, ROWS[n]):
+                PC.setCell(cfg, n, col, str(v))
+        return cfg, body
+
+    def test_dimensions_listing(self):
+        body, f = self.unbound()
+        dims = PC.dimensions(body)
+        paths = [(o.Name, p, k) for o, p, k, _v in dims]
+        self.assertEqual(paths[:2], [("Sk1", "Constraints.c_w", "length"), ("Sk1", "Constraints.c_h", "length")])
+        self.assertIn(("Pad1", "Length", "length"), paths)
+        self.assertIn(("Fillet", "Radius", "length"), paths)
+        self.assertIn(("Pad2", "Length", "length"), paths)
+        order = [o.Name for o, _p, _k, _v in dims]
+        self.assertEqual(order, sorted(order, key=[o.Name for o in body.Group].index))
+        self.assertAlmostEqual(dict(((o.Name, p), v) for o, p, _k, v in dims)[("Sk1", "Constraints.c_w")], 40.0)
+        self.assertNotIn(("Pad1", "Length2", "length"), paths)
+        before = (self.doc.UndoCount, len(self.doc.Objects))
+        f["Pad1"].setExpression("Length", "5 mm")
+        self.assertNotIn(("Pad1", "Length"), [(o.Name, p) for o, p, _k, _v in PC.dimensions(body)])
+        self.assertEqual((self.doc.UndoCount, len(self.doc.Objects)), before)
+
+    def test_full_table_from_the_model(self):
+        body, f = self.unbound()
+        shape = sig(body)
+        cfg = self.cfg = PC.createTable(body, self.items(False), "S")
+        self.assertTrue(same(sig(body), shape))
+        self.assertEqual(cfg.Table.Label, "Configuration table")
+        self.assertEqual(PC.managerOf(self.doc), cfg)
+        self.assertEqual(list(cfg.Columns), ["len", "wid", "thk", "dia", "fil", "sqr"])
+        self.assertEqual(self.doc.UndoNames[0], "Create configuration table")
+        self.doc.undo()
+        self.doc.recompute()
+        self.assertIsNone(PC.managerOf(self.doc))
+        self.assertTrue(same(sig(body), shape))
+        self.doc.redo()
+        self.doc.recompute()
+        self.assertEqual(list(PC.managerOf(self.doc).Columns), ["len", "wid", "thk", "dia", "fil", "sqr"])
+        cfg, body = self.built(cfg)
+        report = PC.checkConfigurations(cfg)
+        self.assertEqual(report["rows"], {n: [] for n in ROWS})
+        self.assertEqual(report["invalid"], [])
+        for n in ["S", "M", "B", "N", "S", "N"]:
+            out = PC.activate(cfg, n)
+            self.assertAlmostEqual(out["bodies"]["Body"], VOLUME[n], delta=1e-6)
+            self.assertEqual(out["solids"], {"Body": 1})
+            self.assertTrue(same(sig(body), self.twin(n)), n)
+        self.assertEqual(self.sheet.getContents("B3"), "=60 mm")
+        self.assertEqual(self.sheet.getContents("I2"), "0")
+
+    def test_one_undo_step_each(self):
+        body, f = self.unbound()
+        count = self.doc.UndoCount
+        cfg = self.cfg = PC.createTable(body, self.items(False), "S")
+        self.sheet = cfg.Table
+        steps = [lambda: PC.addDimension(cfg, f["Pad2"], "Length", "hgt"),
+                 lambda: PC.addSuppression(cfg, [f["Pocket"], f["Fillet"]], "SuppressHole"),
+                 lambda: PC.addConfiguration(cfg, "M"), lambda: PC.setCell(cfg, "M", "len", "60"),
+                 lambda: PC.removeConfiguration(cfg, "M")]
+        for fn in steps:
+            n = self.doc.UndoCount
+            state = (list(cfg.Columns), list(cfg.Names), cfg.Active, self.grid(), len(self.doc.Objects), sig(body),
+                     [(o.Name, o.ExpressionEngine) for o in self.doc.Objects])
+            fn()
+            self.assertEqual(self.doc.UndoCount, n + 1)
+            after = (list(cfg.Columns), list(cfg.Names), cfg.Active, self.grid())
+            self.doc.undo()
+            self.doc.recompute()
+            self.assertEqual((list(cfg.Columns), list(cfg.Names), cfg.Active, self.grid(), len(self.doc.Objects), sig(body),
+                              [(o.Name, o.ExpressionEngine) for o in self.doc.Objects]), state)
+            self.assertEqual(sorted(c for c in cfg.PropertiesList if c in state[0]), sorted(state[0]))
+            self.assertEqual(sorted(p for p in cfg.PropertiesList if p.startswith("Suppress")), sorted(c for c in state[0] if c.startswith("Suppress")))
+            self.doc.redo()
+            self.doc.recompute()
+            self.assertEqual((list(cfg.Columns), list(cfg.Names), cfg.Active, self.grid()), after)
+            for c in cfg.Columns:
+                self.assertIn(c, cfg.PropertiesList)
+        self.doc.undo()
+        self.doc.recompute()
+        self.assertEqual(self.doc.UndoCount, count + len(steps))
+
+    def test_create_table_refusals(self):
+        body, f = self.unbound()
+        items = self.items(False)
+        objs, undo = len(self.doc.Objects), self.doc.UndoCount
+        self.refused(PC.MSG_EMPTY, PC.createTable, body, [])
+        self.refused("the column name L cannot be used", PC.createTable, body, [(f["Pad1"], "Length", "L")])
+        self.refused("the column name 2x cannot be used", PC.createTable, body, [(f["Pad1"], "Length", "2x")])
+        self.refused("a configuration needs a name", PC.createTable, body, items, "")
+        f["Pad1"].setExpression("Length", "7 mm")
+        self.refused("already driven", PC.createTable, body, [(f["Pad1"], "Length", "thk")])
+        f["Pad1"].setExpression("Length", None)
+        self.doc.openTransaction("held")
+        self.refused("a transaction is already open", PC.createTable, body, items)
+        self.doc.abortTransaction()
+        self.refused("different values", PC.createTable, body, [(f["Pad1"], "Length", "a"), (f["Pad2"], "Length", "a")])
+        self.assertEqual((len(self.doc.Objects), self.doc.UndoCount), (objs, undo))
+        self.assertIsNone(PC.managerOf(self.doc))
+        PC.createTable(body, items, "S")
+        self.refused("the document already has a configuration table", PC.createTable, body, [(f["Pad2"], "Length", "hgt")])
+
+    def test_add_refusals_change_nothing(self):
+        cfg, body = self.built()
+        PC.activate(cfg, "S")
+        f = self.f
+        f["Sk2"].setExpression("Constraints.c_cx", None)
+        f["Sk2"].setExpression("Constraints.c_cy", None)
+        self.doc.recompute()
+        for fn, args, text in (
+            (PC.addDimension, (cfg, f["Sk2"], "Constraints.c_cx", "len"), "appears twice"),
+            (PC.addDimension, (cfg, f["Pad2"], "Length", "hgt"), "already driven"),
+            (PC.addDimension, (cfg, f["Sk2"], "Constraints.c_cx", "SuppressX"), "use bindSuppression"),
+            (PC.addDimension, (cfg, f["Sk2"], "Constraints.c_dia", "dia"), "already driven"),
+            (PC.addDimension, (cfg, f["Sk2"], "Constraints.c_cx", "W"), "cannot be used"),
+            (PC.addSuppression, (cfg, [f["Pad1"]], "SuppressA"), PC.MSG_FIRST),
+            (PC.addSuppression, (cfg, [f["Sk2"]], "SuppressA"), PC.MSG_ONLY_FEATURES),
+            (PC.addSuppression, (cfg, [f["Pocket"]], "SuppressA"), "uses an element of"),
+            (PC.addSuppression, (cfg, [f["Pad2"]], "len"), "not a suppression column"),
+            (PC.addSuppression, (cfg, [f["Pad2"]], "SuppressHole"), "appears twice"),
+            (PC.addConfiguration, (cfg, "M"), "appears twice"),
+            (PC.addConfiguration, (cfg, ""), "a configuration needs a name"),
+            (PC.addConfiguration, (cfg, "Q", "Z"), "the table has no configuration Z"),
+            (PC.removeConfiguration, (cfg, "S"), "the active configuration cannot be removed"),
+            (PC.removeConfiguration, (cfg, "Z"), "the table has no configuration Z"),
+            (PC.setCell, (cfg, "Z", "len", "3"), "the table has no configuration Z"),
+            (PC.setCell, (cfg, "M", "nope", "3"), "the table has no column nope"),
+            (PC.setCell, (cfg, "M", "len", "abc"), "the cell B3"),
+            (PC.setCell, (cfg, "M", "SuppressHole", "2"), "the cell"),
+            (PC.setCell, (cfg, "S", "fil", "30"), "the configuration S failed"),
+            (PC.setCell, (cfg, "S", "len", "0"), "the configuration S failed"),
+            (PC.setCell, (cfg, "S", "len", "abc"), "the configuration S failed"),
+        ):
+            before = self.snapshot() + (self.grid(), list(cfg.Columns), sig(body), len(self.doc.Objects),
+                                        [(o.Name, o.ExpressionEngine) for o in self.doc.Objects], sorted(cfg.PropertiesList))
+            self.refused(text, fn, *args)
+            self.assertEqual(self.snapshot() + (self.grid(), list(cfg.Columns), sig(body), len(self.doc.Objects),
+                                                [(o.Name, o.ExpressionEngine) for o in self.doc.Objects], sorted(cfg.PropertiesList)),
+                             before, "%s %r" % (fn.__name__, args[1:]))
+        self.doc.openTransaction("held")
+        for fn, args in ((PC.addDimension, (cfg, f["Sk2"], "Constraints.c_cx", "cx")), (PC.addSuppression, (cfg, [f["Pad2"]], "SuppressZ")),
+                         (PC.addConfiguration, (cfg, "Q")), (PC.removeConfiguration, (cfg, "M")), (PC.setCell, (cfg, "M", "len", "61"))):
+            self.refused("a transaction is already open", fn, *args)
+        self.doc.abortTransaction()
+
+    def test_failed_batch_is_one_refusal(self):
+        cfg, body = self.built()
+        f = self.f
+        f["Sk2"].setExpression("Constraints.c_cx", None)
+        f["Sk2"].setExpression("Constraints.c_cy", None)
+        self.doc.recompute()
+        self.doc.clearUndos()
+        before = (list(cfg.Columns), self.grid(), self.doc.UndoCount, sorted(cfg.PropertiesList))
+        self.refused("appears twice", PC.addDimensions, cfg, [(f["Sk2"], "Constraints.c_cx", "cx"), (f["Sk2"], "Constraints.c_cy", "cx")])
+        self.refused("already driven", PC.addDimensions, cfg, [(f["Sk2"], "Constraints.c_cx", "dd"), (f["Pad2"], "Length", "h2")])
+        self.doc.clearUndos()
+        self.assertEqual((list(cfg.Columns), self.grid(), self.doc.UndoCount, sorted(cfg.PropertiesList)), before)
+        PC.addDimensions(cfg, [(f["Sk2"], "Constraints.c_cx", "dd"), (f["Sk2"], "Constraints.c_cy", "cx")])
+        self.assertEqual(self.doc.UndoCount, before[2] + 1)
+        self.assertEqual(list(cfg.Columns)[-2:], ["dd", "cx"])
+
+    def test_set_cell_rules(self):
+        cfg, body = self.built()
+        PC.activate(cfg, "M")
+        self.doc.clearUndos()
+        n = self.doc.UndoCount
+        PC.setCell(cfg, "M", "len", "60")
+        PC.setCell(cfg, "M", "len", "60 mm")
+        self.assertEqual(self.doc.UndoCount, n)
+        PC.setCell(cfg, "M", "len", "61")
+        self.assertEqual(self.sheet.getContents("B3"), "=61 mm")
+        self.assertAlmostEqual(sig(body)[0], closed((61,) + ROWS["M"][1:]), delta=1e-6)
+        PC.setCell(cfg, "B", "SuppressBoss", "0")
+        self.assertEqual(self.doc.UndoCount, n + 2)
+        PC.setCell(cfg, "B", "fil", "30")  # another row is only checked for its kind
+        self.assertEqual(self.sheet.getContents("F4"), "=30 mm")
+        self.refused("the configuration B failed", PC.activate, cfg, "B")
+        self.refused("the cell F4", PC.setCell, cfg, "B", "fil", "3 deg")
+        PC.setCell(cfg, "B", "fil", "3")
+        PC.activate(cfg, "B")
+        self.assertAlmostEqual(sig(body)[0], closed(ROWS["B"][:8] + (0,)), delta=1e-6)
+
+    def test_remove_configuration_closes_the_gap(self):
+        cfg, body = self.built()
+        PC.activate(cfg, "N")
+        PC.removeConfiguration(cfg, "M")
+        self.assertEqual(list(cfg.Names), ["S", "B", "N"])
+        self.assertEqual(self.doc.UndoNames[0], "Remove configuration M")
+        self.doc.undo()
+        self.doc.recompute()
+        self.assertEqual(list(cfg.Names), ["S", "M", "B", "N"])
+        self.assertEqual(self.sheet.getContents("A6"), "")
+        self.doc.redo()
+        self.doc.recompute()
+        self.assertEqual(PC._label(self.sheet.getContents("A3")), "B")
+        self.assertEqual(self.sheet.getContents("A5"), "")
+        self.assertEqual(self.sheet.getContents("B3"), "=80 mm")
+        for n in ("B", "S"):
+            PC.activate(cfg, n)
+            self.assertAlmostEqual(sig(body)[0], VOLUME[n], delta=1e-6)
+        PC.activate(cfg, "S")
+
     # -- R0 ---------------------------------------------------------------------------------
     def test_r0_solids_reported(self):
         cfg, body = self.model()

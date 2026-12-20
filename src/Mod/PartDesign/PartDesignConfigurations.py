@@ -543,10 +543,9 @@ def bind(cfg, obj, prop, column):
     obj.setExpression(path, _ref(cfg, column))
 
 
-def bindSuppression(cfg, features, column):
-    """Drive ``Suppressed`` of each of ``features`` by a suppression column."""
-    features = list(features)
-    if column not in cfg.Columns:
+def _check_suppression(cfg, features, column, new=False):
+    """The refusals of ``bindSuppression``, without changing anything (``new``: the column is about to be added)."""
+    if column not in cfg.Columns and not new:
         raise ValueError("the table has no column %s" % column)
     if not column.startswith("Suppress"):
         raise ValueError("the column %s is not a suppression column" % column)
@@ -568,6 +567,12 @@ def bindSuppression(cfg, features, column):
     for f in features:
         if any(p == "Suppressed" for p, _e in _expressions(f)):
             raise ValueError("%s.Suppressed is %s by an expression" % (f.Name, MSG_ALREADY))
+
+
+def bindSuppression(cfg, features, column):
+    """Drive ``Suppressed`` of each of ``features`` by a suppression column."""
+    features = list(features)
+    _check_suppression(cfg, features, column)
     for f in features:
         f.setExpression("Suppressed", _ref(cfg, column))
 
@@ -822,3 +827,430 @@ def exportTable(cfg, path):
             writer.writerow(line)
     return path
 
+
+# ----------------------------------------------------------------------------------------------
+# building and editing a table (slice 7b). Each public call is one transaction; the ``_...`` parts assume that a
+# transaction is open and change the document only after every check that can be made beforehand has passed.
+# ----------------------------------------------------------------------------------------------
+MSG_NAME = "a configuration needs a name"
+MSG_HAS_TABLE = "the document already has a configuration table"
+MSG_ACTIVE = "the active configuration cannot be removed"
+SOLID_DIMENSIONS = ("Length", "Length2", "Radius", "Size", "Angle", "Depth", "Diameter", "Value")
+SKETCH_DIMENSIONS = ("Distance", "DistanceX", "DistanceY", "Radius", "Diameter", "Angle")
+
+
+def managerOf(doc):
+    """The document's configuration manager, or None."""
+    for obj in doc.Objects:
+        if obj.TypeId == "App::FeaturePython" and all(p in obj.PropertiesList for p in ("Table", "Names", "Columns", "Active")) \
+                and (isinstance(getattr(obj, "Proxy", None), ConfigurationTable) or obj.getGroupOfProperty("Table") == GROUP):
+            return obj
+    return None
+
+
+def _property_hidden(obj, prop):
+    try:
+        status = set(obj.getPropertyStatus(prop))
+        modes = set(obj.getEditorMode(prop))
+    except Exception:
+        return True
+    return bool(status & {"ReadOnly", "Hidden"}) or bool(modes & {"ReadOnly", "Hidden"})
+
+
+def dimensions(body):
+    """[(object, path, kind, value)] of what in ``body`` can be bound and is not driven by an expression yet."""
+    out = []
+    for obj in body.Group:
+        driven = {p for p, _e in _expressions(obj)}
+        if obj.TypeId == "Sketcher::SketchObject":
+            for c in obj.Constraints:
+                if c.Name and c.Driving and c.Type in SKETCH_DIMENSIONS and "Constraints.%s" % c.Name not in driven:
+                    if c.Type == "Angle":
+                        out.append((obj, "Constraints.%s" % c.Name, "angle", FreeCAD.Units.Quantity(c.Value, FreeCAD.Units.Angle).getValueAs("deg").Value))
+                    else:
+                        out.append((obj, "Constraints.%s" % c.Name, "length", float(c.Value)))
+        elif obj.isDerivedFrom("PartDesign::Feature") and obj.TypeId != "PartDesign::Body":
+            for prop in SOLID_DIMENSIONS:
+                if prop not in obj.PropertiesList or prop in driven or _property_hidden(obj, prop):
+                    continue
+                try:
+                    q = getattr(obj, prop)
+                    kind, value = _quantity_kind(q)
+                except Exception:
+                    continue
+                if kind in ("length", "angle"):
+                    out.append((obj, prop, kind, value))
+    return out
+
+
+def _quantity_kind(q):
+    """(kind, value) of an evaluated expression: length in mm, angle in deg, or a plain number."""
+    if isinstance(q, FreeCAD.Units.Quantity):
+        if q.Unit == FreeCAD.Units.Length:
+            return "length", q.getValueAs("mm").Value
+        if q.Unit == FreeCAD.Units.Angle:
+            return "angle", q.getValueAs("deg").Value
+        if q.Unit == FreeCAD.Units.Unit():
+            return "number", float(q.Value)
+        return "other", None
+    if isinstance(q, (int, float)) and not isinstance(q, bool):
+        return "number", float(q)
+    return "other", None
+
+
+def _present(obj, path):
+    """(kind, value) now at ``obj.path``."""
+    path = path.lstrip(".")
+    try:
+        q = obj.evalExpression(path)
+    except Exception as e:
+        raise ValueError("%s.%s cannot be read (%s)" % (obj.Name, path, e))
+    kind, value = _quantity_kind(q)
+    if kind == "other":
+        raise ValueError("%s.%s is not a length, an angle or a number" % (obj.Name, path))
+    return kind, value
+
+
+def _style(kind, value):
+    """The text of a cell of a column of ``kind`` that holds ``value``."""
+    if kind == "length":
+        return "%s mm" % _fmt(value)
+    if kind == "angle":
+        return "%s deg" % _fmt(value)
+    return _fmt(value)
+
+
+def _set_label(sheet, addr, text):
+    sheet.set(addr, text)
+    if _label(sheet.getContents(addr)) != text:
+        sheet.set(addr, "'" + text)
+
+
+def _check_new_column(doc, column, taken):
+    if column in taken:
+        raise ValueError("the column name %s appears twice" % column)
+    reason = _name_problem(doc, column)
+    if reason:
+        raise ValueError("the column name %s cannot be used (%s)" % (column, reason))
+
+
+def _check_free(obj, path):
+    if any(p == path.lstrip(".") for p, _e in _expressions(obj)):
+        raise ValueError("%s.%s is %s by an expression" % (obj.Name, path.lstrip("."), MSG_ALREADY))
+
+
+def _bodies_of_items(body, items):
+    bodies = {}
+    if body is not None:
+        bodies[body.Name] = body
+    for obj, _path, _col in items:
+        b = _body_of(obj)
+        if b is not None:
+            bodies[b.Name] = b
+    return bodies
+
+
+def _shape_key(body):
+    try:
+        s = body.Shape
+        bb = s.BoundBox
+        return (s.Volume, bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax, len(s.Solids))
+    except Exception:
+        return None
+
+
+def _unchanged(before, bodies):
+    for n, key in before.items():
+        now = _shape_key(bodies[n])
+        if key is None or now is None:
+            continue
+        if now[-1] != key[-1] or max(abs(a - b) / max(1.0, abs(a)) for a, b in zip(key[:-1], now[:-1])) > TOL:
+            raise ValueError("the body %s would change shape (%s -> %s)" % (n, key[0], now[0]))
+
+
+def createTable(body, items, name="Default"):
+    """A table of one row ``name`` holding the present values of ``items`` ((object, path, column)), the manager,
+    and every item bound. Returns the manager. One undo step; nothing changes on a refusal."""
+    doc = body.Document
+    _check_idle(doc)
+    items = [(o, str(p).lstrip("."), c) for o, p, c in items]
+    if not items:
+        raise ValueError(MSG_EMPTY)
+    if not str(name).strip():
+        raise ValueError(MSG_NAME)
+    if managerOf(doc) is not None:
+        raise ValueError(MSG_HAS_TABLE)
+    columns = {}  # column -> (kind, value)
+    seen = set()
+    for obj, path, col in items:
+        if (obj.Name, path) in seen:
+            raise ValueError("%s.%s is %s by an expression" % (obj.Name, path, MSG_ALREADY))
+        seen.add((obj.Name, path))
+        _check_free(obj, path)
+        if col.startswith("Suppress"):
+            raise ValueError("%s: the column %s is a suppression column" % (MSG_USE_SUPPRESSION, col))
+        if col not in columns:
+            _check_new_column(doc, col, ())
+        kind, value = _present(obj, path)
+        if col in columns:
+            k0, v0 = columns[col]
+            if k0 != kind or abs(v0 - value) > TOL * max(1.0, abs(v0)):
+                raise ValueError("the column %s would hold different values (%s and %s)" % (col, _style(k0, v0), _style(kind, value)))
+        else:
+            columns[col] = (kind, value)
+    bodies = _bodies_of_items(body, items)
+    before = {n: _shape_key(b) for n, b in bodies.items()}
+
+    def work():
+        sheet = doc.addObject("Spreadsheet::Sheet", "ConfigurationTable")
+        sheet.Label = "Configuration table"
+        for i, (col, (kind, value)) in enumerate(columns.items()):
+            _set_label(sheet, _address(i + 2, 1), col)
+            sheet.set(_address(i + 2, 2), _store_text(_style(kind, value)))
+        _set_label(sheet, "A2", str(name).strip())
+        doc.recompute()
+        cfg = doc.addObject("App::FeaturePython", "Configurations")
+        ConfigurationTable(cfg)
+        cfg.Table = sheet
+        _apply_model(cfg, _build_model(doc, _read_grid(sheet)))
+        for obj, path, col in items:
+            bind(cfg, obj, path, col)
+        doc.recompute()
+        _unchanged(before, bodies)
+        return cfg
+
+    return _transact(doc, "Create configuration table", work)
+
+
+def _append_column(cfg, column, kind, text):
+    """Add a column holding ``text`` in every row. Assumes an open transaction."""
+    doc = cfg.Document
+    sheet = _table(cfg)
+    grid = _read_grid(sheet)
+    col = len(_column_names(grid)) + 2
+    _set_label(sheet, _address(col, 1), column)
+    for r in range(len(_row_names(grid))):
+        sheet.set(_address(col, r + 2), _store_text(text))
+    _apply_model(cfg, _build_model(doc, _read_grid(sheet)))
+
+
+def _taken_columns(cfg):
+    return set(cfg.Columns) | set(_column_names(_read_grid(_table(cfg))))
+
+
+def _prepare_dimension(cfg, obj, path, column, taken):
+    path = str(path).lstrip(".")
+    _table(cfg)
+    if obj is None or obj == cfg or obj == cfg.Table:
+        raise ValueError("the manager and its table cannot be bound")
+    if column.startswith("Suppress"):
+        raise ValueError("%s: the column %s is a suppression column" % (MSG_USE_SUPPRESSION, column))
+    _check_free(obj, path)
+    _check_new_column(cfg.Document, column, taken)
+    kind, value = _present(obj, path)
+    return path, kind, value
+
+
+def _add_dimension(cfg, obj, path, column, prepared):
+    path, kind, value = prepared
+    _append_column(cfg, column, kind, _style(kind, value))
+    bind(cfg, obj, path, column)
+
+
+def addDimension(cfg, obj, path, column):
+    """A new last column holding the present value of ``obj.path`` in every row, bound to it. One undo step."""
+    return addDimensions(cfg, [(obj, path, column)])
+
+
+def addDimensions(cfg, items):
+    """``addDimension`` for each of ``items`` ((object, path, column)) in one undo step; none on a refusal."""
+    doc = cfg.Document
+    _check_idle(doc)
+    items = list(items)
+    taken = _taken_columns(cfg)
+    prepared = []
+    seen = set()
+    for obj, path, column in items:
+        if (obj.Name, str(path).lstrip(".")) in seen:
+            raise ValueError("%s.%s is %s by an expression" % (obj.Name, str(path).lstrip("."), MSG_ALREADY))
+        seen.add((obj.Name, str(path).lstrip(".")))
+        prepared.append(_prepare_dimension(cfg, obj, path, column, taken))
+        taken.add(column)
+    if not items:
+        raise ValueError(MSG_EMPTY)
+    bodies = _bodies_of_items(None, items)
+    before = {n: _shape_key(b) for n, b in bodies.items()}
+
+    def work():
+        for (obj, path, column), prep in zip(items, prepared):
+            _add_dimension(cfg, obj, path, column, prep)
+        doc.recompute()
+        _unchanged(before, bodies)
+
+    _transact(doc, "Add configuration column", work)
+    return cfg
+
+
+def addSuppression(cfg, features, column):
+    """A new last suppression column, 0 in every row, bound to ``features``. One undo step."""
+    doc = cfg.Document
+    _check_idle(doc)
+    features = list(features)
+    _table(cfg)
+    if not column.startswith("Suppress"):
+        raise ValueError("the column %s is not a suppression column" % column)
+    _check_new_column(doc, column, _taken_columns(cfg))
+    _check_suppression(cfg, features, column, new=True)
+    bodies = _bodies_of_items(None, [(f, "", "") for f in features])
+    before = {n: _shape_key(b) for n, b in bodies.items()}
+
+    def work():
+        _append_column(cfg, column, "bool", "0")
+        bindSuppression(cfg, features, column)
+        doc.recompute()
+        _unchanged(before, bodies)
+
+    _transact(doc, "Add suppression column", work)
+    return cfg
+
+
+def _new_name(cfg, name):
+    name = str(name).strip()
+    if not name:
+        raise ValueError(MSG_NAME)
+    if name in _row_names(_read_grid(_table(cfg))) or name in list(cfg.Names):
+        raise ValueError("the configuration name %s appears twice" % name)
+    return name
+
+
+def addConfiguration(cfg, name, source=None):
+    """A new last row, a copy of row ``source`` (the active one when None). Does not switch. One undo step."""
+    doc = cfg.Document
+    _check_idle(doc)
+    sheet = _table(cfg)
+    grid = _read_grid(sheet)
+    name = _new_name(cfg, name)
+    names = _row_names(grid)
+    source = cfg.Active if source is None else source
+    if source not in names:
+        raise ValueError("the table has no configuration %s" % source)
+    src = names.index(source) + 2
+    new = len(names) + 2
+    ncols = len(_column_names(grid))
+
+    def work():
+        _set_label(sheet, _address(1, new), name)
+        for c in range(2, ncols + 2):
+            text = grid.get(_address(c, src))
+            if text is not None:
+                sheet.set(_address(c, new), text)
+        _apply_model(cfg, _build_model(doc, _read_grid(sheet)))
+        doc.recompute()
+
+    # validate the grid that will result before anything is written
+    trial = dict(grid)
+    trial[_address(1, new)] = name
+    for c in range(2, ncols + 2):
+        if _address(c, src) in grid:
+            trial[_address(c, new)] = grid[_address(c, src)]
+    _build_model(doc, trial)
+    _transact(doc, "Add configuration %s" % name, work)
+    return cfg
+
+
+def removeConfiguration(cfg, name):
+    """Remove row ``name`` and close the gap. One undo step."""
+    doc = cfg.Document
+    _check_idle(doc)
+    sheet = _table(cfg)
+    grid = _read_grid(sheet)
+    names = _row_names(grid)
+    if name not in names or name not in list(cfg.Names):
+        raise ValueError("the table has no configuration %s" % name)
+    if name == cfg.Active:
+        raise ValueError(MSG_ACTIVE)
+    gone = names.index(name) + 2
+    last = len(names) + 1
+    ncols = len(_column_names(grid))
+
+    def work():
+        for r in range(gone, last):
+            for c in range(1, ncols + 2):
+                text = grid.get(_address(c, r + 1))
+                if text is None:
+                    sheet.clear(_address(c, r))
+                else:
+                    sheet.set(_address(c, r), text)
+        for c in range(1, ncols + 2):
+            sheet.clear(_address(c, last))
+        _apply_model(cfg, _build_model(doc, _read_grid(sheet)))
+        doc.recompute()
+
+    _transact(doc, "Remove configuration %s" % name, work)
+    return cfg
+
+
+def _typed_text(kind, text):
+    """The cell text for what the user typed: a bare number gets the unit of its column."""
+    t = str(text).strip()
+    if kind == "length" and NUMBER.match(t):
+        t += " mm"
+    elif kind == "angle" and NUMBER.match(t):
+        t += " deg"
+    return _store_text(t)
+
+
+def setCell(cfg, name, column, text):
+    """Write one cell. On the active row the result must pass the checks of ``activate``. One undo step."""
+    doc = cfg.Document
+    _check_idle(doc)
+    sheet = _table(cfg)
+    grid = _read_grid(sheet)
+    names = _row_names(grid)
+    if name not in names or name not in list(cfg.Names):
+        raise ValueError("the table has no configuration %s" % name)
+    if column not in list(cfg.Columns):
+        raise ValueError("the table has no column %s" % column)
+    kind = _property_kind(cfg, column)
+    addr = _address(list(cfg.Columns).index(column) + 2, names.index(name) + 2)
+    new_text = _typed_text(kind, text)
+    if new_text == grid.get(addr, ""):
+        return cfg
+    active = name == cfg.Active
+    trial = dict(grid)
+    if new_text == "":
+        trial.pop(addr, None)
+    else:
+        trial[addr] = new_text
+    try:
+        _cell_value(trial, addr, kind)
+    except ValueError as e:
+        raise ValueError(("the configuration %s failed: %s" % (name, e)) if active else str(e))
+    if active:
+        _check_idle(doc)
+        problems = _row_problems(cfg, trial, name)
+        if problems:
+            raise ValueError("the configuration %s failed: %s" % (name, "; ".join(problems)))
+        before = {o.Name for o in doc.Objects if "Invalid" in o.State}
+        bodies = _bound_bodies(cfg)
+        single = {n for n, b in bodies.items() if len(b.Shape.Solids) == 1}
+
+    def work():
+        if new_text == "":
+            sheet.clear(addr)
+        else:
+            sheet.set(addr, new_text)
+        cfg.touch()
+        doc.recompute()
+        if active:
+            failed = _switch_failure(cfg, before, bodies, single)
+            if failed is not None:
+                raise ValueError("the configuration %s failed: %s" % (name, failed))
+
+    try:
+        _transact(doc, "Set %s of %s" % (column, name), work)
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError("the configuration %s failed: %s is invalid (%s)" % (name, cfg.Name, e))
+    return cfg
