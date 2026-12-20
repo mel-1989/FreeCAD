@@ -23,6 +23,7 @@
 
 #include <QContextMenuEvent>
 #include <QMenu>
+#include <QMetaProperty>
 
 
 #include <cstring>
@@ -145,6 +146,21 @@ void PrefWidget::onRestore()
         qWarning("No parameter group specified!");
     }
 #endif
+    // A key that is no longer stored (a theme was switched away) must bring the widget back to
+    // the form's default, not leave the previous theme's value in it for the next save
+    if (auto* self = dynamic_cast<QObject*>(this)) {
+        const QMetaProperty property = self->metaObject()->userProperty();
+        if (property.isValid() && property.isWritable()) {
+            if (!m_hasInitial) {
+                m_initial = property.read(self);
+                m_hasInitial = true;
+            }
+            else if (getWindowParameter().isValid() && !entryName().isEmpty()
+                     && getWindowParameter()->GetParameterNames(entryName().constData()).empty()) {
+                property.write(self, m_initial);
+            }
+        }
+    }
     restorePreferences();
     m_Restored = true;
 }

@@ -956,13 +956,14 @@ void ToolBarManager::saveState() const
             if (themeToolbarString("WorkbenchToolbarArea") == "bottom"
                 && !isTopRowToolBar(toolbar->objectName())) {
                 const Qt::ToolBarArea area = getMainWindow()->toolBarArea(toolbar);
-                if (area != Qt::NoToolBarArea) {
-                    auto areas = App::GetApplication().GetUserParameter().GetGroup(
-                        "BaseApp/MainWindow/ToolbarAreas");
+                // only a toolbar the theme placed and the user then moved is a choice
+                auto areas = App::GetApplication().GetUserParameter().GetGroup(
+                    "BaseApp/MainWindow/ToolbarAreas");
+                auto placed = areas->GetGroup("ThemePlaced");
+                if (area != Qt::NoToolBarArea && area != Qt::BottomToolBarArea
+                    && placed->GetBool(toolbarName.constData(), false)) {
                     areas->SetInt(toolbarName.constData(), static_cast<int>(area));
-                    if (area != Qt::BottomToolBarArea) {
-                        areas->GetGroup("ThemePlaced")->RemoveBool(toolbarName.constData());
-                    }
+                    placed->RemoveBool(toolbarName.constData());
                 }
             }
         }
@@ -1300,6 +1301,7 @@ void ToolBarManager::applyThemeToolbars()
         "BaseApp/MainWindow/ToolbarAreas");
     auto autoPlaced = areas->GetGroup("ThemePlaced");
     auto* mainWindow = getMainWindow();
+    int topWidth = 0;
 
     for (ToolBar* toolbar : toolBars()) {
         toolbar->setHugContents(hugOn);
@@ -1324,7 +1326,7 @@ void ToolBarManager::applyThemeToolbars()
             if (userChoice) {
                 target = Qt::ToolBarArea(saved);
             }
-            else if (!placed && area == Qt::TopToolBarArea) {
+            else if (area == Qt::TopToolBarArea) {
                 target = Qt::BottomToolBarArea;
                 autoPlaced->SetBool(name.c_str(), true);
             }
@@ -1341,8 +1343,27 @@ void ToolBarManager::applyThemeToolbars()
                 mainWindow->removeToolBarBreak(toolbar);
                 mainWindow->addToolBar(Qt::TopToolBarArea, toolbar);
                 toolbar->setVisible(!wasHidden);
+                if (!wasHidden) {
+                    // break the rows the way a first start does, by the estimated width
+                    const int estimate = toolbar->findChildren<QToolButton*>().size()
+                        * toolbar->iconSize().width();
+                    if (topWidth > 0 && topWidth + estimate > mainWindow->width()) {
+                        mainWindow->insertToolBarBreak(toolbar);
+                        topWidth = 0;
+                    }
+                    topWidth += estimate;
+                }
             }
             autoPlaced->RemoveBool(name.c_str());
+        }
+    }
+
+    if (!bottom) {
+        // the theme left nothing behind: a toolbar not alive now is created at the top anyway
+        areas->RemoveGrp("ThemePlaced");
+        if (areas->GetInts().empty()) {
+            App::GetApplication().GetUserParameter().GetGroup("BaseApp/MainWindow")->RemoveGrp(
+                "ToolbarAreas");
         }
     }
 
@@ -1378,7 +1399,7 @@ void ToolBarManager::scheduleThemeDock()
 
 // Theme dock: the workbench toolbars the theme placed at the bottom are ordered
 // (helpers, modeling, dress-up, transformation, the rest), wrapped into at most
-// three rows and centred with transparent spacer toolbars at the start of each row.
+// four rows and centred with transparent spacer toolbars at the start of each row.
 void ToolBarManager::layoutThemeDock()
 {
     if (inDockLayout) {
@@ -1427,7 +1448,7 @@ void ToolBarManager::layoutThemeDock()
     for (ToolBar* tb : items) {
         const int w = tb->sizeHint().width() + gap;
         signature += QLatin1Char('|') + tb->objectName() + QLatin1Char(':') + QString::number(w);
-        if (!rows.back().empty() && widths.back() + w > avail && rows.size() < 3) {
+        if (!rows.back().empty() && widths.back() + w > avail && rows.size() < 4) {
             rows.emplace_back();
             widths.push_back(0);
         }

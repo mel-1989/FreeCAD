@@ -228,6 +228,22 @@ bool PreferencePack::restorePrevious(const Base::Reference<ParameterGrp>& userBa
         }
     }
 
+    // A theme that moved the tree and property views into an overlay left their stored
+    // visibility at hidden: without the overlay they would stay hidden
+    bool overlayRecorded = false;
+    for (const auto& entry : themes->GetGroup("Restore")->GetGroups()) {
+        overlayRecorded |= entry->GetASCII("Path").rfind("MainWindow/DockWindows/Overlay", 0) == 0;
+    }
+    if (overlayRecorded) {
+        if (auto docks = findGroup(userBase, "MainWindow/DockWindows")) {
+            for (const auto& [key, value] : docks->GetIntMap()) {
+                if (key.rfind("Std_", 0) == 0 && value == 0) {
+                    docks->RemoveInt(key.c_str());
+                }
+            }
+        }
+    }
+
     themes->RemoveGrp("Restore");
     return true;
 }
