@@ -41,6 +41,7 @@ MSG_USE_SUPPRESSION = "use bindSuppression"
 TOL = 1e-9
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 NUMBER = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
+DECIMAL_COMMA = re.compile(r"^([+-]?\d*),(\d+)((?:\s.*)?)$")
 ADDRESS = re.compile(r"^([A-Z]+)(\d+)$")
 DELIMITERS = (",", ";", "\t")
 LINK_PROPS_SKIP = ("BaseFeature", "_Body")
@@ -591,14 +592,57 @@ def _volume(body):
         return 0.0
 
 
+def _check_idle(doc):
+    if doc.HasPendingTransaction or FreeCAD.getActiveTransaction() is not None:
+        raise ValueError(MSG_OPEN_TRANSACTION)
+
+
+def _switch_failure(cfg, before, bodies, single):
+    """After a recompute: the reason the present state is not acceptable, or None. ``before`` is the set of names
+    that were invalid before the change, ``single`` the bodies that held one solid."""
+    doc = cfg.Document
+    bodies = list(bodies.values())
+    for o in doc.Objects:
+        if "Invalid" in o.State and (o.Name not in before or _body_of(o) in bodies):
+            text = "%s is invalid" % o.Name
+            if o.Name in before:
+                text += "; %s was already invalid before the switch" % o.Name
+            return text
+    for n in sorted(single):
+        b = doc.getObject(n)
+        count = len(b.Shape.Solids) if b is not None else 0
+        if count != 1:
+            return "the body %s has %d solids" % (n, count)
+    return None
+
+
+def _transact(doc, label, work):
+    """Run ``work()`` inside one transaction; abort and restore on any exception. The caller has checked everything
+    it can before this opens anything."""
+    _check_idle(doc)
+    if doc.UndoMode == 0:
+        doc.UndoMode = 1
+    doc.openTransaction(label)
+    try:
+        result = work()
+    except BaseException:
+        doc.abortTransaction()
+        try:
+            doc.recompute()
+        except Exception:
+            pass
+        raise
+    doc.commitTransaction()
+    return result
+
+
 def activate(cfg, name):
-    """Make ``name`` the active configuration inside one transaction. Returns {"active", "bodies"}."""
+    """Make ``name`` the active configuration inside one transaction. Returns {"active", "bodies", "solids"}."""
     doc = cfg.Document
     grid = _read_grid(_table(cfg))
     if name not in _row_names(grid) or name not in list(cfg.Names):
         raise ValueError("the table has no configuration %s" % name)
-    if doc.HasPendingTransaction or FreeCAD.getActiveTransaction() is not None:
-        raise ValueError(MSG_OPEN_TRANSACTION)
+    _check_idle(doc)
     problems = _row_problems(cfg, grid, name)
     if problems:
         raise ValueError("; ".join(problems))
@@ -612,16 +656,7 @@ def activate(cfg, name):
     try:
         cfg.Active = name
         doc.recompute()
-        for o in doc.Objects:
-            if "Invalid" in o.State and (o.Name not in before or _body_of(o) in bodies.values()):
-                failed = "%s is invalid" % o.Name
-                break
-        if failed is None:
-            for n in sorted(single):
-                count = len(bodies[n].Shape.Solids)
-                if count != 1:
-                    failed = "the body %s has %d solids" % (n, count)
-                    break
+        failed = _switch_failure(cfg, before, bodies, single)
     except Exception as e:
         failed = "%s is invalid (%s)" % (cfg.Name, e)
     if failed is not None:
@@ -629,7 +664,9 @@ def activate(cfg, name):
         doc.recompute()
         raise ValueError("the configuration %s failed: %s" % (name, failed))
     doc.commitTransaction()
-    return {"active": name, "bodies": {n: _volume(b) for n, b in _bound_bodies(cfg).items()}}
+    now = _bound_bodies(cfg)
+    return {"active": name, "bodies": {n: _volume(b) for n, b in now.items()},
+            "solids": {n: len(b.Shape.Solids) for n, b in now.items()}}
 
 
 def checkConfigurations(cfg):
@@ -658,7 +695,9 @@ def checkConfigurations(cfg):
         for c in obj.Constraints:
             if c.Name and c.Driving and "Constraints.%s" % c.Name not in driven:
                 unbound.append("%s.%s" % (obj.Name, c.Name))
-    return {"bindings": bindings, "rows": rows, "unbound": unbound}
+    invalid = [o.Name for o in doc.Objects if "Invalid" in o.State and _body_of(o) is not None
+               and _body_of(o).Name in bodies]
+    return {"bindings": bindings, "rows": rows, "unbound": unbound, "invalid": invalid}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -701,11 +740,15 @@ def _read_csv(path, delimiter):
         rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True))
     except csv.Error as e:
         raise ValueError("%s: %s" % (MSG_UNREADABLE, e))
+    rows = [row for row in rows if any(cell.strip() != "" for cell in row)]  # blank rows are not rows
     grid = {}
     for r, row in enumerate(rows, 1):
         for c, cell in enumerate(row, 1):
-            if cell.strip() != "":
-                grid[_address(c, r)] = cell.strip()
+            text = cell.strip()
+            if text != "" and delimiter != "," and r > 1 and c > 1:
+                text = DECIMAL_COMMA.sub(r"\1.\2\3", text)
+            if text != "":
+                grid[_address(c, r)] = text
     return grid
 
 
@@ -778,3 +821,4 @@ def exportTable(cfg, path):
         for line in rows:
             writer.writerow(line)
     return path
+

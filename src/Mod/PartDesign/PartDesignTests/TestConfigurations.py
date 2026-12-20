@@ -525,3 +525,68 @@ class TestConfigurations(unittest.TestCase):
         for fn, args in ((PC.activate, (cfg, "M")), (PC.checkConfigurations, (cfg,)), (PC.reloadTable, (cfg,)),
                          (PC.bind, (cfg, self.f["Pad1"], "Radius", "len"))):
             self.refused(PC.MSG_SHEET, fn, *args)
+
+    # -- R0 ---------------------------------------------------------------------------------
+    def test_r0_solids_reported(self):
+        cfg, body = self.model()
+        out = PC.activate(cfg, "M")
+        self.assertEqual(out["solids"], {"Body": 1})
+        self.assertEqual(set(out), {"active", "bodies", "solids"})
+
+    def test_r0_already_invalid_object(self):
+        cfg, body = self.model()
+        PC.activate(cfg, "S")
+        for j, v in enumerate(ROWS["S"]):
+            self.sheet.set(chr(66 + j) + "6", str(30 if j == 4 else v))
+        self.sheet.set("A6", "Bad")
+        PC.reloadTable(cfg)
+        # break the model so that the fillet is invalid before any switch
+        self.sheet.set("F2", "30")
+        self.doc.recompute()
+        self.assertIn("Invalid", self.f["Fillet"].State)
+        report = PC.checkConfigurations(cfg)
+        self.assertIn("Fillet", report["invalid"])
+        msg = self.refused("the configuration Bad failed", PC.activate, cfg, "Bad")
+        self.assertIn("Fillet was already invalid before the switch", msg)
+        self.sheet.set("F2", "1")
+        self.doc.recompute()
+        PC.activate(cfg, "M")
+        self.assertAlmostEqual(sig(body)[0], VOLUME["M"], delta=1e-6)
+        self.assertEqual(PC.checkConfigurations(cfg)["invalid"], [])
+
+    def test_r0_switch_from_broken_row_to_good(self):
+        cfg, body = self.model()
+        self.sheet.set("F2", "30")
+        self.doc.recompute()
+        self.assertIn("Invalid", self.f["Fillet"].State)
+        out = PC.activate(cfg, "M")
+        self.assertEqual(out["active"], "M")
+        self.assertAlmostEqual(sig(body)[0], VOLUME["M"], delta=1e-6)
+
+    def test_r0_csv_blank_rows_and_decimal_comma(self):
+        cfg, body = self.model()
+        lines = [";".join(("name",) + HEADER)]
+        for n, row in ROWS.items():
+            cells = ["%s mm" % str(v).replace(".", ",") if j < 7 else str(v) for j, v in enumerate(row)]
+            lines.append(";".join([n] + cells))
+            lines.append(";;;;;")
+            lines.append("")
+        path = os.path.join(self.dir, "dc.csv")
+        open(path, "w", newline="").write("\r\n".join(lines) + "\r\n")
+        PC.importTable(cfg, path)
+        self.assertEqual(list(cfg.Names), ["S", "M", "B", "N"])
+        PC.activate(cfg, "B")
+        self.assertAlmostEqual(sig(body)[0], VOLUME["B"], delta=1e-6)
+        raw = PC._read_csv(self.write_csv("name;a\nS;1,5\nT;-2,25 mm\nU;=1,5\n", ";"), ";")
+        self.assertEqual([raw["B2"], raw["B3"], raw["B4"]], ["1.5", "-2.25 mm", "=1,5"])
+        raw = PC._read_csv(self.write_csv("name\ta\nS\t1,5\n", "\t"), "\t")
+        self.assertEqual(raw["B2"], "1.5")
+        raw = PC._read_csv(self.write_csv('name,a\nS,"1,5"\n', ","), ",")
+        self.assertEqual(raw["B2"], "1,5")
+        raw = PC._read_csv(self.write_csv("name;a\n\n;\nS;1\n", ";"), None)
+        self.assertEqual(sorted(raw), ["A1", "A2", "B1", "B2"])
+
+    def write_csv(self, text, _delim):
+        path = os.path.join(self.dir, "x.csv")
+        open(path, "w", newline="").write(text)
+        return path
