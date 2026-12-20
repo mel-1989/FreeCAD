@@ -26,6 +26,7 @@
 #include <Base/Factory.h>
 #include <QPixmap>
 #include <QIcon>
+#include <QColor>
 
 // forward declaration
 class SoSFImage;
@@ -83,6 +84,14 @@ public:
     QIcon iconFromDefaultTheme(const char* name, const QIcon& fallback = QIcon());
     /// Retrieves a pixmap by name
     QPixmap pixmap(const char* name) const;
+    /** Sets the icon set of the active theme: \a folder below the "qss" search path, whose SVG
+     * files are used before the stock icons of the same name, with the two colours they are
+     * drawn with (ink #14213d and tint #3340e8) replaced by \a ink and \a tint. An empty
+     * folder switches the set off. Clears the caches when anything changes.
+     */
+    void setThemeIcons(const QString& folder, const QColor& ink, const QColor& tint);
+    /// True while a theme icon set is active
+    bool hasThemeIcons() const;
     /** Retrieves a pixmap by name and size created by an
      * scalable vector graphics (SVG).
      *
@@ -166,6 +175,8 @@ private:
     bool loadPixmap(const QString& path, QPixmap&) const;
     QPixmap findPixmapNoFallback(const char* name) const;
     QString findInExternalTheme(const QString& name) const;
+    QString findInThemeIcons(const QString& name) const;
+    bool loadThemePixmap(const QString& name, QPixmap& icon) const;
     void restoreCustomPaths();
     void configureUseIconTheme();
     void configureExternalTheme();

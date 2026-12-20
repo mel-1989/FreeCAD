@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <optional>
 
 #include <Inventor/SoFCPlacementIndicatorKit.h>
 
@@ -110,6 +111,7 @@
 #include <App/Document.h>
 #include <App/GeoFeatureGroupExtension.h>
 #include <Base/Console.h>
+#include <Base/ServiceProvider.h>
 #include <Base/Exception.h>
 #include <Base/FileInfo.h>
 #include <Base/Sequencer.h>
@@ -149,6 +151,7 @@
 #include "SoFCVectorizeSVGAction.h"
 #include "SoFCVectorizeU3DAction.h"
 #include "SoTouchEvents.h"
+#include "StyleParameters/ParameterManager.h"
 #include "SpaceballEvent.h"
 #include "SpaceMouseParameter.h"
 #include "View3DViewerPy.h"
@@ -1835,6 +1838,7 @@ void View3DInventorViewer::setEditingViewProvider(Gui::ViewProvider* vp, int Mod
 #endif
 
     addEventCallback(SoEvent::getClassTypeId(), Gui::ViewProvider::eventCallback, this->editViewProvider);
+    updateEditBackground();
 }
 
 /// reset from edit mode
@@ -1859,6 +1863,7 @@ void View3DInventorViewer::resetEditingViewProvider()
             this->editViewProvider
         );
         this->editViewProvider = nullptr;
+        updateEditBackground();
     }
 }
 
@@ -1978,7 +1983,25 @@ void View3DInventorViewer::handleEventCB(void* userdata, SoEventCallback* n)
     SoGLWidgetElement::set(action->getState(), qobject_cast<QOpenGLWidget*>(that->getGLWidget()));
 }
 
+void View3DInventorViewer::setBackgroundColor(const QColor& color)
+{
+    if (editBackground.active) {
+        editBackground.flat = color;
+        return;
+    }
+    Quarter::QuarterWidget::setBackgroundColor(color);
+}
+
 void View3DInventorViewer::setGradientBackground(View3DInventorViewer::Background grad)
+{
+    if (editBackground.active) {
+        editBackground.gradient = grad;
+        return;
+    }
+    applyGradientBackground(grad);
+}
+
+void View3DInventorViewer::applyGradientBackground(View3DInventorViewer::Background grad)
 {
     switch (grad) {
         case Background::NoGradient:
@@ -2014,8 +2037,29 @@ View3DInventorViewer::Background View3DInventorViewer::getGradientBackground() c
     return Background::RadialGradient;
 }
 
+void View3DInventorViewer::applyGradientBackgroundColors(
+    const SbColor& from,
+    const SbColor& to,
+    const SbColor& mid,
+    bool useMid
+)
+{
+    if (useMid) {
+        pcBackGround->setColorGradient(from, to, mid);
+    }
+    else {
+        pcBackGround->setColorGradient(from, to);
+    }
+}
+
 void View3DInventorViewer::setGradientBackgroundColor(const SbColor& fromColor, const SbColor& toColor)
 {
+    if (editBackground.active) {
+        editBackground.from = fromColor;
+        editBackground.to = toColor;
+        editBackground.useMid = false;
+        return;
+    }
     pcBackGround->setColorGradient(fromColor, toColor);
 }
 
@@ -2025,7 +2069,54 @@ void View3DInventorViewer::setGradientBackgroundColor(
     const SbColor& midColor
 )
 {
+    if (editBackground.active) {
+        editBackground.from = fromColor;
+        editBackground.to = toColor;
+        editBackground.mid = midColor;
+        editBackground.useMid = true;
+        return;
+    }
     pcBackGround->setColorGradient(fromColor, toColor, midColor);
+}
+
+void View3DInventorViewer::updateEditBackground()
+{
+    std::optional<QColor> wash;
+    if (editViewProvider
+        && editViewProvider->isDerivedFrom(Base::Type::fromName("SketcherGui::ViewProviderSketch"))) {
+        if (auto* manager = Base::provideService<StyleParameters::ParameterManager>()) {
+            if (auto color = StyleParameters::valueAs<Base::Color>(
+                    manager->resolve("SketchEditBackgroundColor")
+                )) {
+                wash = color->asValue<QColor>();
+            }
+        }
+    }
+
+    if (wash) {
+        if (!editBackground.active) {
+            editBackground.flat = backgroundColor();
+            editBackground.gradient = getGradientBackground();
+            editBackground.from = pcBackGround->fromColor.getValue();
+            editBackground.to = pcBackGround->toColor.getValue();
+            editBackground.mid = pcBackGround->midColor.getValue();
+            editBackground.useMid = pcBackGround->useMidColor.getValue();
+            editBackground.active = true;
+        }
+        Quarter::QuarterWidget::setBackgroundColor(*wash);
+        applyGradientBackground(Background::NoGradient);
+    }
+    else if (editBackground.active) {
+        editBackground.active = false;
+        Quarter::QuarterWidget::setBackgroundColor(editBackground.flat);
+        applyGradientBackgroundColors(
+            editBackground.from,
+            editBackground.to,
+            editBackground.mid,
+            editBackground.useMid
+        );
+        applyGradientBackground(editBackground.gradient);
+    }
 }
 
 void View3DInventorViewer::setEnabledFPSCounter(bool on)
@@ -3098,8 +3189,8 @@ QImage View3DInventorViewer::renderToImage(const RenderImageOptions& options)
     auto restoreBackground = qScopeGuard(
         [this, overrideBackground, previousBackground, previousGradient]() {
             if (overrideBackground) {
-                setBackgroundColor(previousBackground);
-                setGradientBackground(previousGradient);
+                Quarter::QuarterWidget::setBackgroundColor(previousBackground);
+                applyGradientBackground(previousGradient);
             }
         }
     );
@@ -3109,8 +3200,8 @@ QImage View3DInventorViewer::renderToImage(const RenderImageOptions& options)
             // force an opaque background color for the keying pass to match against
             opaqueBackground.setRgb(maxAlpha, maxAlpha, maxAlpha);
         }
-        setBackgroundColor(opaqueBackground);
-        setGradientBackground(Background::NoGradient);
+        Quarter::QuarterWidget::setBackgroundColor(opaqueBackground);
+        applyGradientBackground(Background::NoGradient);
     }
 
     if (!renderToFramebuffer(&fbo, options)) {

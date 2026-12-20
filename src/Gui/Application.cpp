@@ -28,8 +28,11 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QColor>
 #include <QDir>
 #include <QEvent>
+#include <QFontDatabase>
+#include <QSet>
 #include <QFileInfo>
 #include <QLocale>
 #include <QMessageBox>
@@ -72,6 +75,7 @@
 #include "ApplicationPy.h"
 #include "AxisOriginPy.h"
 #include "BitmapFactory.h"
+#include "Action.h"
 #include "Command.h"
 #include "CommandActionPy.h"
 #include "CommandPy.h"
@@ -432,6 +436,117 @@ void qtInvokeOnMain(std::function<void()>&& fn, bool blocking)
 }
 
 }  // namespace Gui
+
+namespace
+{
+// Resources a theme can bring along, each switched on by its own style parameter so that a
+// theme without the parameter behaves as before:
+//   IconThemeFolderName          folder of SVG icons below the style sheet search path
+//   IconInkColor, IconTintColor  replace the ink and tint colours those icons are drawn with
+//   ApplicationFontsFolderName   folder with font files, registered with the application
+std::string themeString(Gui::StyleParameters::ParameterManager* manager, const char* name)
+{
+    auto value = manager->resolve(name);
+    if (!value) {
+        return {};
+    }
+    if (const auto* text = value->tryGet<std::string>()) {
+        return *text;
+    }
+    return value->toString();
+}
+
+QColor themeColor(Gui::StyleParameters::ParameterManager* manager, const char* name, QColor fallback)
+{
+    auto color = Gui::StyleParameters::valueAs<Base::Color>(manager->resolve(name));
+    return color ? color->asValue<QColor>() : fallback;
+}
+
+void registerThemeFonts(const QString& folder)
+{
+    static QSet<QString> registered;
+    if (folder.isEmpty()) {
+        return;
+    }
+    for (const QString& base : QDir::searchPaths(QStringLiteral("qss"))) {
+        if (base.startsWith(QLatin1Char(':'))) {
+            continue;
+        }
+        QDir dir(QDir(base).absoluteFilePath(folder));
+        const auto files = dir.entryInfoList({QStringLiteral("*.ttf"), QStringLiteral("*.otf")}, QDir::Files);
+        for (const QFileInfo& file : files) {
+            const QString family = file.completeBaseName();
+            if (registered.contains(family)) {
+                continue;
+            }
+            if (QFontDatabase::addApplicationFont(file.absoluteFilePath()) >= 0) {
+                registered.insert(family);
+            }
+            else {
+                Base::Console().warning("Cannot load theme font {}\n", file.fileName().toStdString());
+            }
+        }
+    }
+}
+
+void applyThemeResources(Gui::Application& app)
+{
+    auto* manager = app.styleParameterManager();
+    if (!manager) {
+        return;
+    }
+
+    const QString iconFolder = QString::fromStdString(themeString(manager, "IconThemeFolderName"));
+    Gui::BitmapFactory().setThemeIcons(
+        iconFolder,
+        themeColor(manager, "IconInkColor", QColor(0x14, 0x21, 0x3d)),
+        themeColor(manager, "IconTintColor", QColor(0x33, 0x40, 0xe8))
+    );
+
+    registerThemeFonts(QString::fromStdString(themeString(manager, "ApplicationFontsFolderName")));
+}
+
+// setThemeIcons() drops the cached pixmaps; this gives the toolbar and menu actions the new
+// ones. Tree and other views that already hold an icon pick it up the next time they rebuild it.
+void refreshCommandIcons(Gui::Application& app)
+{
+    const auto commands = app.commandManager().getAllCommands();
+    for (Gui::Command* cmd : commands) {
+        Gui::Action* action = cmd->getAction();
+        const char* pixmap = cmd->getPixmap();
+        if (action && pixmap && *pixmap) {
+            action->setIcon(Gui::BitmapFactory().iconFromTheme(pixmap));
+        }
+    }
+    // Drop-down members that are not commands of their own are named after their icon
+    for (Gui::Command* cmd : commands) {
+        auto* group = qobject_cast<Gui::ActionGroup*>(cmd->getAction());
+        if (!group) {
+            continue;
+        }
+        const QList<QAction*> members = group->actions();
+        for (QAction* member : members) {
+            const QByteArray name = member->objectName().toUtf8();
+            if (!name.isEmpty()) {
+                const QIcon icon = Gui::BitmapFactory().iconFromTheme(name.constData());
+                if (!icon.isNull()) {
+                    member->setIcon(icon);
+                }
+            }
+        }
+        const char* pixmap = cmd->getPixmap();
+        if (!members.isEmpty() && !(pixmap && *pixmap)) {
+            const int index = group->property("defaultAction").toInt();
+            group->setIcon(members.at(index >= 0 && index < members.size() ? index : 0)->icon());
+        }
+    }
+    for (Gui::Command* cmd : commands) {
+        if (cmd->getAction()) {
+            cmd->languageChange();  // group commands take the icon of their active member
+        }
+    }
+}
+}  // namespace
 
 void Application::initStyleParameterManager()
 {
@@ -2778,6 +2893,20 @@ void Application::setStyleSheet(const QString& qssFile, bool tiledBackground)
     Gui::MainWindow* mw = getMainWindow();
     auto mdi = mw->findChild<QMdiArea*>();
     mdi->setProperty("showImage", tiledBackground);
+
+    const bool hadThemeIcons = BitmapFactory().hasThemeIcons();
+    applyThemeResources(*this);
+    if (!d->startingUp && (hadThemeIcons || BitmapFactory().hasThemeIcons())) {
+        refreshCommandIcons(*this);
+    }
+    if (!d->startingUp) {
+        // the theme may bring or drop a sketch edit background; the viewers pick it up now
+        for (QWidget* window : mw->windows()) {
+            if (auto* view = qobject_cast<View3DInventor*>(window)) {
+                view->getViewer()->updateEditBackground();
+            }
+        }
+    }
 
     // Qt's style sheet doesn't support it to define the link color of a QLabel
     // or in the property editor when an expression is set because therefore the
