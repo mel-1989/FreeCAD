@@ -966,6 +966,18 @@ void ToolBarManager::saveState() const
                     placed->RemoveBool(toolbarName.constData());
                 }
             }
+            else if (!isTopRowToolBar(toolbar->objectName())
+                     && getMainWindow()->toolBarArea(toolbar) == Qt::BottomToolBarArea) {
+                // after a docking theme: a toolbar still at the bottom now is the user's own
+                auto mainGroup = App::GetApplication().GetUserParameter().GetGroup(
+                    "BaseApp/MainWindow");
+                if (mainGroup->HasGroup("ToolbarAreas")) {
+                    auto areas = mainGroup->GetGroup("ToolbarAreas");
+                    if (areas->GetBool("Docked", false)) {
+                        areas->SetInt(toolbarName.constData(), Qt::BottomToolBarArea);
+                    }
+                }
+            }
         }
     }
 }
@@ -1302,6 +1314,7 @@ void ToolBarManager::applyThemeToolbars()
     auto autoPlaced = areas->GetGroup("ThemePlaced");
     auto* mainWindow = getMainWindow();
     int topWidth = 0;
+    const bool wasDocked = areas->GetBool("Docked", false);
 
     for (ToolBar* toolbar : toolBars()) {
         toolbar->setHugContents(hugOn);
@@ -1337,7 +1350,8 @@ void ToolBarManager::applyThemeToolbars()
                 toolbar->setVisible(!wasHidden);
             }
         }
-        else if (placed) {
+        else if (placed || (wasDocked && area == Qt::BottomToolBarArea
+                            && areas->GetInt(name.c_str(), 0) == 0)) {
             if (area == Qt::BottomToolBarArea) {
                 const bool wasHidden = toolbar->isHidden();
                 mainWindow->removeToolBarBreak(toolbar);
@@ -1347,23 +1361,33 @@ void ToolBarManager::applyThemeToolbars()
                     // break the rows the way a first start does, by the estimated width
                     const int estimate = toolbar->findChildren<QToolButton*>().size()
                         * toolbar->iconSize().width();
-                    if (topWidth > 0 && topWidth + estimate > mainWindow->width()) {
+                    topWidth += estimate;
+                    if (topWidth > mainWindow->width()) {
                         mainWindow->insertToolBarBreak(toolbar);
                         topWidth = 0;
                     }
-                    topWidth += estimate;
                 }
             }
             autoPlaced->RemoveBool(name.c_str());
         }
     }
 
+    if (bottom) {
+        // Qt keeps the saved place of a toolbar that does not exist yet, so a later workbench
+        // can still come up at the bottom after the theme is gone: remember to move it
+        areas->SetBool("Docked", true);
+    }
     if (!bottom) {
         // the theme left nothing behind: a toolbar not alive now is created at the top anyway
-        areas->RemoveGrp("ThemePlaced");
-        if (areas->GetInts().empty()) {
-            App::GetApplication().GetUserParameter().GetGroup("BaseApp/MainWindow")->RemoveGrp(
-                "ToolbarAreas");
+        areas->RemoveGrp("ThemePlaced");  // "Docked" stays: see above
+        // Qt applies the saved place of a late toolbar after it is shown: look again once
+        static bool inRerun = false;
+        if (wasDocked && !inRerun) {
+            QTimer::singleShot(400, this, [this]() {
+                inRerun = true;
+                applyThemeToolbars();
+                inRerun = false;
+            });
         }
     }
 

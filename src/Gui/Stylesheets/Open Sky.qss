@@ -121,6 +121,11 @@ QDialog {
   background-color: @DialogBackgroundColor;
 }
 
+/* an undocked panel is a window of its own: give it the dialog ground, its content is transparent */
+QDockWidget:floating, QDockWidget:floating > QWidget {
+  background-color: @DialogBackgroundColor;
+}
+
 /* QDialog#Gui__Dialog__DlgPreferences { /*Preferences dialog her if you need it*/
   /* background-color: @ButtonTopBackgroundColor;
 }

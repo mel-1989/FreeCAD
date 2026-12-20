@@ -236,9 +236,9 @@ bool PreferencePack::restorePrevious(const Base::Reference<ParameterGrp>& userBa
     }
     if (overlayRecorded) {
         if (auto docks = findGroup(userBase, "MainWindow/DockWindows")) {
-            for (const auto& [key, value] : docks->GetIntMap()) {
-                if (key.rfind("Std_", 0) == 0 && value == 0) {
-                    docks->RemoveInt(key.c_str());
+            for (const auto& [key, value] : docks->GetBoolMap()) {
+                if (key.rfind("Std_", 0) == 0 && !value) {
+                    docks->RemoveBool(key.c_str());
                 }
             }
         }

@@ -152,6 +152,31 @@ TEST_F(PreferenceRestoreTest, restoresValuesAndAbsenceAndKeepsUserChanges)
     EXPECT_FALSE(Gui::PreferencePack::restorePrevious(user));  // nothing left to restore
 }
 
+TEST_F(PreferenceRestoreTest, hiddenDockFlagsLeftByAnOverlayThemeAreDropped)
+{
+    auto mgr = ParameterManager::Create();
+    mgr->CreateDocument();
+    auto user = mgr->GetGroup("BaseApp");
+    auto docks = user->GetGroup("MainWindow/DockWindows");
+
+    auto packMgr = ParameterManager::Create();
+    packMgr->CreateDocument();
+    auto pack = packMgr->GetGroup("BaseApp");
+    pack->GetGroup("MainWindow/DockWindows/OverlayLeft")->SetASCII("Widgets", "Tree view,");
+
+    Gui::PreferencePack::recordPrevious(user, pack);
+    pack->insertTo(user);
+    docks->SetBool("Std_TreeView", false);      // saved while the tree lived in the overlay
+    docks->SetBool("Std_PropertyView", false);
+    docks->SetBool("Std_ComboView", true);      // visible: stays
+
+    EXPECT_TRUE(Gui::PreferencePack::restorePrevious(user));
+    EXPECT_EQ(docks->GetBool("Std_TreeView", true), true);  // gone, so the default shows
+    EXPECT_EQ(docks->GetBool("Std_PropertyView", true), true);
+    EXPECT_TRUE(docks->GetBool("Std_ComboView", false));
+    EXPECT_TRUE(docks->GetBoolMap().size() == 1);
+}
+
 TEST_F(PreferenceRestoreTest, switchingBetweenTwoPacksKeepsTheOriginal)
 {
     auto mgr = ParameterManager::Create();
