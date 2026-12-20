@@ -3028,5 +3028,3 @@ QMainWindow[sketchEditing="true"] QToolBar, QMainWindow[sketchEditing="true"] QS
 QMainWindow[sketchEditing="true"] QTabBar#mdiAreaTabBar::tab:selected { border: 1px solid @FieldBorder; }
 QTreeView::item { border-radius: 10px; }
 Gui--PropertyEditor--PropertyEditor { qproperty-gridColor: @GridHair; qproperty-nameTextColor: @Ink2; }
-/* the row fill left of the item is painted with the selection colour; the chip is the only mark */
-QTreeView { selection-background-color: transparent; }
