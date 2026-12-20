@@ -510,14 +510,37 @@ void applyThemeResources(Gui::Application& app)
 // ones. Tree and other views that already hold an icon pick it up the next time they rebuild it.
 void refreshCommandIcons(Gui::Application& app)
 {
-    for (Gui::Command* cmd : app.commandManager().getAllCommands()) {
+    const auto commands = app.commandManager().getAllCommands();
+    for (Gui::Command* cmd : commands) {
         Gui::Action* action = cmd->getAction();
         const char* pixmap = cmd->getPixmap();
         if (action && pixmap && *pixmap) {
             action->setIcon(Gui::BitmapFactory().iconFromTheme(pixmap));
         }
     }
-    for (Gui::Command* cmd : app.commandManager().getAllCommands()) {
+    // Drop-down members that are not commands of their own are named after their icon
+    for (Gui::Command* cmd : commands) {
+        auto* group = qobject_cast<Gui::ActionGroup*>(cmd->getAction());
+        if (!group) {
+            continue;
+        }
+        const QList<QAction*> members = group->actions();
+        for (QAction* member : members) {
+            const QByteArray name = member->objectName().toUtf8();
+            if (!name.isEmpty()) {
+                const QIcon icon = Gui::BitmapFactory().iconFromTheme(name.constData());
+                if (!icon.isNull()) {
+                    member->setIcon(icon);
+                }
+            }
+        }
+        const char* pixmap = cmd->getPixmap();
+        if (!members.isEmpty() && !(pixmap && *pixmap)) {
+            const int index = group->property("defaultAction").toInt();
+            group->setIcon(members.at(index >= 0 && index < members.size() ? index : 0)->icon());
+        }
+    }
+    for (Gui::Command* cmd : commands) {
         if (cmd->getAction()) {
             cmd->languageChange();  // group commands take the icon of their active member
         }

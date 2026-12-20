@@ -123,7 +123,7 @@ NAMES = {
     "new": ["document-new"], "open": ["document-open"], "save": ["document-save"],
     "undo": ["edit-undo"], "redo": ["edit-redo"], "recompute": ["view-refresh"],
     # view toolbar
-    "fitall": ["zoom-all"], "fitsel": ["zoom-selection"], "iso": ["view-isometric"],
+    "fitall": ["zoom-all"], "fitsel": ["zoom-selection"], "iso": ["view-axonometric"],
     "front": ["view-front"], "drawstyle": ["DrawStyleAsIs"], "section": ["Std_ToggleClipPlane"],
     "measure": ["umf-measurement"],
     # Part Design: helpers
