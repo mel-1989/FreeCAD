@@ -142,8 +142,7 @@ class TestWrap(Fixture, unittest.TestCase):
             self.assertEqual(body.Tip, fp)
             self.assertEqual(fp.TypeId, W.TYPE_IDS[kind])
             self.assertFalse(fp.AddSubShape.isNull())
-            if kind == "Raise":
-                self.assertAlmostEqual(fp.AddSubShape.Volume, 420.0, delta=1e-5)
+            self.assertAlmostEqual(fp.AddSubShape.Volume, abs(change), delta=1e-5)  # the tool is exactly the material added or removed
 
     def test_w1_raise_adds_the_closed_form_volume_on_the_tool_too(self):
         doc = self.new_doc()

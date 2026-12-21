@@ -361,8 +361,7 @@ class Wrap:
         if kind == "Raise":
             lo, hi = (radius, radius + depth) if side > 0 else (radius - depth, radius)
         elif kind == "Engrave":
-            over = min(1.0, radius / 2.0)
-            lo, hi = (radius - depth, radius + over) if side > 0 else (radius - over, radius + depth)
+            lo, hi = (radius - depth, radius) if side > 0 else (radius, radius + depth)
         else:
             lo = hi = radius  # only the face at the radius is used
         surface = wrap_surface(faces, radius, c, a, d, tau, s_mid)
