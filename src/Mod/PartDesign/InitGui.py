@@ -73,6 +73,9 @@ class PartDesignWorkbench(Workbench):
         # dome, rib and indent commands and panels (cad-fork G15 slice 3b)
         import PartDesignFeaturesGui  # noqa: F401
 
+        # wrap a sketch on a cylindrical face (cad-fork G15 slice 9a)
+        import PartDesignWrapGui  # noqa: F401
+
         # library feature commands and insert panel (cad-fork G15 slice 6b)
         import PartDesignLibraryGui  # noqa: F401
 

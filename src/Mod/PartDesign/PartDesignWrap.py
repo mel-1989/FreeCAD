@@ -18,7 +18,6 @@ documentation (``Geom2d_BSplineCurve``, ``BRepBuilderAPI_MakeFace`` on a surface
 """
 
 import math
-import os
 
 import FreeCAD
 import Part
@@ -433,6 +432,7 @@ def makeWrap(body, sketch, face_ref, type="Raise", depth=1.0, reverse=False, nam
     Wrap(fp)
     _attach_view(fp, ViewProviderEngrave if type == "Engrave" else ViewProviderWrap)
     fp.Type = type
+    fp.setPropertyStatus("Type", "ReadOnly")  # the type fixes the feature's class
     fp.Profile = sketch
     obj, sub = face_ref
     fp.Face = (obj, [sub] if isinstance(sub, str) else list(sub))

@@ -588,11 +588,12 @@ class TestConfigurationsGui(unittest.TestCase):
         import PartDesignFeaturesGui as FG
         import PartDesignLibraryGui as LG
         import PartDesignMultibodyGui as MG
+        import PartDesignWrapGui as WG
 
-        for module in (FG, LG, CG):
+        for module in (FG, WG, LG, CG):
             self.assertFalse(hasattr(module, "_manipulator"), module.__name__)
         self.assertIsNotNone(MG._manipulator)
-        order = [n for m in (MG, FG, LG, CG) for n, _c in m.COMMANDS]
+        order = [n for m in (MG, FG, WG, LG, CG) for n, _c in m.COMMANDS]
         self.assertEqual(MG._Manipulator.names, order)
         FreeCADGui.activateWorkbench("PartDesignWorkbench")
         pump()

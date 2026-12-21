@@ -478,10 +478,13 @@ class TestWrap(Fixture, unittest.TestCase):
         doc = self.new_doc()
         body, pad = self.pad(doc)
         fp, _sk = self.wrap(body, pad, rect(20, 10), "Raise", 2.0)
+        self.assertIn("ReadOnly", fp.getPropertyStatus("Type"))
+        # the property editor cannot change it; a script that does is refused, the feature is never recomputed as the other type
         fp.Type = "Engrave"
         doc.recompute()
         self.assertIn("Invalid", fp.State)
         self.assertIn("Type cannot be changed", fp.getStatusString())
+        self.assertTrue(fp.Shape.isNull())
         fp.Type = "Raise"
         doc.recompute()
         self.shape_ok(fp, SHAFT + 420.0)

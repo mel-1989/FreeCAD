@@ -58,6 +58,9 @@ from PartDesignTests.TestLibraryGui import TestLibraryGui
 # Configurations GUI (cad-fork G15 slice 7b)
 from PartDesignTests.TestConfigurationsGui import TestConfigurationsGui
 
+# Wrap a sketch on a cylinder, panel (cad-fork G15 slice 9a)
+from PartDesignTests.TestWrapGui import TestWrapGui
+
 
 # timer runs this class in order to access modal dialog
 class CallableCheckWorkflow:

@@ -33,12 +33,14 @@ set(PartDesign_MultibodyIcons
     MultibodyIcons/PartDesign_SaveLibrary.svg
     MultibodyIcons/PartDesign_InsertLibrary.svg
     MultibodyIcons/PartDesign_Configurations.svg
+    MultibodyIcons/PartDesign_Wrap.svg
 )
 
 if(BUILD_GUI)
     list (APPEND PartDesign_Scripts
           PartDesignMultibodyGui.py
           PartDesignFeaturesGui.py
+          PartDesignWrapGui.py
           PartDesignLibraryGui.py
           PartDesignConfigurationsGui.py
           InitGui.py
@@ -113,6 +115,7 @@ if(BUILD_GUI)
         PartDesignTests/TestBoundaryGui.py
         PartDesignTests/TestLibraryGui.py
         PartDesignTests/TestConfigurationsGui.py
+        PartDesignTests/TestWrapGui.py
     )
 endif(BUILD_GUI)
 

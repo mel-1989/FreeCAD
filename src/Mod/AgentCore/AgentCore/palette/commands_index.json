@@ -582,6 +582,7 @@
 {"menu": "Twisted sweep", "name": "PartDesign_TwistSweep", "tip": "Sweep a closed sketch along a line or arc while it turns and scales, and add the result to the body", "wb": "PartDesignWorkbench"},
 {"menu": "Shaft Design Wizard", "name": "PartDesign_WizardShaft", "tip": "Starts the shaft design wizard", "wb": "PartDesignWorkbench"},
 {"menu": "Shaft design wizard...", "name": "PartDesign_WizardShaftCallBack", "tip": "Start the shaft design wizard", "wb": "PartDesignWorkbench"},
+{"menu": "Wrap sketch on face...", "name": "PartDesign_Wrap", "tip": "Lay the closed regions of a sketch on a cylindrical face and raise them, engrave them or imprint them as lines", "wb": "PartDesignWorkbench"},
 {"menu": "Boolean Operation", "name": "Part_Boolean", "tip": "Applies a boolean operation with the selected shapes", "wb": "PartWorkbench"},
 {"menu": "Boolean Fragments", "name": "Part_BooleanFragments", "tip": "Creates a boolean union which is sliced at the intersections of the selected shapes", "wb": "PartWorkbench"},
 {"menu": "Cube", "name": "Part_Box", "tip": "Creates a solid cube", "wb": "PartWorkbench"},
