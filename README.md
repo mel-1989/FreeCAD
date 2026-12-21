@@ -1,113 +1,89 @@
-<a href="https://freecad.org"><img src="/src/Gui/Icons/freecad.svg" height="100px" width="100px"></a>
+# BlueSky
 
-### Your own 3D Parametric Modeler
+BlueSky is an experimental fork of [FreeCAD](https://www.freecad.org), the open-source parametric 3D modeler. It adds the tools that people coming from SOLIDWORKS tend to miss: sheet metal, weldments, pipe and harness routing, mould tools, multibody parts, assembly checks and motion studies, a document vault, and references that hold up when the model changes.
 
-[Website](https://www.freecad.org) •
-[Documentation](https://freecad.org/docs/) •
-[Forum](https://forum.freecad.org/) •
-[Bug tracker](https://github.com/FreeCAD/FreeCAD/issues) •
-[Git repository](https://github.com/FreeCAD/FreeCAD) •
-[Blog](https://www.freecad.org/news/)
+Most of the code that differs from FreeCAD was written by AI agents working under human direction, and each change had to pass FreeCAD's test suites and a separate review before it was merged. That is an unusual way to build CAD software, so it needs people who know CAD well to say where it is wrong.
 
+> [!IMPORTANT]
+> This is an early test build. Use it on copies of your files, expect rough edges, and do not rely on it for production work. It is not an official FreeCAD release and is not affiliated with the FreeCAD project or with Dassault Systèmes.
 
-[![Release](https://img.shields.io/github/release/freecad/freecad.svg)](https://github.com/freecad/freecad/releases/latest) [![Crowdin](https://d322cqt584bo4o.cloudfront.net/freecad/localized.svg)](https://crowdin.com/project/freecad)
+## Status
 
-<img src="/.github/images/partdesign.jpg" width="800"/>
+| | |
+|---|---|
+| Stage | Early testing with a small group. No stable release yet |
+| Based on | FreeCAD 27.1 development branch, last synced with upstream on 2026-12-01 |
+| Size of the fork | 963 commits on top of FreeCAD, 107 new commands, 5 new workbenches |
+| Tested on | macOS on Apple Silicon. Linux and Windows build recipes exist but have not been tried with this fork |
+| Installers | None yet. You build it from source with four commands ([Install](docs/bluesky/INSTALL.md)) |
+| Name in the app | Still "FreeCAD" in the window title, the About box and the settings folder. The rename has only reached the documents so far |
+| Licence | LGPL-2.1-or-later, the same as FreeCAD |
 
-Overview
---------
+## What is different from FreeCAD
 
-* **Freedom to build what you want**  FreeCAD is an open-source parametric 3D
-modeler for designing real-life objects of any size. Parametric modeling lets
-you modify a design by changing parameters in its model history.
+The full list, with the menu name of every new command, is in [docs/bluesky/FEATURES.md](docs/bluesky/FEATURES.md). The short version:
 
-* **Create 3D from 2D and back** FreeCAD lets you sketch geometry-constrained
-2D shapes and use them as a base to build other objects. It also provides tools
-to adjust dimensions and create high-quality production drawings from 3D models.
+| Area | What BlueSky adds |
+|---|---|
+| Model robustness | A sketch, dimension or constraint follows its face or edge when the model changes. When it cannot, it reports the break and no longer jumps silently to a different face |
+| Sketcher | Diagnose an over-constrained sketch, fully define a sketch in one step, list the relations on any element, reusable sketch blocks with a library, and a much faster solver for very large sketches |
+| Part Design | Split a body into several, send a piece to its own body, insert a part into a new linked file, and dome, rib, indent, twisted sweep and boundary features |
+| Assembly | Interference check, replace a component and keep its joints, assembly-level cuts and holes, configurations, skeleton geometry shared between parts, and dynamic analysis with forces, springs, dampers and contact |
+| Sheet Metal (new workbench) | Base wall, bends, edge flange, hem, jog, corner relief, lofted bend, forming tools, convert a solid, unfold, and flat-pattern DXF export |
+| Weldment (new workbench) | Structural members from EN, AISC and JIS profiles, mitre and butt joints, gussets, end caps, weld beads and a cut list |
+| Routing (new workbench) | Pipe routes with fittings, a clash check and a pipe list, plus wire harnesses with a flat nailboard drawing |
+| Surfaces and moulds | Curvature, draft, zebra and isophote analysis, Gordon, two-rail and blend surfaces, control-point editing, and mould tools: parting surface, shut-offs, core and cavity, side actions and a mould base |
+| Drawings | Parts lists, hole and bend tables, revision blocks, sheet sets, and chain, baseline and ordinate dimension sets |
+| PMI and STEP | Author 3D annotations (PMI) on a part, and exchange them through STEP AP242, which is now the default STEP schema |
+| PDM (new workbench) | A vault with check-out and check-in, revisions, where-used and lifecycle states, and a save format made of text files that git can compare |
+| Everywhere | A command palette (Ctrl+Shift+K) that searches every command, plainer error messages, and faster handling of large assemblies |
+| For AI agents | A built-in MCP server, and a review panel where a person accepts or rejects what an agent changed, as one undo step |
 
-* **Designed for your needs** FreeCAD is designed to fit a wide range of uses
-including product design, mechanical engineering and architecture,
-whether you are a hobbyist, programmer, experienced CAD user, student or teacher.
+Some things are built but not in this branch yet, among them a new look for the app, automatic drawing layout and balloons, and a static stress study in one call. They are listed at the end of [FEATURES.md](docs/bluesky/FEATURES.md) so that nobody goes looking for them.
 
-* **Cross platform** FreeCAD runs on Windows, macOS and Linux operating systems.
+## Get it running
 
-* **Underlying technology**
-    * **OpenCASCADE** A powerful geometry kernel, the most important component of FreeCAD
-    * **Coin3D library** Open Inventor-compliant 3D scene representation model
-    * **Python** FreeCAD offers a broad Python API
-    * **Qt** Graphical user interface built with Qt
+You need a Mac with Apple Silicon, git, about 8 GB of free disk and [pixi](https://pixi.sh), which downloads the compilers and libraries for you. The build takes about 20 minutes on a recent Mac.
 
+```bash
+git clone --branch fork/main --depth 1 https://github.com/mel-1989/FreeCAD.git bluesky
+cd bluesky
+pixi run configure-release
+pixi run build-release
+```
 
-Installing
-----------
+Then start it with its own settings folder, so that a FreeCAD you already have installed is left alone:
 
-Precompiled packages for stable releases are available for Windows, macOS and Linux on the
-[latest releases page](https://github.com/FreeCAD/FreeCAD/releases/latest).
+```bash
+FREECAD_USER_HOME="$HOME/bluesky-profile" pixi run freecad-release
+```
 
-On most Linux distributions, FreeCAD is also directly installable from the 
-software center application.
+[docs/bluesky/INSTALL.md](docs/bluesky/INSTALL.md) has the details: what to install first, how long each step takes, how to update, how to remove it, and what to do when a step fails.
 
-For weekly development releases visit the [releases page](https://github.com/FreeCAD/FreeCAD/releases/).
+## Testing and feedback
 
-Compiling
----------
+If you were invited to test, start with [docs/bluesky/TESTING.md](docs/bluesky/TESTING.md). It has a ten-minute first run, a list of things worth trying in each area, and what to put in a report.
 
-See the [Developers Handbook – Building FreeCAD](https://www.freecad.org/dev/setup/build/)
-for build instructions.
+Report problems in the [Issues](https://github.com/mel-1989/FreeCAD/issues) of this repository, or by replying to whoever invited you. Please do not report BlueSky problems to the FreeCAD bug tracker, forum or Discord. The FreeCAD volunteers did not write this code and should not have to support it.
 
+The most useful reports say what you did, what you expected from your experience with other CAD systems, and what happened instead, with the file attached.
 
-Reporting Issues
----------
+## How it is built
 
-To report an issue please:
+The work follows a written plan that splits the gap between FreeCAD and commercial CAD into modules, each with its own acceptance checks. For each piece, an agent writes the change on its own branch, a second agent that did not write it tries to break it, and a merge gate then builds the result and runs the Python and C++ test suites, a set of stored geometry comparisons and, for user-interface work, screenshot comparisons. A branch that fails any of these is not merged. At the last full count the fork passed 6,533 Python tests and 2,580 C++ tests with no new failures against stock FreeCAD.
 
-- Consider posting to the [Forum](https://forum.freecad.org), [Discord](https://discord.com/invite/w2cTKGzccC) channel, or [Reddit](https://www.reddit.com/r/FreeCAD) to verify the issue.
-- Search the existing [issues](https://github.com/FreeCAD/FreeCAD/issues) for potential duplicates.
-- Use the latest [development version](https://freecad.org/download/unstable/) of FreeCAD; 
-- Post version info from `Help > About FreeCAD > Copy to clipboard`.
-- Restart FreeCAD in safe mode `Help > Restart in safe mode` and try to reproduce the issue again. If the issue is resolved it can be fixed by deleting the FreeCAD config files.
-- Start recording a macro `Macro > Macro recording...` and repeat all steps. Stop recording after the issue occurs and upload the saved macro or copy the macro code in the issue.
-- Post a Step-By-Step explanation on how to recreate the issue.
-- Upload an example file (FCStd as ZIP file) to demonstrate the problem. 
+A change can pass every test and still be wrong in ways that only someone who uses CAD for a living would notice, which is why the fork is going to testers now.
 
-For more details see:
+The work is clean-room. Commercial CAD systems are used only as a yardstick for capability, described from public documentation and published standards. None of their code, file-format internals, interface text or icons is used.
 
-- [Reporting Issues and Requesting Features](https://github.com/FreeCAD/FreeCAD/issues/new/choose)
-- [Contributing](https://github.com/FreeCAD/FreeCAD/blob/main/CONTRIBUTING.md)
-- [Help Forum](https://forum.freecad.org/viewforum.php?f=3)
+## Relationship to FreeCAD
 
-Contributing Code
------------------
+BlueSky is built on FreeCAD, and this repository keeps all of FreeCAD's history and credit. Changes from upstream FreeCAD are merged in regularly.
 
-Read the [contribution process](CONTRIBUTING.md) and the
-[contributor guidelines](contrib/guidelines/README.md) for practical advice on architecture,
-code reuse, implementation, UI design, testing, and review. The guides link to relevant
-sections of the [Developers Handbook](https://www.freecad.org/dev) and FEPs.
+Nothing from this fork is being submitted to FreeCAD. The FreeCAD project's [AI policy](AI_POLICY.md) asks for contributions that a person fully understands and presents, and bulk agent-written changes do not meet that standard. If you want the stable, community-supported modeler, use [FreeCAD](https://www.freecad.org/downloads.php) itself. Its [wiki](https://wiki.freecad.org) and [forum](https://forum.freecad.org) remain the best place to learn the parts of BlueSky that are unchanged from FreeCAD, which is most of it.
 
-> [!NOTE]
-The [FPA](https://fpa.freecad.org) offers developers the opportunity
-to apply for a grant to work on projects of their choosing. Check
-[jobs and funding](https://fpa.freecad.org/programs/job-offers) to know more.
+## Licence and trademarks
 
+BlueSky is free software under the [GNU Lesser General Public License, version 2.1 or later](LICENSE), like FreeCAD. New files carry the same licence.
 
-Usage & Getting Help
---------------------
-
-The FreeCAD wiki contains documentation on general usage and Python scripting.
-View these pages for more information:
-
-- [Getting started](https://wiki.freecad.org/Getting_started)
-- [Features list](https://wiki.freecad.org/Feature_list)
-- [Frequent questions](https://wiki.freecad.org/FAQ/en)
-- [Workbenches](https://wiki.freecad.org/Workbenches)
-- [Scripting](https://wiki.freecad.org/Power_users_hub)
-- [Developers Handbook](https://www.freecad.org/dev)
-
-The [FreeCAD forum](https://forum.freecad.org) is a great place
-to find help and solve specific problems when learning to use FreeCAD.
-
----
-
-<p>This project receives generous infrastructure support from
-  <a href="https://www.kipro-pcb.com/">KiCad Services Corp.</a>
-</p>
+The FreeCAD name and logo belong to the FreeCAD project. SOLIDWORKS is a registered trademark of Dassault Systèmes SolidWorks Corporation. Both names are used here only to describe what this software is based on and what it is compared with.
