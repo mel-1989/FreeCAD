@@ -29,6 +29,7 @@
 #include <QMetaType>
 
 #include <FCGlobal.h>
+#include <Base/Parameter.h>
 
 #include "App/Metadata.h"
 
@@ -67,6 +68,34 @@ public:
      * Get the complete metadata object for this preference pack
      */
     App::Metadata metadata() const;
+
+    /**
+     * Name of the package.xml tag that makes a pack leave nothing behind: before such a pack
+     * is applied, the value (or absence) of every key it writes is recorded, and the next
+     * theme pack that is applied puts those values back first.
+     */
+    static constexpr const char* restoresPreviousTag = "restores-previous";
+
+    /// Group below BaseApp that holds the record
+    static constexpr const char* restoreGroupPath = "Preferences/Themes/Restore";
+
+    /**
+     * Records, for every key that \a packBase writes, what \a userBase held before: its value
+     * or its absence, and the value the pack is about to write. \a userBase and \a packBase are
+     * the BaseApp groups of the user parameters and of the pack's configuration.
+     */
+    static void recordPrevious(
+        const Base::Reference<ParameterGrp>& userBase,
+        const Base::Reference<ParameterGrp>& packBase
+    );
+
+    /**
+     * Puts the recorded values back and removes the record. A key whose value differs from
+     * what the pack wrote was changed by the user since and keeps the user's value.
+     * Does nothing if there is no record.
+     * \returns true if a record was found
+     */
+    static bool restorePrevious(const Base::Reference<ParameterGrp>& userBase);
 
 private:
     void applyConfigChanges() const;

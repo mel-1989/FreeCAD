@@ -52,6 +52,15 @@ from PartDesignTests.TestTwistSweepGui import TestTwistSweepGui
 # Boundary GUI (cad-fork G15 slice 5b)
 from PartDesignTests.TestBoundaryGui import TestBoundaryGui
 
+# Library GUI (cad-fork G15 slice 6b)
+from PartDesignTests.TestLibraryGui import TestLibraryGui
+
+# Configurations GUI (cad-fork G15 slice 7b)
+from PartDesignTests.TestConfigurationsGui import TestConfigurationsGui
+
+# Wrap a sketch on a cylinder, panel (cad-fork G15 slice 9a)
+from PartDesignTests.TestWrapGui import TestWrapGui
+
 
 # timer runs this class in order to access modal dialog
 class CallableCheckWorkflow:
@@ -323,6 +332,29 @@ class PartDesignTransformed(unittest.TestCase):
         Gui.runCommand("PartDesign_MultiTransform")
 
         App.closeDocument("PartDesignTransformed")
+
+
+class TestTransformOutsideBody(unittest.TestCase):
+    def setUp(self):
+        self.Doc = App.newDocument("TestTransformOutsideBody")
+        self.Body = self.Doc.addObject("PartDesign::Body", "Body")
+        self.Inside = self.Body.newObject("PartDesign::AdditiveBox", "Inside")
+        self.Outside = self.Doc.addObject("PartDesign::AdditiveBox", "Outside")
+        self.Doc.recompute()
+
+    def tearDown(self):
+        Gui.getDocument(self.Doc.Name).resetEdit()
+        App.closeDocument(self.Doc.Name)
+
+    def testTransformFeatureOutsideBody(self):
+        guiDoc = Gui.getDocument(self.Doc.Name)
+        self.assertTrue(guiDoc.setEdit(self.Outside.Name, 1))
+        self.assertEqual(guiDoc.getInEdit().Object, self.Outside)
+
+    def testTransformFeatureInsideBodyMovesBody(self):
+        guiDoc = Gui.getDocument(self.Doc.Name)
+        self.assertTrue(guiDoc.setEdit(self.Inside.Name, 1))
+        self.assertEqual(guiDoc.getInEdit().Object, self.Body)
 
 
 class CreateSketch(unittest.TestCase):

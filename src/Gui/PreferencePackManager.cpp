@@ -41,6 +41,9 @@
 #include <Application.h>
 #include <App/Application.h>
 
+#include <algorithm>
+#include <array>
+#include <optional>
 #include <ctime>  // For generating a timestamped filename
 #include <Base/ServiceProvider.h>
 #include <Dialogs/DlgThemeEditor.h>
@@ -88,6 +91,163 @@ std::string PreferencePack::name() const
     return _metadata.name();
 }
 
+namespace
+{
+using ParamType = ParameterGrp::ParamType;
+
+constexpr std::array<ParamType, 5> storedTypes = {
+    ParamType::FCText,
+    ParamType::FCBool,
+    ParamType::FCInt,
+    ParamType::FCUInt,
+    ParamType::FCFloat,
+};
+
+struct PackKey
+{
+    std::string path;
+    ParamType type;
+    std::string name;
+    std::string value;
+};
+
+void collectKeys(
+    const Base::Reference<ParameterGrp>& group,
+    const std::string& path,
+    std::vector<PackKey>& keys
+)
+{
+    for (ParamType type : storedTypes) {
+        for (const auto& [name, value] : group->GetAttributeMap(type)) {
+            keys.push_back({path, type, name, value});
+        }
+    }
+    for (const auto& child : group->GetGroups()) {
+        const std::string childPath = path.empty() ? child->GetGroupName()
+                                                   : path + "/" + child->GetGroupName();
+        if (childPath != PreferencePack::restoreGroupPath) {
+            collectKeys(child, childPath, keys);
+        }
+    }
+}
+
+// The group at \a path below \a root, or null; unlike GetGroup() it never creates one
+Base::Reference<ParameterGrp> findGroup(const Base::Reference<ParameterGrp>& root, const std::string& path)
+{
+    Base::Reference<ParameterGrp> group = root;
+    std::vector<std::string> parts;
+    boost::split(parts, path, boost::is_any_of("/"));
+    for (const auto& part : parts) {
+        if (part.empty()) {
+            continue;
+        }
+        if (!group->HasGroup(part.c_str())) {
+            return {};
+        }
+        group = group->GetGroup(part.c_str());
+    }
+    return group;
+}
+
+// The value of a key as stored, or nothing when the key is absent
+std::optional<std::string> currentValue(
+    const Base::Reference<ParameterGrp>& root,
+    const std::string& path,
+    ParamType type,
+    const std::string& name
+)
+{
+    auto group = findGroup(root, path);
+    if (!group) {
+        return std::nullopt;
+    }
+    for (const auto& [key, value] : group->GetAttributeMap(type)) {
+        if (key == name) {
+            return value;
+        }
+    }
+    return std::nullopt;
+}
+}  // namespace
+
+void PreferencePack::recordPrevious(
+    const Base::Reference<ParameterGrp>& userBase,
+    const Base::Reference<ParameterGrp>& packBase
+)
+{
+    std::vector<PackKey> keys;
+    collectKeys(packBase, "", keys);
+
+    auto record = userBase->GetGroup(restoreGroupPath);
+    record->Clear();
+    int index = 0;
+    for (const auto& key : keys) {
+        const auto previous = currentValue(userBase, key.path, key.type, key.name);
+        auto entry = record->GetGroup(("e" + std::to_string(index++)).c_str());
+        entry->SetASCII("Path", key.path);
+        entry->SetASCII("Type", ParameterGrp::TypeName(key.type));
+        entry->SetASCII("Name", key.name);
+        entry->SetASCII("Wrote", key.value);
+        entry->SetBool("Had", previous.has_value());
+        entry->SetASCII("Old", previous.value_or(std::string()));
+    }
+}
+
+bool PreferencePack::restorePrevious(const Base::Reference<ParameterGrp>& userBase)
+{
+    auto themes = findGroup(userBase, "Preferences/Themes");
+    if (!themes || !themes->HasGroup("Restore")) {
+        return false;
+    }
+
+    for (const auto& entry : themes->GetGroup("Restore")->GetGroups()) {
+        const std::string path = entry->GetASCII("Path");
+        const std::string name = entry->GetASCII("Name");
+        const std::string typeName = entry->GetASCII("Type");
+        std::optional<ParamType> type;
+        for (ParamType candidate : storedTypes) {
+            if (typeName == ParameterGrp::TypeName(candidate)) {
+                type = candidate;
+            }
+        }
+        if (!type || name.empty()) {
+            continue;
+        }
+
+        // only a key that still holds what the pack wrote is put back
+        const auto current = currentValue(userBase, path, *type, name);
+        if (!current || *current != entry->GetASCII("Wrote")) {
+            continue;
+        }
+        auto group = findGroup(userBase, path);
+        if (entry->GetBool("Had", false)) {
+            group->SetAttribute(*type, name.c_str(), entry->GetASCII("Old").c_str());
+        }
+        else {
+            group->RemoveAttribute(*type, name.c_str());
+        }
+    }
+
+    // A theme that moved the tree and property views into an overlay left their stored
+    // visibility at hidden: without the overlay they would stay hidden
+    bool overlayRecorded = false;
+    for (const auto& entry : themes->GetGroup("Restore")->GetGroups()) {
+        overlayRecorded |= entry->GetASCII("Path").rfind("MainWindow/DockWindows/Overlay", 0) == 0;
+    }
+    if (overlayRecorded) {
+        if (auto docks = findGroup(userBase, "MainWindow/DockWindows")) {
+            for (const auto& [key, value] : docks->GetBoolMap()) {
+                if (key.rfind("Std_", 0) == 0 && !value) {
+                    docks->RemoveBool(key.c_str());
+                }
+            }
+        }
+    }
+
+    themes->RemoveGrp("Restore");
+    return true;
+}
+
 bool PreferencePack::apply() const
 {
     // Run the pre.FCMacro, if it exists: if it raises an exception, abort the process
@@ -115,6 +275,13 @@ bool PreferencePack::apply() const
     App::GetApplication().GetUserParameter().SaveDocument(
         Base::FileInfo::pathToString(backupFile).c_str()
     );
+
+    // A theme that asked to be reversible left a record: put the old values back first, so a
+    // pack that does not know those keys finds the preferences as they were
+    auto userBase = App::GetApplication().GetUserParameter().GetGroup("BaseApp");
+    if (_metadata.type() == "Theme") {
+        restorePrevious(userBase);
+    }
 
     // Apply the config settings
     applyConfigChanges();
@@ -152,6 +319,11 @@ void PreferencePack::applyConfigChanges() const
         auto newParameters = ParameterManager::Create();
         newParameters->LoadDocument(Base::FileInfo::pathToString(configFile).c_str());
         auto baseAppGroup = App::GetApplication().GetUserParameter().GetGroup("BaseApp");
+        const auto tags = _metadata.tag();
+        if (_metadata.type() == "Theme"
+            && std::find(tags.begin(), tags.end(), restoresPreviousTag) != tags.end()) {
+            recordPrevious(baseAppGroup, newParameters->GetGroup("BaseApp"));
+        }
         newParameters->GetGroup("BaseApp")->insertTo(baseAppGroup);
     }
 }

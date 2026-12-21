@@ -712,6 +712,14 @@ void OverlayTabWidget::paintEvent(QPaintEvent* ev)
     if (!_image.isNull()) {
         _image = QImage();
     }
+    // Let a theme paint the dock as a card: draws the style sheet's background, border and radius of
+    // this widget (inside its margin). Stock themes give the widget none, so nothing is drawn for them.
+    {
+        QStyleOption opt;
+        opt.initFrom(this);
+        QPainter painter(this);
+        style()->drawPrimitive(QStyle::PE_Widget, &opt, &painter, this);
+    }
     QTabWidget::paintEvent(ev);
 }
 

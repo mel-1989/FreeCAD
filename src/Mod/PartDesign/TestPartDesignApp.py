@@ -82,3 +82,9 @@ from PartDesignTests.TestBoundary import TestBoundary
 
 # Library features (cad-fork G15 slice 6a)
 from PartDesignTests.TestLibraryFeature import TestLibraryFeature
+
+# Configurations and CSV design tables (cad-fork G15 slice 7a)
+from PartDesignTests.TestConfigurations import TestConfigurations
+
+# Wrap a sketch on a cylinder (cad-fork G15 slice 9a)
+from PartDesignTests.TestWrap import TestWrap

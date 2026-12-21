@@ -24,7 +24,6 @@
 #include <App/DocumentObjectPy.h>
 #include <Base/Console.h>
 #include <Base/Interpreter.h>
-#include <Base/PyTools.h>
 #include <Base/MatrixPy.h>
 #include <Base/PlacementPy.h>
 #include <Base/Tools.h>
@@ -100,7 +99,7 @@ bool FeaturePythonImp::execute()
         Base::PyException exception;
         if (!exception.getReported()) {
             exception.setReported(true);
-            PySys_SetObject("last_traceback", PP_last_traceback);  // post-mortem debugging
+            Base::PyException::storeLastTraceback();  // post-mortem debugging
             Base::Console().log(
                 "Python exception in {}.execute:\n{}{}: {}\n",
                 object->getFullName(),

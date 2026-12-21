@@ -25,12 +25,20 @@ AGENTCORE_PARENT = os.path.dirname(os.path.dirname(_HERE))  # dir that contains 
 _POOL_PATH = os.path.join(os.path.dirname(_HERE), "verify", "pool.py")
 
 
+def _program_dir():
+    """Folder of the running program: FreeCAD's own binary when inside it (sys.executable is then its Python)."""
+    app = sys.modules.get("FreeCAD")
+    if hasattr(app, "getFreeCADExecutable"):
+        return os.path.dirname(app.getFreeCADExecutable())
+    return os.path.dirname(sys.executable)
+
+
 def find_freecadcmd(explicit=None):
-    """Explicit path, else CADFORK_FREECADCMD, else FreeCADCmd beside sys.executable or on PATH."""
+    """Explicit path, else CADFORK_FREECADCMD, else FreeCADCmd beside the running program or on PATH."""
     for cand in (explicit, os.environ.get("CADFORK_FREECADCMD")):
         if cand:
             return cand
-    cand = os.path.join(os.path.dirname(sys.executable), "FreeCADCmd")
+    cand = os.path.join(_program_dir(), "FreeCADCmd")
     if os.path.exists(cand):
         return cand
     found = shutil.which("FreeCADCmd")

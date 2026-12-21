@@ -108,6 +108,11 @@ private:
 
 protected:
     bool m_Restored = false;
+
+private:
+    // the value the widget had before its first restore (the form's own default)
+    QVariant m_initial;
+    bool m_hasInitial = false;
 };
 
 /** The PrefSpinBox class.

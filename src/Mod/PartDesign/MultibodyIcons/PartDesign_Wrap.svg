@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <path d="M14 14 L14 50 A18 7 0 0 0 50 50 L50 14 Z" fill="#a9c4ea" stroke="#2b4f80" stroke-width="3" stroke-linejoin="round"/>
+  <ellipse cx="32" cy="14" rx="18" ry="7" fill="#7aa2d8" stroke="#2b4f80" stroke-width="3"/>
+  <path d="M20 30 Q32 36 44 30 L44 42 Q32 48 20 42 Z" fill="#fdf3dc" stroke="#e08a1e" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M26 36.5 Q32 39.5 38 36.5" fill="none" stroke="#e08a1e" stroke-width="3" stroke-linecap="round"/>
+</svg>

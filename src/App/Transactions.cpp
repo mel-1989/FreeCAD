@@ -26,6 +26,8 @@
 #include <atomic>
 #include <list>
 #include <map>
+#include <set>
+#include <string>
 #include <vector>
 #include <Base/Console.h>
 #include <Base/Reader.h>
@@ -389,9 +391,32 @@ void TransactionObject::applyNew(Document& /*Doc*/, TransactionalObject* /*pcObj
 void TransactionObject::applyChn(Document& /*Doc*/, TransactionalObject* pcObj, bool /* Forward */)
 {
     if (status == New || status == Chn) {
+        // cad-fork: a step that removes a dynamic property and adds another one of the same name
+        // holds two entries for that name in an unordered map. When the old property was restored
+        // first, its value went into the new property, and removing that one by name then lost
+        // both. So for such a pair, take the added property away before anything is restored.
+        std::set<std::string> restored;
+        for (const auto& [id, data] : _PropChangeMap) {
+            if (data.property && !data.name.empty()) {
+                restored.insert(data.name);
+            }
+        }
+        auto replacesRestored = [&restored](const PropData& data) {
+            return !data.property && !data.propertyTarget && data.nameOrig.empty()
+                && restored.contains(data.name);
+        };
+        for (const auto& [id, data] : _PropChangeMap) {
+            if (replacesRestored(data)) {
+                pcObj->removeDynamicProperty(data.name.c_str());
+            }
+        }
+
         // Property change order is not preserved, as it is recursive in nature
         for (auto& v : _PropChangeMap) {
             auto& data = v.second;
+            if (replacesRestored(data)) {
+                continue;
+            }
             auto prop = const_cast<Property*>(data.propertyOrig);
 
             if (data.propertyTarget && data.target) {

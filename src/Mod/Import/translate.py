@@ -389,7 +389,9 @@ def main(arguments):
     except OSError as exc:
         return _usage_error("cannot create --out folder: %s" % exc)
 
-    binary = sys.executable
+    import FreeCAD
+
+    binary = FreeCAD.getFreeCADExecutable()  # sys.executable is the Python interpreter, not FreeCAD
     entries = []
     used = set()
     for source in files:

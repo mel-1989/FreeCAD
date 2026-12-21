@@ -22,12 +22,20 @@ _WORKER = os.path.join(_HERE, "worker.py")
 _PYPATH = os.path.dirname(os.path.dirname(_HERE))  # dir containing the AgentCore package
 
 
+def _program_dir():
+    """Folder of the running program: FreeCAD's own binary when inside it (sys.executable is then its Python)."""
+    app = sys.modules.get("FreeCAD")
+    if hasattr(app, "getFreeCADExecutable"):
+        return os.path.dirname(app.getFreeCADExecutable())
+    return os.path.dirname(sys.executable)
+
+
 def find_freecadcmd():
-    """CADFORK_FREECADCMD, else FreeCADCmd beside sys.executable, else on PATH."""
+    """CADFORK_FREECADCMD, else FreeCADCmd beside the running program, else on PATH."""
     env = os.environ.get("CADFORK_FREECADCMD")
     if env:
         return env
-    cand = os.path.join(os.path.dirname(sys.executable), "FreeCADCmd")
+    cand = os.path.join(_program_dir(), "FreeCADCmd")
     if os.path.exists(cand):
         return cand
     found = shutil.which("FreeCADCmd")

@@ -832,22 +832,39 @@ COMMANDS = (
 
 
 class _Manipulator:
-    """Puts the four commands after PartDesign_Boolean in the Modeling Features toolbar and the Part Design menu."""
+    """The one workbench manipulator of every fork PartDesign command module. FreeCAD keeps manipulators in a set
+    ordered by address, so several of them ran in a random order and a command whose anchor another module adds
+    was sometimes placed before the anchor existed. The modules add their commands to one ordered list, in import
+    order (InitGui.py), and this manipulator appends them to the Modeling Features toolbar and chains them in the
+    Part Design menu after PartDesign_Boolean."""
 
     toolbar = "Part Design Modeling Features"
+    names = []
 
     def modifyToolBars(self):
         # an insert goes before its anchor and Boolean closes the toolbar, so the commands are appended
-        return [{"append": name, "toolBar": self.toolbar} for name, _cls in COMMANDS]
+        return [{"append": name, "toolBar": self.toolbar} for name in self.names]
 
     def modifyMenuBar(self):
         out, anchor = [], "PartDesign_Boolean"
-        for name, _cls in COMMANDS:
+        for name in self.names:
             out.append({"insert": name, "menuItem": anchor, "after": ""})
             anchor = name
         return out
 
 
+_manipulator = None
+
+
+def place(names):
+    """Add ``names`` after the commands placed so far; the first call registers the one manipulator."""
+    global _manipulator
+    for name in names:
+        if name not in _Manipulator.names:
+            _Manipulator.names.append(name)
+    if _manipulator is None:
+        _manipulator = _Manipulator()
+        Gui.addWorkbenchManipulator(_manipulator)
 class _DocumentWatcher:
     """Closes the Split panel when its document is closed under it (the document is still listed while the
     signal runs, so the check is deferred one turn of the event loop)."""
@@ -870,20 +887,16 @@ class _DocumentWatcher:
 
 
 _document_watcher = None
-_manipulator = None
 
 
 def register():
-    global _manipulator
     for name, cls in COMMANDS:
         Gui.addCommand(name, cls())
     global _document_watcher
     if _document_watcher is None:
         _document_watcher = _DocumentWatcher()
         FreeCAD.addDocumentObserver(_document_watcher)
-    if _manipulator is None:
-        _manipulator = _Manipulator()
-        Gui.addWorkbenchManipulator(_manipulator)
+    place([name for name, _cls in COMMANDS])
 
 
 register()

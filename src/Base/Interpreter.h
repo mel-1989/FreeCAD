@@ -46,6 +46,7 @@
 
 #include <CXX/Extensions.hxx>
 #include <list>
+#include <memory>
 #include <string>
 #include "Exception.h"
 
@@ -123,6 +124,8 @@ public:
         return _exceptionType;
     }
     void reportException() const override;
+    /// Stores the traceback of the last fetched error in sys.last_traceback for post-mortem debugging
+    static void storeLastTraceback();
     /// Sets the Python error indicator and an error message
     void setPyException() const override;
 
@@ -395,7 +398,7 @@ public:
 
 protected:
     // singleton
-    static InterpreterSingleton* _pcSingleton;
+    static std::unique_ptr<InterpreterSingleton> _pcSingleton;
 
 private:
     std::string _cDebugFileName;

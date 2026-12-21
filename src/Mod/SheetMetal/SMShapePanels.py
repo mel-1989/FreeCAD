@@ -514,7 +514,10 @@ class LighteningCutoutPanel(FeaturePanel):
         self.fields.addRow("Direction x", self.dir_x)
         self.fields.addRow("Direction y", self.dir_y)
         self.fields.addRow("Direction z", self.dir_z)
-        self.fields.addRow("Least distance from the face boundary", self.min_edge)
+        self.fields.addRow("Least edge distance", self.min_edge)
+        tip = "Least distance from the face boundary"
+        self.min_edge.setToolTip(tip)
+        self.fields.labelForField(self.min_edge).setToolTip(tip)
         self.pattern.currentIndexChanged.connect(lambda _i: self.refresh())
         self.use_sel.clicked.connect(self.take_selection)
         self.refresh()

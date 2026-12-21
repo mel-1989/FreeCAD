@@ -707,3 +707,122 @@ class TestLibraryFeature(Builders, unittest.TestCase):
         self.doc.recompute()
         info = PL.exportLibrary([sk, pd], self.lib("upto"))
         self.assertEqual([r[1] for r in info["roles"]], [FACE])
+
+    # ---- slice 6b R0
+    def test_r0_export_over_an_open_document_is_refused(self):
+        body, box = self.body(self.doc, "SrcO", (60, 40, 10), box="SrcBoxO")
+        group = self.hole(self.doc, body, (box, face_of(box, (0, 0, 1))), "O")
+        model = self.lib("model")
+        self.doc.saveAs(model)
+        with open(model, "rb") as f:
+            before = f.read()
+        with self.assertRaises(ValueError) as cm:
+            PL.exportLibrary(group, model)
+        self.assertIn("the library file is open", str(cm.exception))
+        with open(model, "rb") as f:
+            self.assertEqual(f.read(), before)
+        # the same file through a symbolic link is the same file
+        link = os.path.join(self.tmp, "alias.FCStd")
+        os.symlink(model, link)
+        with self.assertRaises(ValueError) as cm:
+            PL.exportLibrary(group, link)
+        self.assertIn("the library file is open", str(cm.exception))
+        with open(model, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_r0_unreadable_library_and_bad_offset(self):
+        body, box = self.target("TU")
+        path, _info, _src, _g = self.hole_lib("offs")
+        missing = self.lib("missing")
+        state = self.state(body)
+        with self.assertRaises(ValueError) as cm:
+            PL.readLibrary(missing)
+        self.assertIn("the library file could not be read", str(cm.exception))
+        junk = self.lib("junk")
+        with open(junk, "wb") as f:
+            f.write(b"not a document")
+        for path in (missing, junk):
+            with self.assertRaises(ValueError) as cm:
+                PL.insertLibrary(body, path, picks={"face1": (box, "Face1")})
+            self.assertIn("the library file could not be read", str(cm.exception))
+        with self.assertRaises(ValueError) as cm:
+            PL.readLibrary(junk)
+        self.assertIn("the library file could not be read", str(cm.exception))
+        self.assertEqual(self.state(body), state)
+        for bad in (5, (1,), (1, 2, 3), ("a", 2), (None, 1), (True, 2)):
+            with self.assertRaises(ValueError) as cm:
+                PL.insertLibrary(body, path, picks={"face1": (box, face_of(box, (0, 0, 1)))}, offset=bad)
+            self.assertIn("the offset must be two numbers", str(cm.exception))
+            self.assertEqual(self.state(body), state)
+        self.assertFalse(self.doc.HasPendingTransaction)
+
+    def test_r0_only_free_numbers_strings_and_booleans_are_parameters(self):
+        vs = self.doc.addObject("App::VarSet", "Params")
+        vs.addProperty("App::PropertyLength", "R", "Base", "radius")
+        vs.addProperty("App::PropertyLength", "D", "Base", "depth")
+        vs.addProperty("App::PropertyLength", "Driven", "Base", "driven by an expression")
+        vs.addProperty("App::PropertyLength", "Fixed", "Base", "read-only")
+        vs.addProperty("App::PropertyLength", "Secret", "Base", "hidden")
+        vs.addProperty("App::PropertyVector", "Where", "Base", "a vector")
+        vs.addProperty("App::PropertyBool", "Flag", "Base", "a switch")
+        vs.addProperty("App::PropertyString", "Note", "Base", "text")
+        vs.R, vs.D, vs.Fixed, vs.Secret = 5, 4, 2, 3
+        vs.Where = V(1, 2, 3)
+        vs.Flag = True
+        vs.Note = "x"
+        vs.setExpression("Driven", "Params.R * 2")
+        vs.setPropertyStatus("Fixed", "ReadOnly")
+        vs.setEditorMode("Secret", 2)
+        body, box = self.body(self.doc, "SrcV", (60, 40, 10), box="SrcBoxV")
+        group = self.hole(self.doc, body, (box, face_of(box, (0, 0, 1))), "V", centre=(20, 20), depth="Params.D", radius_param="Params.R")
+        path = self.lib("params")
+        info = PL.exportLibrary(group, path)
+        self.assertEqual(info["params"], {"Params.R": 5.0, "Params.D": 4.0, "Params.Flag": True, "Params.Note": "x"})
+        target, tbox = self.target("TV")
+        self.put(path, target, tbox, params={"Params.R": 8})
+        self.check(target, 60000 - 256 * math.pi)
+        # the properties themselves are copied with the VarSet
+        copy = [o for o in self.doc.Objects if o.TypeId == "App::VarSet" and o.Name != "Params"][0]
+        for prop in ("Driven", "Fixed", "Secret", "Where"):
+            self.assertIn(prop, copy.PropertiesList)
+        self.assertEqual(copy.Where, V(1, 2, 3))
+
+    def test_r0_library_members_follow_links_and_refuse(self):
+        body, box = self.body(self.doc, "SrcM", (60, 40, 10), box="SrcBoxM")
+        sk, pd, sk2, pk = self.boss_with_hole(self.doc, body, (box, face_of(box, (0, 0, 1))), "M")
+        order = [sk, pd, sk2, pk]
+        self.assertEqual(PL.libraryMembers([pd, pk]), order)
+        self.assertEqual(PL.libraryMembers([pk, pd]), order)
+        self.assertEqual(PL.libraryMembers([pd]), [sk, pd])
+        self.assertEqual(PL.libraryMembers(order), order)
+        # origin features and the base box are not pulled in, whatever the sketches attach to
+        self.assertNotIn(box, PL.libraryMembers([pd, pk]))
+        path = self.lib("members")
+        selected = PL.exportLibrary(PL.libraryMembers([pd, pk]), path)
+        self.assertEqual(selected, PL.exportLibrary(order, self.lib("full")))
+        with self.assertRaises(ValueError) as cm:
+            PL.libraryMembers([sk])
+        self.assertIn("a library needs at least one feature", str(cm.exception))
+        with self.assertRaises(ValueError):
+            PL.libraryMembers([])
+        other, obox = self.body(self.doc, "SrcM2", (20, 20, 20), box="SrcBoxM2")
+        with self.assertRaises(ValueError) as cm:
+            PL.libraryMembers([pd, obox])
+        self.assertIn("the members must belong to one body", str(cm.exception))
+
+    def test_r0_held_insert_runs_inside_the_callers_transaction(self):
+        path, _info, _src, _g = self.hole_lib("held")
+        target, tbox = self.target("TH")
+        count, tip, volume = len(self.doc.Objects), target.Tip.Name, target.Shape.Volume
+        self.doc.openTransaction("held")
+        out = PL.insertLibraryHeld(target, path, picks={"face1": (tbox, face_of(tbox, (0, 0, 1)))})
+        self.assertEqual(len(out), 2)
+        self.assertEqual(self.doc.getObject("LibraryInsert") is not None, True)
+        self.assertTrue(self.doc.HasPendingTransaction)
+        self.doc.abortTransaction()
+        self.assertEqual((len(self.doc.Objects), target.Tip.Name, target.Shape.Volume), (count, tip, volume))
+        self.doc.openTransaction("held again")
+        with self.assertRaises(ValueError):
+            PL.insertLibraryHeld(target, path, picks={})
+        self.doc.abortTransaction()
+        self.assertEqual((len(self.doc.Objects), target.Tip.Name), (count, tip))

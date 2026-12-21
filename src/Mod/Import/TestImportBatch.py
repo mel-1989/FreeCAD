@@ -23,7 +23,7 @@ FAULT = "FREECAD_TRANSLATE_TEST_FAULT"
 
 def _binary():
     candidate = os.path.join(App.getHomePath(), "bin", "FreeCADCmd")
-    return candidate if os.path.isfile(candidate) else sys.executable
+    return candidate if os.path.isfile(candidate) else App.getFreeCADExecutable()
 
 
 class BatchTranslateCase(unittest.TestCase):

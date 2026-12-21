@@ -1303,6 +1303,19 @@ def save_as_does_not_turn_a_deleted_item_into_unloaded():
     return P
 
 
+def _restamp(path, old, new):
+    """Replace the date of a linked file stored in a document. The core notices an edited linked file by its save date, which has a
+    resolution of one second, so whether it does depends on how fast the machine saved. With the new date in place it never does,
+    and only the module's own check is left to follow the edit."""
+    with zipfile.ZipFile(path) as z:
+        parts = [(i, z.read(i.filename)) for i in z.infolist()]
+    hits = sum(data.count(old.encode()) for i, data in parts if i.filename == "Document.xml")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for i, data in parts:
+            z.writestr(i, data.replace(old.encode(), new.encode()) if i.filename == "Document.xml" else data)
+    return hits
+
+
 @case
 def skeleton_edited_while_the_subscriber_was_closed_follows_on_a_plain_recompute():
     P = []
@@ -1313,10 +1326,13 @@ def skeleton_edited_while_the_subscriber_was_closed_follows_on_a_plain_recompute
         for n in (w.doc.Name, w.sdoc.Name):
             App.closeDocument(n)
         sk = App.openDocument(os.path.join(d, "skeleton.FCStd"))
+        before = sk.LastModifiedDate
         sk.getObject("Pad").Length = 22.0
         sk.recompute()
         sk.save()
+        after = sk.LastModifiedDate
         App.closeDocument(sk.Name)
+        chk(P, _restamp(os.path.join(d, "subscriber.FCStd"), before, after) > 0, "the subscriber stores no date of the skeleton")
         doc = App.openDocument(os.path.join(d, "subscriber.FCStd"))
         doc.recompute()                                           # a plain recompute, no refresh()
         for k in ("face", "sketch", "plane"):

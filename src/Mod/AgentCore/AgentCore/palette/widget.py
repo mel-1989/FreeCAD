@@ -150,9 +150,9 @@ class PaletteDialog(QtWidgets.QDialog):
     def refill(self, text=None):
         text = self.edit.text() if text is None else text
         self.shown = self.model.results(text)
-        self.list.setUpdatesEnabled(False)
         self.list.clear()
-        grey = inactive_colour(self.list)
+        grey = inactive_colour(self.list)   # before updates go off: a list that may not paint is missing from the grab
+        self.list.setUpdatesEnabled(False)
         for e in self.shown:
             item = QtWidgets.QListWidgetItem("%s    -    %s" % (e["menu"], self.model.wb_label(e)))
             item.setToolTip("%s\n%s" % (e["name"], e["tip"]))
@@ -235,7 +235,8 @@ def inactive_colour(view):
     """Text colour of a greyed row: the list's own background, rendered (a style sheet sets it and the widget palette does not say),
     pulled toward black or white just far enough to keep 4.5:1 (WCAG AA) against it, so a greyed row is dimmer than an active one but
     still readable on a light and on a dark theme. A midpoint of the palette's Text and Base was 3.8:1 on the dark theme."""
-    bg = view.viewport().grab(QtCore.QRect(0, 0, 4, 4)).toImage().pixelColor(0, 0)
+    win = view.window()   # the whole window, because a theme may make the list see-through; its middle, because corners may be rounded
+    bg = win.grab(QtCore.QRect(view.viewport().mapTo(win, view.viewport().rect().center()), QtCore.QSize(4, 4))).toImage().pixelColor(0, 0)
     if not bg.isValid() or bg.alpha() == 0:
         bg = view.palette().color(QtGui.QPalette.Base)
     far = QtGui.QColor(255, 255, 255) if _lum(bg) < 0.179 else QtGui.QColor(0, 0, 0)
