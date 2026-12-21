@@ -1,4 +1,4 @@
-# What opensky adds to FreeCAD
+# What BlueSky adds to FreeCAD
 
 This list covers what is in the `fork/main` branch as of 2026-12-20 and is not in stock FreeCAD. Command names are written as they appear in the menus. If you cannot find one, press Ctrl+Shift+K and type part of its name: the command palette searches every workbench.
 
@@ -16,7 +16,7 @@ Everything not listed here works as it does in FreeCAD 27.1 development builds, 
 
 In stock FreeCAD, a sketch attached to a face, a dimension on an edge or a joint between two parts can end up on the wrong face or edge after an earlier feature changes. This is known as the topological naming problem.
 
-In opensky a reference follows its face or edge through more kinds of edit: a feature inserted earlier in the tree, a fillet that trims an edge, undo and redo. When a reference cannot be followed with confidence, the object is marked as broken and says so, where stock FreeCAD may move it to a similar-looking face.
+In BlueSky a reference follows its face or edge through more kinds of edit: a feature inserted earlier in the tree, a fillet that trims an edge, undo and redo. When a reference cannot be followed with confidence, the object is marked as broken and says so, where stock FreeCAD may move it to a similar-looking face.
 
 This applies in Part Design, TechDraw dimensions, Measure, Surface, Assembly joints, FEM constraints and CAM. There is no command for it. The way to test it is to change early features in a model with many dependent features and watch what happens downstream.
 
@@ -66,7 +66,7 @@ Saving a group of features as a reusable library feature exists only as a Python
 
 ## Sheet Metal workbench
 
-New in opensky as a built-in workbench. Its base is the LGPL part of the community SheetMetal add-on. Edge flange, hem and the tools below it in this table were written for opensky.
+New in BlueSky as a built-in workbench. Its base is the LGPL part of the community SheetMetal add-on. Edge flange, hem and the tools below it in this table were written for BlueSky.
 
 | Command | What it does |
 |---|---|
@@ -87,7 +87,7 @@ Known limits: a part with formed features will not unfold, and says so. Sheet me
 
 ## Weldment workbench
 
-New in opensky.
+New in BlueSky.
 
 | Command | What it does |
 |---|---|
@@ -100,7 +100,7 @@ New in opensky.
 
 ## Routing workbench
 
-New in opensky.
+New in BlueSky.
 
 | Command | What it does |
 |---|---|
@@ -148,11 +148,11 @@ Also changed: 3D annotations (PMI) are projected onto drawing views, moving a vi
 | Save PMI view, Activate PMI view | Named views that store the camera and the annotations shown |
 | STEP import and export | AP242 is the default schema. Part numbers, attributes, layers, validation properties and PMI are written and read. Import warns when validation properties disagree with the geometry it built |
 
-Known limit: opensky's STEP files have been read back by opensky and checked against the standard, but have not been tried in other CAD systems. Reports from people who can open them in SOLIDWORKS, NX, Creo, Inventor or Fusion are especially welcome.
+Known limit: BlueSky's STEP files have been read back by BlueSky and checked against the standard, but have not been tried in other CAD systems. Reports from people who can open them in SOLIDWORKS, NX, Creo, Inventor or Fusion are especially welcome.
 
 ## PDM workbench
 
-New in opensky.
+New in BlueSky.
 
 | Command | What it does |
 |---|---|

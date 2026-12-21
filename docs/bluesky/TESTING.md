@@ -1,21 +1,21 @@
-# Testing opensky
+# Testing BlueSky
 
-Thank you for agreeing to try this. opensky is a fork of FreeCAD with a large amount of new code written by AI agents. It passes its automated tests, but nobody with years of CAD practice has put it through real work yet, and that is what we are asking of you.
+Thank you for agreeing to try this. BlueSky is a fork of FreeCAD with a large amount of new code written by AI agents. It passes its automated tests, but nobody with years of CAD practice has put it through real work yet, and that is what we are asking of you.
 
-You do not need to test everything, or to be systematic. An hour spent doing something you know how to do in another CAD system, with notes on where opensky got in your way or gave a wrong result, is worth more than a full pass through a checklist.
+You do not need to test everything, or to be systematic. An hour spent doing something you know how to do in another CAD system, with notes on where BlueSky got in your way or gave a wrong result, is worth more than a full pass through a checklist.
 
 ## Before you start
 
-- Build and start opensky as described in [INSTALL.md](INSTALL.md), with its own profile folder so that it leaves any FreeCAD you have installed alone.
-- Work on copies. Do not open the only copy of a file you care about. A file saved by opensky may not open correctly in stock FreeCAD, because it can contain feature types that FreeCAD does not know.
+- Build and start BlueSky as described in [INSTALL.md](INSTALL.md), with its own profile folder so that it leaves any FreeCAD you have installed alone.
+- Work on copies. Do not open the only copy of a file you care about. A file saved by BlueSky may not open correctly in stock FreeCAD, because it can contain feature types that FreeCAD does not know.
 - The app still calls itself FreeCAD in the window title and the About box. That is known.
-- If you are new to FreeCAD: most of opensky is unchanged FreeCAD, and the [FreeCAD wiki](https://wiki.freecad.org/Getting_started) is the manual for those parts. The model tree, the Part Design workflow of sketches and features inside a body, and the workbench selector are the three things to learn first. The command palette (Ctrl+Shift+K) finds any command by name, which helps when you know what you want but not where FreeCAD keeps it.
+- If you are new to FreeCAD: most of BlueSky is unchanged FreeCAD, and the [FreeCAD wiki](https://wiki.freecad.org/Getting_started) is the manual for those parts. The model tree, the Part Design workflow of sketches and features inside a body, and the workbench selector are the three things to learn first. The command palette (Ctrl+Shift+K) finds any command by name, which helps when you know what you want but not where FreeCAD keeps it.
 
 ## A ten-minute first run
 
 This confirms that your build works and shows the central idea.
 
-1. Start opensky. Press Ctrl+Shift+K, type `sketch`, and check that a list of commands appears. Press Escape.
+1. Start BlueSky. Press Ctrl+Shift+K, type `sketch`, and check that a list of commands appears. Press Escape.
 2. Create a new document. Switch to the Part Design workbench, create a body, and sketch a rectangle of about 80 by 50 mm on the XY plane. Pad it 20 mm.
 3. Sketch a circle on the top face and make a pocket through the part.
 4. Add a fillet to one of the vertical edges.
@@ -80,7 +80,7 @@ This is the area with the most work in it and the hardest to test automatically.
 
 ## Reporting what you find
 
-Use the [Issues](https://github.com/mel-1989/FreeCAD/issues/new/choose) of this repository and choose "opensky test report", or reply to whoever invited you. One problem per report is easiest to act on, but a rough list beats no report.
+Use the [Issues](https://github.com/mel-1989/FreeCAD/issues/new/choose) of this repository and choose "BlueSky test report", or reply to whoever invited you. One problem per report is easiest to act on, but a rough list beats no report.
 
 A good report has:
 
@@ -88,7 +88,7 @@ A good report has:
 - What you expected. "In SOLIDWORKS the flange would stop at the bend line" is useful. Describe it in your own words. Please do not paste screenshots or text from another vendor's documentation.
 - What happened instead. A screenshot helps.
 - The file, zipped, if it is one you can share. Issues are public, so do not attach anything confidential. A small part made just to show the problem is ideal.
-- Version details: in opensky, Help > About FreeCAD > Copy to Clipboard, and paste the result.
+- Version details: in BlueSky, Help > About FreeCAD > Copy to Clipboard, and paste the result.
 - For a crash: what you were doing, and whether it happens again when you repeat it.
 
 Reports about things other than bugs are just as useful:
@@ -101,7 +101,7 @@ Reports about things other than bugs are just as useful:
 
 ## What not to do
 
-- Do not report opensky problems to FreeCAD's bug tracker, forum or Discord. The FreeCAD volunteers did not write this code. If you find a problem that also exists in stock FreeCAD of the same version, say so in your opensky report, and it will be handled from here.
+- Do not report BlueSky problems to FreeCAD's bug tracker, forum or Discord. The FreeCAD volunteers did not write this code. If you find a problem that also exists in stock FreeCAD of the same version, say so in your BlueSky report, and it will be handled from here.
 - Do not use it for real work yet.
 
 ## What is already known

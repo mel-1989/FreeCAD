@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-name: opensky test report
-description: Report a bug, a wrong result or a rough edge found while testing opensky.
+name: BlueSky test report
+description: Report a bug, a wrong result or a rough edge found while testing BlueSky.
 title: "[test] "
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for testing opensky. Fill in what you can; a rough report is better than none.
+        Thank you for testing BlueSky. Fill in what you can; a rough report is better than none.
         This tracker is public, so please do not attach confidential files.
-        Problems in opensky belong here and not in the FreeCAD bug tracker, forum or Discord.
+        Problems in BlueSky belong here and not in the FreeCAD bug tracker, forum or Discord.
   - type: dropdown
     id: area
     attributes:
@@ -67,7 +67,7 @@ body:
     id: version
     attributes:
       label: Version details
-      description: In opensky, use Help > About FreeCAD > Copy to Clipboard and paste the result here.
+      description: In BlueSky, use Help > About FreeCAD > Copy to Clipboard and paste the result here.
       render: text
     validations:
       required: false
