@@ -48,6 +48,9 @@ This is the area with the most work in it and the hardest to test automatically.
 
 - "Split body" on a part, keeping some pieces and sending others to new bodies.
 - "Dome", "Rib", "Indent", "Twisted sweep" and "Boundary". Try them on geometry that is awkward: at the edge of a face, across a hole, on a curved neighbour.
+- "Configurations..." on a part you would normally make in several sizes: build the table, switch between rows, import and export it as CSV.
+- "Save as library feature..." on a group of features you reuse, such as a mounting boss with its holes, then "Insert library feature..." on a different part.
+- "Wrap sketch on face..." to raise or engrave text or a logo on a cylinder.
 
 ### Sheet metal
 
@@ -69,6 +72,10 @@ This is the area with the most work in it and the hardest to test automatically.
 ### Drawings
 
 - A drawing of an assembly with "Insert parts list", a part drawing with "Insert hole table", dimension sets (chain, baseline, ordinate), a revision, and a sheet set over several pages. Export to PDF and DXF. Would this drawing pass a check at your company? What is missing?
+
+### The look
+
+- Apply Open Sky or Open Sky Dusk (Preferences, General, preference packs), restart, and work in it for a while. What is hard to read, hard to find or plainly broken?
 
 ### Routing, surfaces, moulds, PDM
 
@@ -111,5 +118,6 @@ Reports about things other than bugs are just as useful:
 - A lost reference is reported but there is no tool yet that helps re-attach it.
 - Formed sheet metal features cannot be unfolded, and sheet metal parts made of several bodies are not supported.
 - STEP export with PMI has not been checked against any other CAD system.
+- CAM jobs saved by BlueSky open in stable FreeCAD 1.1.3 without their toolpaths, because the development branch of FreeCAD now stores toolpaths in a form that 1.1.3 cannot read.
 - The PDM server for several users has no hosted instance, so only the single-user vault can be tried.
 - Several finished pieces of work are not in this branch yet. They are listed at the end of [FEATURES.md](FEATURES.md).

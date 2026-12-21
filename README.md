@@ -12,8 +12,8 @@ Most of the code that differs from FreeCAD was written by AI agents working unde
 | | |
 |---|---|
 | Stage | Early testing with a small group. No stable release yet |
-| Based on | FreeCAD 27.1 development branch, last synced with upstream on 2026-12-01 |
-| Size of the fork | 963 commits on top of FreeCAD, 107 new commands, 5 new workbenches |
+| Based on | FreeCAD 27.1 development branch, with upstream changes up to 2026-12-16 merged in |
+| Size of the fork | About 1,000 commits on top of FreeCAD, 111 new commands, 5 new workbenches |
 | Tested on | macOS on Apple Silicon. Linux and Windows build recipes exist but have not been tried with this fork |
 | Installers | None yet. You build it from source with four commands ([Install](docs/bluesky/INSTALL.md)) |
 | Name in the app | Still "FreeCAD" in the window title, the About box and the settings folder. The rename has only reached the documents so far |
@@ -27,7 +27,7 @@ The full list, with the menu name of every new command, is in [docs/bluesky/FEAT
 |---|---|
 | Model robustness | A sketch, dimension or constraint follows its face or edge when the model changes. When it cannot, it reports the break and no longer jumps silently to a different face |
 | Sketcher | Diagnose an over-constrained sketch, fully define a sketch in one step, list the relations on any element, reusable sketch blocks with a library, and a much faster solver for very large sketches |
-| Part Design | Split a body into several, send a piece to its own body, insert a part into a new linked file, and dome, rib, indent, twisted sweep and boundary features |
+| Part Design | Split a body into several, send a piece to its own body, insert a part into a new linked file, configurations driven by a table, library features that can be saved and inserted on other parts, a sketch wrapped onto a cylinder, and dome, rib, indent, twisted sweep and boundary features |
 | Assembly | Interference check, replace a component and keep its joints, assembly-level cuts and holes, configurations, skeleton geometry shared between parts, and dynamic analysis with forces, springs, dampers and contact |
 | Sheet Metal (new workbench) | Base wall, bends, edge flange, hem, jog, corner relief, lofted bend, forming tools, convert a solid, unfold, and flat-pattern DXF export |
 | Weldment (new workbench) | Structural members from EN, AISC and JIS profiles, mitre and butt joints, gussets, end caps, weld beads and a cut list |
@@ -37,9 +37,10 @@ The full list, with the menu name of every new command, is in [docs/bluesky/FEAT
 | PMI and STEP | Author 3D annotations (PMI) on a part, and exchange them through STEP AP242, which is now the default STEP schema |
 | PDM (new workbench) | A vault with check-out and check-in, revisions, where-used and lifecycle states, and a save format made of text files that git can compare |
 | Everywhere | A command palette (Ctrl+Shift+K) that searches every command, plainer error messages, and faster handling of large assemblies |
+| Look | Two optional themes, Open Sky and Open Sky Dusk. The stock FreeCAD themes are unchanged and remain the default |
 | For AI agents | A built-in MCP server, and a review panel where a person accepts or rejects what an agent changed, as one undo step |
 
-Some things are built but not in this branch yet, among them a new look for the app, automatic drawing layout and balloons, and a static stress study in one call. They are listed at the end of [FEATURES.md](docs/bluesky/FEATURES.md) so that nobody goes looking for them.
+Some things are built but not in this branch yet, among them automatic drawing layout and balloons, and a static stress study in one call. They are listed at the end of [FEATURES.md](docs/bluesky/FEATURES.md) so that nobody goes looking for them.
 
 ## Get it running
 

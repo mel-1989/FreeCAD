@@ -12,6 +12,12 @@ Everything not listed here works as it does in FreeCAD 27.1 development builds, 
 | Plainer error messages | Report view, tree tooltips, status bar | The most common recompute failures are explained in one sentence. Errors outside that catalogue still show FreeCAD's original text |
 | Large assemblies | No command | Faster tree, lower memory use. Two further speed-ups, hiding very small parts at far zoom and shared drawing of repeated parts, exist as preferences and are off by default |
 
+## The Open Sky look
+
+BlueSky ships two optional themes, Open Sky and its darker variant, Open Sky Dusk. They are preference packs: open Preferences, go to General, find them in the list of preference packs and press Apply, then restart, because some icons only change after a restart. To go back, apply FreeCAD Light or FreeCAD Dark in the same place.
+
+Known limits: the look is a first version. Some Part Design and Sketcher tools still show the old icons, and a toolbar row can look squeezed after switching back to FreeCAD Light until the next restart.
+
 ## References that survive edits
 
 In stock FreeCAD, a sketch attached to a face, a dimension on an edge or a joint between two parts can end up on the wrong face or edge after an earlier feature changes. This is known as the topological naming problem.
@@ -22,7 +28,7 @@ This applies in Part Design, TechDraw dimensions, Measure, Surface, Assembly joi
 
 Known limit: a broken reference is reported but there is no panel yet that helps you re-attach it.
 
-Several crashes in stock FreeCAD were fixed along the way, among them a group or link that contains itself, closing a document that another document's expression reads, and deleting an object that an expression points to.
+Several crashes in stock FreeCAD were fixed along the way, among them a group or link that contains itself, closing a document that another document's expression reads, and deleting an object that an expression points to. Undo and redo also no longer lose a property that one step replaced with another of the same name, a fault that stock FreeCAD has too.
 
 ## Sketcher
 
@@ -48,8 +54,10 @@ The solver is also much faster on very large sketches. A sketch with 5,000 const
 | Indent | Presses another body into this one, with a clearance |
 | Twisted sweep, Twisted sweep cut | A closed sketch swept along a line or arc while it turns and scales, as added or removed material |
 | Boundary, Boundary cut | A solid bounded by closed sketches and guide curves, as added or removed material |
-
-Saving a group of features as a reusable library feature exists only as a Python call for now (`PartDesignLibrary`). Its menu commands are not in this branch yet.
+| Wrap sketch on face... | Lays the closed regions of a sketch on a cylindrical face and raises them, engraves them or imprints them as lines |
+| Configurations... | Drives the dimensions and suppressed features of a body from a table of named configurations, which can be switched, edited, and imported or exported as CSV |
+| Save as library feature... | Writes the selected features, with the sketches and datum objects they need, to a library file |
+| Insert library feature... | Inserts the features of a library file into a body, where you choose the faces they attach to and their sizes |
 
 ## Assembly
 
@@ -180,12 +188,10 @@ A multi-user server (locks, roles, change orders with two-person approval, a rea
 
 These exist on side branches and are waiting for a final check. They are not in `fork/main`, so you will not find them in your build.
 
-- A new look for the app (theme, icons and 3D view style).
-- Menu commands for library features, and a configurations panel for Part Design.
+- The rest of the Open Sky look: a properties card beside the picked face, named dock groups, and softer lighting on the part.
 - Automatic layout of annotations on drawings, and balloons tied to the parts list.
 - A static stress study in one call, with a clear verdict on whether the result can be trusted.
 - 3MF export with colours and units, and a fix for one family of swept shapes in STEP.
 - Dragging in very large sketches, 3D sketches, and recomputing a model on several processor cores.
-- The most recent month of upstream FreeCAD changes.
 
 Not started: readers for the JT and Parasolid formats, 5-axis CAM, and a new rendering engine.
