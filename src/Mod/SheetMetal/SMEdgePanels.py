@@ -638,7 +638,7 @@ class ConvertSolidPanel(FeaturePanel):
         lst.setMaximumHeight(70)
         lst.setMinimumHeight(3 * lst.fontMetrics().lineSpacing() + 2 * lst.frameWidth() + 6)   # about three rows; three lists share the panel, so a short panel may squeeze them down to this
         lst.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        add = QtWidgets.QPushButton("Set from selection" if single else "Add selected")
+        add = QtWidgets.QPushButton("Set selected" if single else "Add selected")
         add.setObjectName(name + "_add")
         add.setToolTip(hint)
         rem = QtWidgets.QPushButton("Remove")
@@ -735,7 +735,7 @@ class ConvertSolidPanel(FeaturePanel):
             raise PanelError("select the solid to convert first")
         fixed = self._items(self.fixed)
         if len(fixed) != 1:
-            raise PanelError("set the fixed face (select one face, then press 'Set from selection')")
+            raise PanelError("set the fixed face (select one face, then press 'Set selected')")
         return {"fixed": fixed[0], "bends": self._items(self.bends), "opens": self._items(self.opens),
                 "thickness": self.thickness.value(), "radius": self.radius.value(), "kfactor": self.kfactor.value(),
                 "ripGap": self.rip_gap.value(), "thicknessSide": self.side.currentData()}
