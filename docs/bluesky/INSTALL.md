@@ -10,7 +10,7 @@ These steps were last checked on 2026-12-20 on a Mac with Apple Silicon, startin
 |---|---|
 | Computer | A Mac with Apple Silicon (M1 or later) and macOS 14 or later. See [Other platforms](#other-platforms) for Intel Macs, Linux and Windows |
 | Disk | About 8 GB free. The toolchain takes 4 GB, the source 1 GB and the build 1 GB |
-| Time | About half an hour on a recent Mac, most of it the build, which runs unattended. Older or smaller Macs take longer |
+| Time | Half an hour to an hour on a recent Mac, most of it the build, which runs unattended. Older or smaller Macs take longer |
 | Internet | Needed for steps 2 and 3, which download a few gigabytes |
 | Apple's command line tools | Run `xcode-select --install` in Terminal if you have never installed them. The full Xcode app is not needed |
 | git | Comes with Apple's command line tools |
@@ -72,7 +72,7 @@ The first run downloads the toolchain (compiler, Qt, OpenCASCADE, Python and abo
 pixi run build-release
 ```
 
-This compiles about 9,000 files and takes about 20 minutes on a 10-core M4 with nothing else running, and longer on Macs with fewer cores. It uses every processor core, so the machine will be busy. You can stop it with Ctrl+C and run the same command again later: it carries on where it stopped.
+This compiles about 9,000 files and takes 20 to 40 minutes on a 10-core M4, depending on what else the machine is doing, and longer on Macs with fewer cores. It uses every processor core, so the machine will be busy. You can stop it with Ctrl+C and run the same command again later: it carries on where it stopped.
 
 ## 5. Run
 
@@ -92,17 +92,25 @@ pixi run build/release/bin/FreeCADCmd --version
 
 ## Updating
 
-From the source folder:
+From the source folder, fetch the newest version and switch to it:
 
 ```bash
-git pull
+git fetch --depth 1
 ```
+
+```bash
+git checkout -B fork/main origin/fork/main
+```
+
+Then rebuild:
 
 ```bash
 pixi run build-release
 ```
 
 Only the files that changed are rebuilt, so an update usually takes a few minutes. If the toolchain itself changed, pixi downloads the new packages first.
+
+The quick start makes a shallow clone, which holds only the newest version of the source, and these two commands keep it that way. If you have edited a source file that the update also changes, the second command stops and names the file instead of overwriting it. A plain `git pull` works too, but on a shallow clone it downloads most of FreeCAD's history, about 2.7 GB.
 
 ## Removing it
 
