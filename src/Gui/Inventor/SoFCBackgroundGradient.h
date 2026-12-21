@@ -39,6 +39,8 @@ class SbColor;
 class SoFaceSet;
 class SoSeparator;
 class SoSwitch;
+class SoTexture2;
+class QImage;
 class SoVertexProperty;
 
 namespace Gui
@@ -73,6 +75,14 @@ public:
     void setColorGradient(const SbColor& fromColor, const SbColor& toColor);
     void setColorGradient(const SbColor& fromColor, const SbColor& toColor, const SbColor& midColor);
 
+    /** Draws a picture with transparency over the gradient, scaled to cover the viewport
+     * without stretching (the parts that do not fit are cropped, centred).
+     */
+    void setOverlayImage(const QImage& image);
+    /// Removes the overlay picture
+    void clearOverlayImage();
+    bool hasOverlayImage() const;
+
 private:
     struct GeometryState
     {
@@ -94,6 +104,13 @@ private:
     GeometryState appliedGeometryState;
 
     SoSwitch* gradientSwitch {nullptr};
+
+    SoSwitch* overlaySwitch {nullptr};
+    SoTexture2* overlayTexture {nullptr};
+    SoVertexProperty* overlayVertexProperty {nullptr};
+    float overlayAspect {0.0F};
+    float appliedViewAspect {0.0F};
+    void updateOverlayCoordinates(SoAction* action);
     SoSeparator* linearSeparator {nullptr};
     SoFaceSet* linearFaces {nullptr};
     SoVertexProperty* linearVertexProperty {nullptr};

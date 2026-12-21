@@ -21,11 +21,21 @@
  *                                                                            *
  ******************************************************************************/
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
 
+#include <QImage>
+
 #include <Inventor/SbVec3f.h>
+#include <Inventor/SbVec2f.h>
+#include <Inventor/SbVec2s.h>
+#include <Inventor/actions/SoAction.h>
+#include <Inventor/elements/SoViewportRegionElement.h>
+#include <Inventor/nodes/SoMaterial.h>
+#include <Inventor/nodes/SoTexture2.h>
+#include <Inventor/nodes/SoTransparencyType.h>
 #include <Inventor/nodes/SoFaceSet.h>
 #include <Inventor/nodes/SoSeparator.h>
 #include <Inventor/nodes/SoShapeHints.h>
@@ -40,6 +50,14 @@
 using namespace Gui;
 
 SO_NODE_SOURCE(SoFCBackgroundGradient)
+
+namespace
+{
+// rows of the overlay quad strips in normalised screen space, bottom to top, and their opacity
+// as packed RGBA (white; alpha 0 or 255)
+constexpr float overlayRowY[4] = {-1.0F, -0.9F, 0.76F, 1.0F};
+constexpr uint32_t overlayRowAlpha[4] = {0xffffff00U, 0xffffffffU, 0xffffffffU, 0xffffff00U};
+}  // namespace
 
 void SoFCBackgroundGradient::finish()
 {
@@ -139,6 +157,56 @@ SoFCBackgroundGradient::SoFCBackgroundGradient()
 
     gradientSwitch->addChild(linearSeparator);
     gradientSwitch->addChild(radialSeparator);
+
+    // optional picture with transparency over the gradient (clouds)
+    overlaySwitch = new SoSwitch;
+    overlaySwitch->whichChild = SO_SWITCH_NONE;
+    auto* overlay = new SoSeparator;
+    auto* transparency = new SoTransparencyType;
+    transparency->value = SoTransparencyType::BLEND;
+    overlay->addChild(transparency);
+    auto* material = new SoMaterial;
+    material->diffuseColor.setValue(SbColor(1.0F, 1.0F, 1.0F));
+    overlay->addChild(material);
+    overlayTexture = new SoTexture2;
+    overlayTexture->model = SoTexture2::MODULATE;
+    overlayTexture->wrapS = SoTexture2::CLAMP;
+    overlayTexture->wrapT = SoTexture2::CLAMP;
+    overlay->addChild(overlayTexture);
+    overlayVertexProperty = new SoVertexProperty;
+    overlayVertexProperty->materialBinding = SoVertexProperty::PER_VERTEX;
+    // three strips; the picture fades out over the top 12 % and the bottom 5 % of the view so
+    // that it does not end in a visible seam below the toolbars or above the status bar
+    SbVec3f quad[12];
+    uint32_t colors[12];
+    for (int strip = 0; strip < 3; ++strip) {
+        const float y0 = overlayRowY[strip];
+        const float y1 = overlayRowY[strip + 1];
+        const uint32_t c0 = overlayRowAlpha[strip];
+        const uint32_t c1 = overlayRowAlpha[strip + 1];
+        const SbVec3f v[4] = {
+            SbVec3f(-1.0F, y0, 0.0F),
+            SbVec3f(1.0F, y0, 0.0F),
+            SbVec3f(1.0F, y1, 0.0F),
+            SbVec3f(-1.0F, y1, 0.0F)
+        };
+        const uint32_t c[4] = {c0, c0, c1, c1};
+        for (int i = 0; i < 4; ++i) {
+            quad[strip * 4 + i] = v[i];
+            colors[strip * 4 + i] = c[i];
+        }
+    }
+    overlayVertexProperty->vertex.setValues(0, 12, quad);
+    overlayVertexProperty->orderedRGBA.setValues(0, 12, colors);
+    auto* overlayFaces = new SoFaceSet;
+    overlayFaces->vertexProperty.setValue(overlayVertexProperty);
+    overlayFaces->numVertices.set1Value(0, 4);
+    overlayFaces->numVertices.set1Value(1, 4);
+    overlayFaces->numVertices.set1Value(2, 4);
+    overlay->addChild(overlayFaces);
+    overlaySwitch->addChild(overlay);
+    addChild(overlaySwitch);
+
     ensureGeometry();
 }
 
@@ -153,6 +221,9 @@ SoFCBackgroundGradient::~SoFCBackgroundGradient()
     radialFanVertexProperty = nullptr;
     radialRing = nullptr;
     radialRingVertexProperty = nullptr;
+    overlaySwitch = nullptr;
+    overlayTexture = nullptr;
+    overlayVertexProperty = nullptr;
 }
 
 void SoFCBackgroundGradient::initClass()
@@ -160,9 +231,80 @@ void SoFCBackgroundGradient::initClass()
     SO_NODE_INIT_CLASS(SoFCBackgroundGradient, SoFCScreenSpaceGroup, "SoFCScreenSpaceGroup");
 }
 
-void SoFCBackgroundGradient::prepareScreenSpaceGeometry(SoAction*)
+void SoFCBackgroundGradient::prepareScreenSpaceGeometry(SoAction* action)
 {
     ensureGeometry();
+    if (overlayAspect > 0.0F) {
+        updateOverlayCoordinates(action);
+    }
+}
+
+void SoFCBackgroundGradient::setOverlayImage(const QImage& image)
+{
+    if (image.isNull() || !overlayTexture) {
+        clearOverlayImage();
+        return;
+    }
+    // Inventor wants the rows bottom to top
+    const QImage rgba = image.convertToFormat(QImage::Format_RGBA8888).flipped(Qt::Vertical);
+    overlayTexture->image.setValue(
+        SbVec2s(static_cast<short>(rgba.width()), static_cast<short>(rgba.height())),
+        4,
+        rgba.constBits()
+    );
+    overlayAspect = static_cast<float>(rgba.width()) / static_cast<float>(rgba.height());
+    appliedViewAspect = 0.0F;
+    overlaySwitch->whichChild = 0;
+}
+
+void SoFCBackgroundGradient::clearOverlayImage()
+{
+    overlayAspect = 0.0F;
+    if (overlaySwitch) {
+        overlaySwitch->whichChild = SO_SWITCH_NONE;
+    }
+    if (overlayTexture) {
+        overlayTexture->image.setValue(SbVec2s(0, 0), 0, nullptr);
+    }
+}
+
+bool SoFCBackgroundGradient::hasOverlayImage() const
+{
+    return overlayAspect > 0.0F;
+}
+
+void SoFCBackgroundGradient::updateOverlayCoordinates(SoAction* action)
+{
+    SbVec2s size(0, 0);
+    if (action && action->getState()) {
+        size = SoViewportRegionElement::get(action->getState()).getViewportSizePixels();
+    }
+    if (size[0] <= 0 || size[1] <= 0) {
+        return;
+    }
+    const float view = static_cast<float>(size[0]) / static_cast<float>(size[1]);
+    if (view == appliedViewAspect) {
+        return;
+    }
+    appliedViewAspect = view;
+
+    // cover: the picture fills the viewport, the excess is cropped evenly
+    const float visibleU = std::min(1.0F, view / overlayAspect);
+    const float visibleV = std::min(1.0F, overlayAspect / view);
+    const float u0 = (1.0F - visibleU) / 2.0F;
+    const float v0 = (1.0F - visibleV) / 2.0F;
+    SbVec2f coords[12];
+    for (int strip = 0; strip < 3; ++strip) {
+        const float t0 = (overlayRowY[strip] + 1.0F) / 2.0F;
+        const float t1 = (overlayRowY[strip + 1] + 1.0F) / 2.0F;
+        const float v0row = v0 + visibleV * t0;
+        const float v1row = v0 + visibleV * t1;
+        coords[strip * 4 + 0] = SbVec2f(u0, v0row);
+        coords[strip * 4 + 1] = SbVec2f(u0 + visibleU, v0row);
+        coords[strip * 4 + 2] = SbVec2f(u0 + visibleU, v1row);
+        coords[strip * 4 + 3] = SbVec2f(u0, v1row);
+    }
+    overlayVertexProperty->texCoord.setValues(0, 12, coords);
 }
 
 void SoFCBackgroundGradient::setGradient(SoFCBackgroundGradient::Gradient grad)

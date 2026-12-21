@@ -556,6 +556,13 @@ public:
 
     void alignToSelection();
 
+    /** @name Background
+     * While a sketch is edited in this viewer and the active theme defines the style
+     * parameter SketchEditBackgroundColor, the viewer shows that flat colour instead of its
+     * background. The setters below then only record the new value, which comes back when the
+     * edit ends, so a change of preferences during the edit is not lost.
+     * @{ */
+    void setBackgroundColor(const QColor& color);
     void setGradientBackground(Background);
     Background getGradientBackground() const;
     void setGradientBackgroundColor(const SbColor& fromColor, const SbColor& toColor);
@@ -564,6 +571,18 @@ public:
         const SbColor& toColor,
         const SbColor& midColor
     );
+    /// Shows or removes the sketch edit background; call when the edit state or the theme changes
+    void updateEditBackground();
+
+    /// True while this viewer shows the flat sketch wash (a theme asked for it).
+    bool isShowingEditWash() const
+    {
+        return editBackground.active;
+    }
+
+    /// Picks up the style parameter ViewBackgroundImage (clouds over the gradient)
+    void updateBackgroundImage();
+    /** @} */
     void setNavigationType(Base::Type);
 
     void setAxisLetterColor(const SbColor& color);
@@ -730,6 +749,26 @@ private:
     Base::Color m_xColor;
     Base::Color m_yColor;
     Base::Color m_zColor;
+
+    // Background kept aside while the sketch edit background is shown
+    struct EditBackgroundMemo
+    {
+        bool active {false};
+        QColor flat;
+        Background gradient {Background::NoGradient};
+        SbColor from;
+        SbColor to;
+        SbColor mid;
+        bool useMid {false};
+    };
+    EditBackgroundMemo editBackground;
+    void applyGradientBackground(Background grad);
+    void applyGradientBackgroundColors(
+        const SbColor& from,
+        const SbColor& to,
+        const SbColor& mid,
+        bool useMid
+    );
 
     bool editing;
     QCursor editCursor, zoomCursor, panCursor, spinCursor;
