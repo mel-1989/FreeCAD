@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+name: opensky test report
+description: Report a bug, a wrong result or a rough edge found while testing opensky.
+title: "[test] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing opensky. Fill in what you can; a rough report is better than none.
+        This tracker is public, so please do not attach confidential files.
+        Problems in opensky belong here and not in the FreeCAD bug tracker, forum or Discord.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Changing a model (references, recompute, undo)
+        - Sketcher
+        - Part Design
+        - Assembly
+        - Sheet Metal
+        - Weldment
+        - Routing
+        - Surfaces and moulds
+        - Drawings (TechDraw)
+        - PMI, STEP and other file exchange
+        - PDM
+        - Building and installing
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: Steps that someone else can repeat. Attach the file (zipped) if you can share it.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: In your own words. If another CAD system behaves differently, say how.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Screenshots help. For a crash, say whether it happens again when you repeat the steps.
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: How bad is it
+      options:
+        - Crash or lost work
+        - Wrong result (geometry, dimension, table) without a warning
+        - A feature fails or refuses when it should work
+        - Awkward or confusing, but it works
+        - Suggestion
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Version details
+      description: In opensky, use Help > About FreeCAD > Copy to Clipboard and paste the result here.
+      render: text
+    validations:
+      required: false
