@@ -44,7 +44,7 @@ Some things are built but not in this branch yet, among them automatic drawing l
 
 ## Get it running
 
-You need a Mac with Apple Silicon, git, about 8 GB of free disk and [pixi](https://pixi.sh), which downloads the compilers and libraries for you. The build takes about 20 minutes on a recent Mac.
+You need a Mac with Apple Silicon, git, about 8 GB of free disk and [pixi](https://pixi.sh), which downloads the compilers and libraries for you. The build takes 20 to 40 minutes on a recent Mac.
 
 ```bash
 git clone --branch fork/main --depth 1 https://github.com/mel-1989/FreeCAD.git bluesky
