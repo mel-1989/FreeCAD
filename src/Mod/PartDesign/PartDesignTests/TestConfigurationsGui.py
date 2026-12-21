@@ -17,7 +17,7 @@ from PySide import QtCore, QtWidgets
 
 import PartDesignConfigurations as PC
 import PartDesignConfigurationsGui as CG
-from PartDesignTests.TestConfigurations import HEADER, ROWS, VOLUME, build, closed
+from PartDesignTests.TestConfigurations import HEADER, ROWS, VOLUME, build, closed, two_solid_model
 
 NAME = "PartDesign_Configurations"
 Qt = QtCore.Qt
@@ -410,6 +410,24 @@ class TestConfigurationsGui(unittest.TestCase):
             PC._bound_bodies = real
         self.panel().refresh()
         self.assertEqual(self.status(), "")
+
+    def test_t0_status_lines_for_a_real_several_solid_body_and_a_bad_row(self):
+        cfg, body = two_solid_model(self.doc)
+        self.body = body
+        self.gdoc.ActiveView.setActiveObject("pdbody", body)
+        pump()
+        self.open()
+        self.assertIn("%s has 2 solids" % body.Label, self.status().splitlines())
+        self.doc.getObject("TwoTable").set("B3", "abc")
+        self.doc.recompute()
+        self.panel().refresh()
+        lines = self.status().splitlines()
+        self.assertIn("%s has 2 solids" % body.Label, lines)
+        self.assertTrue(any(line.startswith("B: the cell B3") for line in lines), self.status())
+        self.doc.getObject("TwoTable").set("B3", "14")
+        self.doc.recompute()
+        self.panel().refresh()
+        self.assertEqual(self.status().splitlines(), ["%s has 2 solids" % body.Label])
 
     # ---- undo, redo, close
     def test_undo_and_redo_refresh_the_panel(self):

@@ -154,6 +154,33 @@ def same(a, b, tol=1e-9):
     return max(abs(x - y) / max(1.0, abs(x)) for x, y in zip(flat(a), flat(b))) <= tol and a[3:] == b[3:]
 
 
+def two_solid_model(doc):
+    """A bound body that really holds two solids: a sketch of two separate 10 x 10 squares, the first one's width
+    bound to column ``w`` (10 mm in row A, 14 mm in row B), padded 5 mm. Returns (manager, body)."""
+    sheet = doc.addObject("Spreadsheet::Sheet", "TwoTable")
+    sheet.set("B1", "w")
+    for i, (n, v) in enumerate((("A", "10"), ("B", "14")), 2):
+        sheet.set("A%d" % i, n)
+        sheet.set("B%d" % i, v)
+    doc.recompute()
+    cfg = PC.makeConfigurations(doc, sheet)
+    body = doc.addObject("PartDesign::Body", "TwoBody")
+    sk = rect(body, "TwoSk", 10, 10)
+    n = sk.GeometryCount
+    pts = [V(30, 0, 0), V(40, 0, 0), V(40, 10, 0), V(30, 10, 0)]
+    for k in range(4):
+        sk.addGeometry(Part.LineSegment(pts[k], pts[(k + 1) % 4]))
+    for k in range(4):
+        sk.addConstraint(Sketcher.Constraint("Coincident", n + k, 2, n + (k + 1) % 4, 1))
+    pad = body.newObject("PartDesign::Pad", "TwoPad")
+    pad.Profile = sk
+    pad.Length = 5
+    doc.recompute()
+    PC.bind(cfg, sk, "Constraints.c_w", "w")
+    doc.recompute()
+    return cfg, body
+
+
 class TestConfigurations(unittest.TestCase):
     def setUp(self):
         self.t0 = time.time()
@@ -925,3 +952,30 @@ class TestConfigurations(unittest.TestCase):
         msg = self.refused("is not a finite number", PC.importTable, cfg, path)
         self.assertIn("the cell B3", msg)
         self.assertEqual(self.snapshot(), before)
+
+
+# ------------------------------------------------------------------------------------------------
+# slice 9a test repair T0: the two legs the slice 7b mutant run found missing (H13, H24)
+# ------------------------------------------------------------------------------------------------
+    def test_t0_a_bound_body_with_several_solids_is_reported(self):
+        cfg, body = two_solid_model(self.doc)
+        self.assertEqual(len(body.Shape.Solids), 2)
+        self.assertAlmostEqual(body.Shape.Volume, 10 * 10 * 5 + 10 * 10 * 5, delta=1e-6)
+        out = PC.activate(cfg, "B")
+        self.assertEqual(out["solids"], {"TwoBody": 2})
+        self.assertAlmostEqual(out["bodies"]["TwoBody"], 14 * 10 * 5 + 10 * 10 * 5, delta=1e-6)
+        out = PC.activate(cfg, "A")
+        self.assertEqual(out["solids"], {"TwoBody": 2})
+        self.assertAlmostEqual(out["bodies"]["TwoBody"], 1000.0, delta=1e-6)
+
+    def test_t0_a_reference_constraint_is_not_a_dimension(self):
+        body, f = self.unbound()
+        sk = f["Sk1"]
+        idx = sk.addConstraint(Sketcher.Constraint("DistanceX", 0, 1, 0, 2, 40.0))
+        sk.setDriving(idx, False)
+        sk.renameConstraint(idx, "ref_w")
+        self.doc.recompute()
+        self.assertFalse(sk.Constraints[idx].Driving)
+        names = [p for o, p, _k, _v in PC.dimensions(body) if o.Name == "Sk1"]
+        self.assertNotIn("Constraints.ref_w", names)
+        self.assertEqual(names, ["Constraints.c_w", "Constraints.c_h"])
